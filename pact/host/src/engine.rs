@@ -68,6 +68,13 @@ pub struct CompiledCore {
 }
 
 impl CompiledCore {
+    /// A custom state record is opaque, even if it contains a "params" field.
+    pub fn has_state_setter(&self) -> bool {
+        self.module
+            .get_export(pact_spec::abi::exports::SET_STATE)
+            .is_some()
+    }
+
     pub fn sha256(&self) -> &str {
         &self.sha256
     }

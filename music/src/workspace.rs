@@ -964,6 +964,9 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             }
         }
         let files = check_files(&p, &dir, &pins)?;
+        if !reversing {
+            revision::check_pact_edits(&v["score"], &raw, &dir, &files)?;
+        }
         let mut next = view(p, files)?;
         edits = difference(&v["score"], &next["score"]);
         if reversing || raw.get("playlist").is_some() || reversal::controls(&edits, &raw) {

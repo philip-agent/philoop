@@ -48,8 +48,7 @@ pub fn load_bundle(path: &Path) -> Result<PluginBundle> {
     Ok(bundle)
 }
 
-/// Apply optional saved `state` and `params` map (by OAC key or numeric ID string)
-/// onto a live [`PactInstance`].
+/// Apply explicit parameter edits. A read-only key or ID is a write error.
 pub fn apply_spec_state(
     inst: &mut PactInstance,
     state: Option<&Value>,
@@ -58,6 +57,10 @@ pub fn apply_spec_state(
     if let Some(s) = state.filter(|v| !v.is_null()) {
         inst.set_state(s)?;
     }
+    apply_params(inst, params, false)
+}
+
+fn apply_params(inst: &mut PactInstance, params: Option<&Value>, restoring: bool) -> Result<()> {
     if let Some(map) = params.and_then(Value::as_object) {
         for (k, v) in map {
             let num = if let Some(f) = v.as_f64() {
@@ -71,12 +74,15 @@ pub fn apply_spec_state(
             } else {
                 continue;
             };
-            if inst.manifest().param_by_key(k).is_some() {
-                inst.set_param_by_key(k, num)?;
-            } else if let Ok(id) = k.parse::<u32>() {
-                if inst.manifest().param_by_id(id).is_some() {
-                    inst.set_param(id, num)?;
+            let manifest = inst.manifest();
+            if let Some(p) = manifest
+                .param_by_key(k)
+                .or_else(|| manifest.param_by_id(k.parse().ok()?))
+            {
+                if restoring && p.readonly {
+                    continue;
                 }
+                inst.set_param(p.id, num)?;
             }
         }
     }
@@ -91,10 +97,14 @@ pub fn apply_bundle_and_spec_state(
     state: Option<&Value>,
     params: Option<&Value>,
 ) -> Result<()> {
-    if let Some(default_state) = bundle.default_state.as_ref().filter(|v| !v.is_null()) {
-        inst.set_state(default_state)?;
+    for saved in [bundle.default_state.as_ref(), state]
+        .into_iter()
+        .flatten()
+        .filter(|v| !v.is_null())
+    {
+        inst.restore_state(saved)?;
     }
-    apply_spec_state(inst, state, params)
+    apply_params(inst, params, true)
 }
 
 /// Inspect a `.pact` bundle's OAC manifest, current params, and structured JSON state.
@@ -154,12 +164,7 @@ pub fn invoke_bundle_tool(
     apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
     let reply = inst.invoke_tool(tool_name, args)?;
     let next_state = inst.get_state()?;
-    let mut next_params = serde_json::Map::new();
-    let specs = inst.manifest().params.clone();
-    for p in &specs {
-        let val = inst.get_param(p.id)?;
-        next_params.insert(p.key.clone(), json!(val));
-    }
+    let next_params = inst.writable_params()?;
     Ok((reply, next_state, next_params))
 }
 

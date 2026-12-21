@@ -714,19 +714,34 @@ impl PactInstance {
             return Ok(parsed);
         }
 
-        // Default structured JSON state synthesized from all declared parameters.
+        Ok(json!({ "params": self.writable_params()? }))
+    }
+
+    /// Values the host can write back on a fresh instance. Read-only
+    /// measurements remain available through get_param for inspection.
+    pub fn writable_params(&mut self) -> Result<Map<String, Value>> {
         let mut params = Map::new();
         let specs: Vec<(u32, String)> = self
             .manifest
             .params
             .iter()
+            .filter(|p| !p.readonly)
             .map(|p| (p.id, p.key.clone()))
             .collect();
         for (id, key) in specs {
             let val = self.get_param(id)?;
             params.insert(key, json!(val));
         }
-        Ok(json!({ "params": params }))
+        Ok(params)
+    }
+
+    /// Older host snapshots included read-only outputs. Only interpret
+    /// host-generated state here. Plugin-defined state remains opaque.
+    pub fn restore_state(&mut self, state: &Value) -> Result<()> {
+        if self.fn_set_state.is_some() {
+            return self.set_state(state);
+        }
+        self.apply_params(state, true)
     }
 
     /// Apply structured JSON state directly. Uses `op_set_state` if exported;
@@ -748,8 +763,16 @@ impl PactInstance {
             return check_status("pact_set_state", status);
         }
 
+        self.apply_params(state, false)
+    }
+
+    fn apply_params(&mut self, state: &Value, restoring: bool) -> Result<()> {
         if let Some(map) = state.get("params").and_then(Value::as_object) {
             for (key, val) in map {
+                if self.manifest.param_by_key(key).is_some_and(|p| p.readonly) {
+                    ensure!(restoring, "parameter {key} is read-only");
+                    continue;
+                }
                 if let Some(num) = val.as_f64() {
                     self.set_param_by_key(key, num)?;
                 }

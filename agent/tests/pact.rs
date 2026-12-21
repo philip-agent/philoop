@@ -554,6 +554,141 @@ fn built_in_effects_replace_or_precede_pact_effects_on_mono_audio_tracks() -> Re
     Ok(())
 }
 
+#[path = "../../tests/fixtures/readonly.rs"]
+mod readonly;
+
+#[test]
+fn readonly_snapshots_are_not_writes() -> Result<()> {
+    use philoop_engine::pact;
+    let bundle = readonly::bundle(SYNTH_SRC, "filter/res");
+    let mut inst = pact::shared_engine()?
+        .compile_bundle(&bundle)?
+        .instantiate(48000., 128, None, None)?;
+    assert_eq!(
+        serde_json::to_value(inst.manifest())?,
+        serde_json::to_value(&bundle.manifest)?
+    );
+    let p = &bundle.manifest.params[1];
+    assert!(p.readonly);
+    let legacy = json!({&p.key:0.75, p.id.to_string():0.8,"filter/cutoff":800.});
+    pact::apply_bundle_and_spec_state(
+        &mut inst,
+        &bundle,
+        Some(&json!({"params":{&p.key:0.6}})),
+        Some(&legacy),
+    )?;
+    assert_eq!(inst.get_param(p.id)?, 0.25);
+    assert_eq!(inst.get_param(bundle.manifest.params[0].id)?, 800.);
+    assert!(inst.get_state()?["params"].get(&p.key).is_none());
+    assert!(inst.set_state(&json!({"params":{&p.key:0.7}})).is_err());
+    Ok(())
+}
+
+#[test]
+fn readonly_sibling_survives_edit_undo_tool_and_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = dir.path().join("music.phlp");
+    let file = dir.path().join("acid.pact");
+    let bundle = readonly::bundle(SYNTH_SRC, "filter/res");
+    std::fs::write(&file, serde_json::to_vec(&bundle)?)?;
+    let mut desk = Desk::default();
+    let new = desk.request(&json!({"op":"new","path":song,"bpm":120}), false)?;
+    let added = desk.request(
+        &json!({"op":"add_track","token":tok(&new),"kind":"instrument","pact_file":file}),
+        false,
+    )?;
+    let track = added["id"].as_str().unwrap().to_owned();
+    let check = |v: &Value| {
+        let node = &v["score"]["instruments"][&track];
+        for params in [&node["params"], &node["state"]["params"]] {
+            assert!(params.get("filter/cutoff").is_some());
+            assert!(params.get("filter/res").is_none());
+        }
+    };
+    check(&added);
+    let view = play_a_note(&mut desk, added, &track)?;
+    let hear = |d: &Desk, v: &Value| d.preview(tok(v), &json!([0, 12000]));
+    let original = hear(&desk, &view)?;
+    assert!(rms(&original) > 0.001);
+    let history = json!({"op":"edit_history","token":tok(&view)});
+    let before = desk.request(&history, false)?;
+    let bytes = std::fs::read(&song)?;
+    for patch in [
+        json!({"params":{"filter/res":0.8,"filter/cutoff":900.}}),
+        json!({"params":{bundle.manifest.params[1].id.to_string():true}}),
+        json!({"state":{"params":{"filter/res":0.5}}}),
+        json!({"state":{"params":{"filter/res":true}}}),
+    ] {
+        let mut cmd = patch;
+        cmd["op"] = json!("plugin_set");
+        cmd["token"] = view["token"].clone();
+        cmd["track"] = json!(track);
+        let err = desk.request(&cmd, false).unwrap_err();
+        assert!(format!("{err:#}").contains("read-only"), "{err:#}");
+        assert_eq!(bytes, std::fs::read(&song)?);
+        assert_eq!(before, desk.request(&history, false)?);
+    }
+    for path in [
+        json!(["instruments", track, "params", "filter/res"]),
+        json!(["instruments", track, "state", "params", "filter/res"]),
+    ] {
+        let raw = json!({"op":"arrange","token":tok(&view),"edits":[{"path":path,"value":0.75}]});
+        let err = desk.request(&raw, false).unwrap_err();
+        assert!(format!("{err:#}").contains("read-only"), "{err:#}");
+        assert_eq!(bytes, std::fs::read(&song)?);
+        assert_eq!(before, desk.request(&history, false)?);
+    }
+    let edited = desk.request(&json!({"op":"plugin_set","track":track,"token":tok(&view),"params":{"filter/cutoff":1800.}}),false)?;
+    check(&edited);
+    let sound = hear(&desk, &edited)?;
+    assert_ne!(original, sound);
+    let reverse = |d: &mut Desk, v: &Value| {
+        d.request(
+            &json!({"op":"reverse_edit","target":tok(v),"token":tok(v)}),
+            false,
+        )
+    };
+    let undo = reverse(&mut desk, &edited)?;
+    assert_eq!(original, hear(&desk, &undo)?);
+    let redo = reverse(&mut desk, &undo)?;
+    assert_eq!(sound, hear(&desk, &redo)?);
+    let tool = desk.request(&json!({"op":"plugin_tool","track":track,"token":tok(&redo),"tool":"brighten","arguments":{}}),false)?;
+    check(&tool);
+    let brighter = hear(&desk, &tool)?;
+    assert_ne!(sound, brighter);
+    let copy = dir.path().join("copy/song.phlp");
+    std::fs::create_dir(copy.parent().unwrap())?;
+    philoop_music::save_workspace(&song, &copy, false, false)?;
+    let mut fresh = Desk::default();
+    let open = fresh.request(&json!({"op":"open","path":copy}), false)?;
+    check(&open);
+    assert_eq!(open["score"], tool["score"]);
+    assert_eq!(brighter, hear(&fresh, &open)?);
+    Ok(())
+}
+
+#[test]
+fn readonly_sibling_stays_out_of_writable_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("acid.pact");
+    let bundle = readonly::bundle(SYNTH_SRC, "filter/res");
+    std::fs::write(&file, serde_json::to_vec(&bundle)?)?;
+    let view = json!({"files":{"acid.pact":philoop_agent::hash(&file)?},
+        "score":{"instruments":{"acid":{"op":"pact","files":{"bundle":"acid.pact"},
+            "params":{"filter/cutoff":900.}}}}});
+    let edits = philoop_agent::pact::set_edits(
+        &dir.path().canonicalize()?,
+        &view,
+        &json!({"track":"acid","params":{"filter/cutoff":1200.}}),
+    )?;
+    let next = philoop_music::project_edits(&view["score"], &edits)?;
+    let node = &next["instruments"]["acid"];
+    assert_eq!(node["params"]["filter/cutoff"], 1200.);
+    philoop_engine::pact::inspect_bundle(&bundle, node.get("state"), node.get("params"))?;
+    assert!(node["params"].get("filter/res").is_none());
+    Ok(())
+}
+
 /// A clip on its own track plays the synth, from bar 1.
 fn play_a_note(desk: &mut Desk, view: Value, track: &str) -> Result<Value> {
     let clip = desk.request(

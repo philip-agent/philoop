@@ -58,6 +58,47 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 }
 "#;
 
+#[path = "../../../tests/fixtures/readonly.rs"]
+mod readonly;
+
+#[test]
+fn readonly_views_leave_no_unconfirmed_edits() {
+    let mut d = super::untitled::launch();
+    let bundle = readonly::bundle(SYNTH_SRC, "tone/drive");
+    let file = d.dir.path().join("readonly.pact");
+    std::fs::write(&file, serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let t = token(&d);
+    d.app
+        .fl_edit_later(json!({"op":"add_track","kind":"instrument","id":"acid","pact_file":file}));
+    settle(&mut d, &t);
+    for kind in ["toggle", "select"] {
+        let t = token(&d);
+        d.app
+            .fl_edit_later(json!({"op":"plugin_view","track":"acid","view":{
+                "id":kind,"title":"Drive","root":{"node":"control","kind":kind,"param":"tone/drive"}
+            }}));
+        settle(&mut d, &t);
+        for _ in 0..4 {
+            d.frame(vec![]);
+        }
+        let t = token(&d);
+        let pos = at(&d, "pact-acid-param-tone/drive");
+        d.motion(pos);
+        d.button(pos, true);
+        d.button(pos, false);
+        if kind == "select" {
+            let option = pos + vec2(0., 42.);
+            d.motion(option);
+            d.button(option, true);
+            d.button(option, false);
+        }
+        d.saved();
+        assert!(d.app.unconfirmed.is_empty() && d.app.pages.failed.is_empty());
+        assert!(d.app.gesture.is_none());
+        assert_eq!(token(&d), t);
+    }
+}
+
 fn write_pact(dir: &std::path::Path, file_name: &str, src: &str, ui: Option<Value>) -> PathBuf {
     let mut compiled = philoop_engine::pact::lang::compile(src).expect("compile PACT fixture");
     if let Some(raw_ui) = ui {

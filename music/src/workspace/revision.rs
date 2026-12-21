@@ -43,6 +43,55 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
     Ok(active)
 }
 
+/// Raw score edits can bypass plugin_set. Reject newly written read-only
+/// values but allow an unrelated edit to retain an older snapshot.
+pub(super) fn check_pact_edits(
+    before: &Value,
+    after: &Value,
+    root: &Path,
+    files: &Value,
+) -> Result<()> {
+    use philoop_engine::pact;
+    for kind in ["instruments", "effects"] {
+        for (id, node) in rows(after, kind)? {
+            let old = &before[kind][id];
+            if node["op"] != "pact"
+                || (node["params"] == old["params"]
+                    && node["state"]["params"] == old["state"]["params"]
+                    && node["files"] == old["files"])
+            {
+                continue;
+            }
+            let file = string(&node["files"], "bundle")?;
+            ensure!(files.get(file).is_some(), "missing pin for {file}");
+            let bundle = pact::load_bundle(&root.join(file))?;
+            let manifest = &bundle.manifest;
+            for (source, previous, state) in
+                [(node, old, false), (&node["state"], &old["state"], true)]
+            {
+                for (key, value) in source["params"].as_object().into_iter().flatten() {
+                    if node["files"] == old["files"] && previous["params"].get(key) == Some(value) {
+                        continue;
+                    }
+                    let param = manifest
+                        .param_by_key(key)
+                        .or_else(|| manifest.param_by_id(key.parse().ok()?));
+                    if param.is_some_and(|p| p.readonly) {
+                        ensure!(
+                            state
+                                && pact::shared_engine()?
+                                    .compile_bundle(&bundle)?
+                                    .has_state_setter(),
+                            "parameter {key} is read-only"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn timing(p: &Value) -> Result<Value> {
     let extra = crate::time::timing_extension(&p["metadata"]["arrangement"]["score"]);
     Ok(if extra.is_null() {

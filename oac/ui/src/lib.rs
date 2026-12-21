@@ -752,7 +752,8 @@ impl RenderCtx<'_, '_> {
             self.theme.background
         };
         let border = stroke(1.0, if on { accent } else { self.theme.border });
-        let resp = ui.add(
+        let resp = ui.add_enabled(
+            !spec.readonly,
             egui::Button::new(
                 RichText::new(format!("{}  {title}", if on { "●" } else { "○" }))
                     .font(self.font(11.5))
@@ -795,6 +796,9 @@ impl RenderCtx<'_, '_> {
                     .font(self.font(10.5))
                     .color(self.theme.muted),
             );
+            if spec.readonly {
+                ui.disable();
+            }
             let mut picked = None;
             let resp = ComboBox::from_id_salt(("oac-select", &spec.key, self.state.probe_prefix))
                 .selected_text(current)
@@ -810,7 +814,7 @@ impl RenderCtx<'_, '_> {
                     }
                 });
             self.record_probe(&format!("param-{}", spec.key), resp.response.rect.center());
-            if let Some(v) = picked {
+            if let Some(v) = picked.filter(|_| !spec.readonly) {
                 let plain = if spec.kind == ParamKind::Enum {
                     v.clamp(spec.min, spec.max)
                 } else {
@@ -1461,6 +1465,132 @@ mod tests {
                 input_schema: json!({"type": "object"}),
             }],
             state_schema: None,
+        }
+    }
+
+    fn control_frame(
+        ctx: &egui::Context,
+        manifest: &Manifest,
+        kind: ControlKind,
+        events: Vec<Event>,
+    ) -> (Pos2, Vec<SurfaceAction>) {
+        let mut view = test_view();
+        view.root = ViewNode::Control {
+            kind,
+            param: Some("tone/bypass".into()),
+            params: if kind == ControlKind::XyPad {
+                vec!["filter/cutoff".into()]
+            } else {
+                vec![]
+            },
+            tool: None,
+            tool_args: None,
+            label: None,
+            size: ControlSize::Md,
+            emphasis: Emphasis::Normal,
+            skin: None,
+        };
+        let mut pos = Pos2::ZERO;
+        let mut actions = vec![];
+        let _ = ctx.run(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    actions = render_view(
+                        ui,
+                        &view,
+                        &SurfaceState {
+                            manifest,
+                            params: &BTreeMap::new(),
+                            telemetry: &BTreeMap::new(),
+                            probe_prefix: "control",
+                        },
+                        &ResolvedTheme::from_spec(ThemeSpec::default()),
+                        Some(&mut |_, p| pos = p),
+                    );
+                });
+            },
+        );
+        assert_ne!(pos, Pos2::ZERO);
+        (pos, actions)
+    }
+
+    fn pointer(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key_event(key: egui::Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn readonly_discrete_controls_emit_no_actions() {
+        let mut results = vec![];
+        for kind in [ControlKind::Toggle, ControlKind::Select] {
+            for keyboard in [false, true] {
+                for readonly in [false, true] {
+                    let mut manifest = test_manifest();
+                    let p = &mut manifest.params[1];
+                    p.readonly = readonly;
+                    if kind == ControlKind::Select {
+                        p.kind = ParamKind::Enum;
+                        p.labels = vec!["Off".into(), "On".into()];
+                    }
+                    let ctx = egui::Context::default();
+                    let frame = |events| control_frame(&ctx, &manifest, kind, events);
+                    let (pos, mut actions) = frame(vec![]);
+                    let mut send = |events| actions.extend(frame(events).1);
+                    let click = |at| {
+                        vec![
+                            Event::PointerMoved(at),
+                            pointer(at, PointerButton::Primary, true),
+                            pointer(at, PointerButton::Primary, false),
+                        ]
+                    };
+                    if keyboard {
+                        send(vec![key_event(egui::Key::Tab)]);
+                        send(vec![key_event(egui::Key::Space)]);
+                    } else {
+                        send(click(pos));
+                    }
+                    if kind == ControlKind::Select {
+                        send(vec![]);
+                        send(click(pos + vec2(0., 42.)));
+                    }
+                    results.push((kind, keyboard, readonly, actions));
+                }
+            }
+        }
+        for (_, _, readonly, actions) in &results {
+            assert!(
+                if *readonly {
+                    actions.is_empty()
+                } else {
+                    matches!(
+                        actions.as_slice(),
+                        [SurfaceAction::SetParam {
+                            commit: true,
+                            value: 1.,
+                            ..
+                        }]
+                    )
+                },
+                "{results:?}"
+            );
         }
     }
 

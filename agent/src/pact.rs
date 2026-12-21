@@ -184,14 +184,10 @@ pub fn node_spec(
 ) -> Result<Value> {
     let compiled = pact::shared_engine()?.compile_bundle(bundle)?;
     let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
-    pact::apply_bundle_and_spec_state(&mut inst, bundle, initial_state, initial_params)?;
+    pact::apply_bundle_and_spec_state(&mut inst, bundle, None, None)?;
+    pact::apply_spec_state(&mut inst, initial_state, initial_params)?;
 
-    let mut params = serde_json::Map::new();
-    let specs = inst.manifest().params.clone();
-    for p in &specs {
-        let val = inst.get_param(p.id)?;
-        params.insert(p.key.clone(), json!(val));
-    }
+    let params = inst.writable_params()?;
     let state = inst.get_state()?;
 
     Ok(json!({
@@ -326,12 +322,7 @@ pub fn set_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
     pact::apply_spec_state(&mut inst, new_state, new_params)?;
 
     let next_state = inst.get_state()?;
-    let mut next_params = serde_json::Map::new();
-    let specs = inst.manifest().params.clone();
-    for p in &specs {
-        let val = inst.get_param(p.id)?;
-        next_params.insert(p.key.clone(), json!(val));
-    }
+    let next_params = inst.writable_params()?;
 
     Ok(vec![
         json!({"path": [collection, id, "params"], "value": Value::Object(next_params)}),
@@ -459,7 +450,7 @@ pub fn save_op(root: &Path, view: &Value, cmd: &Value, songs: &[&Path]) -> Resul
             spec.get("params"),
         )?;
         let baked = inst.get_state()?;
-        for p in &mut bundle.manifest.params {
+        for p in bundle.manifest.params.iter_mut().filter(|p| !p.readonly) {
             if let Ok(val) = inst.get_param(p.id) {
                 p.default = val.clamp(p.min, p.max);
             }
