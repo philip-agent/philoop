@@ -433,9 +433,9 @@ impl IBStreamTrait for MemStream {
     unsafe fn seek(&self, pos: int64, mode: int32, result: *mut int64) -> tresult {
         let mut st = self.inner.lock().unwrap();
         let base = match mode {
-            m if m == kIBSeekSet => 0i64,
-            m if m == kIBSeekCur => st.cursor,
-            m if m == kIBSeekEnd => st.data.len() as i64,
+            m if m == abi::<i32>(kIBSeekSet) => 0i64,
+            m if m == abi::<i32>(kIBSeekCur) => st.cursor,
+            m if m == abi::<i32>(kIBSeekEnd) => st.data.len() as i64,
             _ => return kInvalidArgument,
         };
         let next = base.saturating_add(pos);
@@ -746,6 +746,12 @@ impl IPlugFrameTrait for PlugFrame {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// SDK enums vary in signedness by target. COM method arguments and
+// struct fields have fixed widths on every target.
+fn abi<T: TryFrom<i64>>(value: impl Into<i64>) -> T {
+    T::try_from(value.into()).unwrap_or_else(|_| panic!("VST3 constant outside ABI range"))
+}
+
 fn char8_to_string(slice: &[char8]) -> String {
     let bytes: &[u8] = bytemuck::cast_slice(slice);
     String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap()).into_owned()
@@ -1010,6 +1016,7 @@ pub struct Vst3Plugin {
     component: ComPtr<IComponent>,
     _factory: ComPtr<IPluginFactory>,
     handler: ComWrapper<ComponentHandler>,
+    host_changes: Vec<(ParamID, ParamValue)>,
     _host: ComWrapper<HostApp>,
     in_params: ComWrapper<ParamChanges>,
     out_params: ComWrapper<ParamChanges>,
@@ -1223,30 +1230,34 @@ impl Vst3Plugin {
             let mut inputs = 0u64;
             let mut outputs = 0u64;
             for (dir, list, total) in [
-                (kInput, &mut input_ports, &mut inputs),
-                (kOutput, &mut output_ports, &mut outputs),
+                (abi::<i32>(kInput), &mut input_ports, &mut inputs),
+                (abi::<i32>(kOutput), &mut output_ports, &mut outputs),
             ] {
-                let buses = component.getBusCount(kAudio, dir).max(0);
+                let buses = component.getBusCount(abi::<i32>(kAudio), dir).max(0);
                 for i in 0..buses {
                     let mut info: BusInfo = std::mem::zeroed();
-                    if component.getBusInfo(kAudio, dir, i, &mut info) == kResultOk {
+                    if component.getBusInfo(abi::<i32>(kAudio), dir, i, &mut info) == kResultOk {
                         let ch = info.channelCount.max(0) as u32;
                         *total += u64::from(ch);
                         list.push(AudioPortInfo {
                             id: i as u32,
                             name: str128_to_string(&info.name),
                             channels: ch,
-                            main: info.busType == kMain,
+                            main: info.busType == abi::<i32>(kMain),
                         });
                     }
                 }
             }
 
-            let event_bus_count = component.getBusCount(kEvent, kInput).max(0);
+            let event_bus_count = component
+                .getBusCount(abi::<i32>(kEvent), abi::<i32>(kInput))
+                .max(0);
             let mut note_inputs = Vec::new();
             for i in 0..event_bus_count {
                 let mut info: BusInfo = std::mem::zeroed();
-                if component.getBusInfo(kEvent, kInput, i, &mut info) == kResultOk {
+                if component.getBusInfo(abi::<i32>(kEvent), abi::<i32>(kInput), i, &mut info)
+                    == kResultOk
+                {
                     note_inputs.push(NotePortInfo {
                         id: i as u32,
                         name: str128_to_string(&info.name),
@@ -1331,6 +1342,7 @@ impl Vst3Plugin {
                 component,
                 _factory: factory,
                 handler,
+                host_changes: Vec::new(),
                 _host: host,
                 in_params: ParamChanges::new(),
                 out_params: ParamChanges::new(),
@@ -1523,6 +1535,12 @@ impl Vst3Plugin {
         self.in_events.clear();
         self.out_events.clear();
 
+        for (id, value) in self.host_changes.drain(..) {
+            self.in_params.add_point(id, 0, value);
+        }
+        let beat_at = |frame: usize| {
+            transport.ppq_pos + frame as f64 * transport.tempo / (60. * self.sample_rate)
+        };
         let sub_start = offset as u32;
         for ev in block_events {
             let local_frame = ev.frame().saturating_sub(sub_start) as int32;
@@ -1537,9 +1555,9 @@ impl Vst3Plugin {
                     self.in_events.push(Event {
                         busIndex: 0,
                         sampleOffset: local_frame,
-                        ppqPosition: transport.ppq_pos,
+                        ppqPosition: beat_at(ev.frame() as usize),
                         flags: 0,
-                        r#type: kNoteOnEvent as u16,
+                        r#type: abi::<u16>(kNoteOnEvent),
                         __field0: Event__type0 {
                             noteOn: NoteOnEvent {
                                 channel: i16::from(channel),
@@ -1562,9 +1580,9 @@ impl Vst3Plugin {
                     self.in_events.push(Event {
                         busIndex: 0,
                         sampleOffset: local_frame,
-                        ppqPosition: transport.ppq_pos,
+                        ppqPosition: beat_at(ev.frame() as usize),
                         flags: 0,
-                        r#type: kNoteOffEvent as u16,
+                        r#type: abi::<u16>(kNoteOffEvent),
                         __field0: Event__type0 {
                             noteOff: NoteOffEvent {
                                 channel: i16::from(channel),
@@ -1585,9 +1603,9 @@ impl Vst3Plugin {
                     self.in_events.push(Event {
                         busIndex: 0,
                         sampleOffset: local_frame,
-                        ppqPosition: transport.ppq_pos,
+                        ppqPosition: beat_at(ev.frame() as usize),
                         flags: 0,
-                        r#type: kNoteOffEvent as u16,
+                        r#type: abi::<u16>(kNoteOffEvent),
                         __field0: Event__type0 {
                             noteOff: NoteOffEvent {
                                 channel: i16::from(channel),
@@ -1613,7 +1631,7 @@ impl Vst3Plugin {
                     }
                 }
                 PluginEvent::PitchBend { channel, value, .. } => {
-                    if let Some(pid) = self.map_midi_cc(channel, kPitchBend as int16) {
+                    if let Some(pid) = self.map_midi_cc(channel, abi::<int16>(kPitchBend)) {
                         let norm = (f64::from(value) + 8192.0) / 16383.0;
                         let norm = norm.clamp(0.0, 1.0);
                         self.in_params.add_point(pid, local_frame, norm);
@@ -1657,23 +1675,28 @@ impl Vst3Plugin {
         self.outs.bind(offset);
 
         let mut state =
-            (kTempoValid | kProjectTimeMusicValid | kBarPositionValid | kTimeSigValid) as uint32;
+            abi::<uint32>(kTempoValid | kProjectTimeMusicValid | kBarPositionValid | kTimeSigValid);
         if transport.playing {
-            state |= kPlaying as uint32;
+            state |= abi::<uint32>(kPlaying);
         }
         if transport.recording {
-            state |= kRecording as uint32;
+            state |= abi::<uint32>(kRecording);
         }
         if transport.looping.is_some() {
-            state |= (kCycleActive | kCycleValid) as uint32;
+            state |= abi::<uint32>(kCycleActive | kCycleValid);
         }
         let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
         ctx.state = state;
         ctx.sampleRate = self.sample_rate;
         ctx.projectTimeSamples = transport.sample_pos + offset as i64;
         ctx.tempo = transport.tempo;
-        ctx.projectTimeMusic = transport.ppq_pos;
+        ctx.projectTimeMusic = beat_at(offset);
         ctx.barPositionMusic = transport.bar_start_ppq;
+        if transport.time_sig_den > 0 && transport.time_sig_num > 0 {
+            let bar = 4. * f64::from(transport.time_sig_num) / f64::from(transport.time_sig_den);
+            ctx.barPositionMusic +=
+                ((ctx.projectTimeMusic - transport.bar_start_ppq) / bar).floor() * bar;
+        }
         ctx.timeSigNumerator = transport.time_sig_num;
         ctx.timeSigDenominator = transport.time_sig_den;
         if let Some(looped) = transport.looping {
@@ -1683,10 +1706,10 @@ impl Vst3Plugin {
 
         let mut data = ProcessData {
             processMode: match self.mode {
-                ProcessMode::Realtime => kRealtime,
-                ProcessMode::Offline => kOffline,
+                ProcessMode::Realtime => abi::<i32>(kRealtime),
+                ProcessMode::Offline => abi::<i32>(kOffline),
             },
-            symbolicSampleSize: kSample32,
+            symbolicSampleSize: abi::<i32>(kSample32),
             numSamples: count as int32,
             numInputs: self.ins.buffers.len() as int32,
             numOutputs: self.outs.buffers.len() as int32,
@@ -1765,10 +1788,10 @@ impl PluginInstance for Vst3Plugin {
         );
         unsafe {
             if mode == ProcessMode::Offline {
-                let _ = self.component.setIoMode(kOfflineProcessing);
+                let _ = self.component.setIoMode(abi::<i32>(kOfflineProcessing));
             }
             ensure!(
-                self.processor.canProcessSampleSize(kSample32) == kResultOk,
+                self.processor.canProcessSampleSize(abi::<i32>(kSample32)) == kResultOk,
                 "VST3 plugin does not support 32-bit float audio"
             );
 
@@ -1798,10 +1821,10 @@ impl PluginInstance for Vst3Plugin {
 
             let mut setup = ProcessSetup {
                 processMode: match mode {
-                    ProcessMode::Realtime => kRealtime,
-                    ProcessMode::Offline => kOffline,
+                    ProcessMode::Realtime => abi::<i32>(kRealtime),
+                    ProcessMode::Offline => abi::<i32>(kOffline),
                 },
-                symbolicSampleSize: kSample32,
+                symbolicSampleSize: abi::<i32>(kSample32),
                 maxSamplesPerBlock: max_block as int32,
                 sampleRate: sample_rate,
             };
@@ -1812,17 +1835,20 @@ impl PluginInstance for Vst3Plugin {
 
             // Activate main buses and any default-active buses.
             for (dir, count) in [
-                (kInput, self.ins.widths.len() as int32),
-                (kOutput, self.outs.widths.len() as int32),
+                (abi::<i32>(kInput), self.ins.widths.len() as int32),
+                (abi::<i32>(kOutput), self.outs.widths.len() as int32),
             ] {
                 for i in 0..count {
                     let mut info: BusInfo = std::mem::zeroed();
                     let active_flag = i == 0
-                        || (self.component.getBusInfo(kAudio, dir, i, &mut info) == kResultOk
-                            && info.flags & (kDefaultActive as u32) != 0);
-                    let res = self
-                        .component
-                        .activateBus(kAudio, dir, i, active_flag as u8);
+                        || (self
+                            .component
+                            .getBusInfo(abi::<i32>(kAudio), dir, i, &mut info)
+                            == kResultOk
+                            && info.flags & (abi::<u32>(kDefaultActive)) != 0);
+                    let res =
+                        self.component
+                            .activateBus(abi::<i32>(kAudio), dir, i, active_flag as u8);
                     if i == 0 {
                         ensure!(
                             res == kResultOk || res == kNotImplemented,
@@ -1832,7 +1858,9 @@ impl PluginInstance for Vst3Plugin {
                 }
             }
             for i in 0..self.event_bus_count {
-                let _ = self.component.activateBus(kEvent, kInput, i, 1);
+                let _ = self
+                    .component
+                    .activateBus(abi::<i32>(kEvent), abi::<i32>(kInput), i, 1);
             }
 
             ensure!(
@@ -2011,7 +2039,7 @@ impl PluginInstance for Vst3Plugin {
             }
         }
         // Queue for the audio processor on the next block (or flush via 0-frame process if active).
-        self.handler.edits.lock().unwrap().push((id, value));
+        self.host_changes.push((id, value));
         Ok(())
     }
 
@@ -2273,6 +2301,9 @@ mod tests {
 
     #[derive(Default)]
     struct SynthCore {
+        transport: Vec<(i64, f64)>,
+        event_times: Vec<f64>,
+        points: i32,
         gain: f64,
         preset: usize,
         ctrl_tag: u32,
@@ -2306,7 +2337,9 @@ mod tests {
             kResultOk
         }
         unsafe fn getBusCount(&self, r#type: MediaType, dir: BusDirection) -> int32 {
-            if (r#type == kAudio && dir == kOutput) || (r#type == kEvent && dir == kInput) {
+            if (r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kOutput))
+                || (r#type == abi::<i32>(kEvent) && dir == abi::<i32>(kInput))
+            {
                 1
             } else {
                 0
@@ -2325,13 +2358,13 @@ mod tests {
             let b = &mut *bus;
             b.mediaType = r#type;
             b.direction = dir;
-            b.busType = kMain;
-            b.flags = kDefaultActive as u32;
-            if r#type == kAudio && dir == kOutput {
+            b.busType = abi::<i32>(kMain);
+            b.flags = abi::<u32>(kDefaultActive);
+            if r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kOutput) {
                 b.channelCount = 2;
                 write_str128(&mut b.name, "Main Out");
                 kResultOk
-            } else if r#type == kEvent && dir == kInput {
+            } else if r#type == abi::<i32>(kEvent) && dir == abi::<i32>(kInput) {
                 b.channelCount = 16;
                 write_str128(&mut b.name, "Note In");
                 kResultOk
@@ -2389,7 +2422,7 @@ mod tests {
             kResultOk
         }
         unsafe fn canProcessSampleSize(&self, symbolic_sample_size: int32) -> tresult {
-            if symbolic_sample_size == kSample32 {
+            if symbolic_sample_size == abi::<i32>(kSample32) {
                 kResultOk
             } else {
                 kResultFalse
@@ -2408,6 +2441,9 @@ mod tests {
         unsafe fn process(&self, data: *mut ProcessData) -> tresult {
             let d = &*data;
             let mut st = self.core.lock().unwrap();
+            let ctx = &*d.processContext;
+            st.transport
+                .push((ctx.projectTimeSamples, ctx.projectTimeMusic));
             if let Some(changes) =
                 vst3::ComRef::<IParameterChanges>::from_raw(d.inputParameterChanges)
             {
@@ -2417,6 +2453,7 @@ mod tests {
                     {
                         let pid = q.getParameterId();
                         let count = q.getPointCount();
+                        st.points += count;
                         if count > 0 {
                             let mut off = 0;
                             let mut val = 0.0;
@@ -2436,6 +2473,7 @@ mod tests {
                 for i in 0..list.getEventCount() {
                     let mut ev: Event = std::mem::zeroed();
                     if list.getEvent(i, &mut ev) == kResultOk {
+                        st.event_times.push(ev.ppqPosition);
                         evs.push(ev);
                     }
                 }
@@ -2453,12 +2491,12 @@ mod tests {
             for f in 0..(d.numSamples as usize) {
                 while e_idx < evs.len() && evs[e_idx].sampleOffset as usize <= f {
                     let ev = evs[e_idx];
-                    if ev.r#type == kNoteOnEvent as u16 {
+                    if ev.r#type == abi::<u16>(kNoteOnEvent) {
                         st.note_on = true;
                         st.pitch = ev.__field0.noteOn.pitch;
                         st.velocity = ev.__field0.noteOn.velocity;
                         st.phase = 0.0;
-                    } else if ev.r#type == kNoteOffEvent as u16 {
+                    } else if ev.r#type == abi::<u16>(kNoteOffEvent) {
                         st.note_on = false;
                     }
                     e_idx += 1;
@@ -2776,9 +2814,9 @@ mod tests {
             kResultOk
         }
         unsafe fn getBusCount(&self, r#type: MediaType, dir: BusDirection) -> int32 {
-            if r#type == kAudio && dir == kInput {
+            if r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kInput) {
                 2 // main stereo + aux sidechain stereo!
-            } else if r#type == kAudio && dir == kOutput {
+            } else if r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kOutput) {
                 1
             } else {
                 0
@@ -2795,8 +2833,16 @@ mod tests {
             b.mediaType = r#type;
             b.direction = dir;
             b.channelCount = 2;
-            b.busType = if index == 0 { kMain } else { kAux };
-            b.flags = if index == 0 { kDefaultActive as u32 } else { 0 };
+            b.busType = if index == 0 {
+                abi::<i32>(kMain)
+            } else {
+                abi::<i32>(kAux)
+            };
+            b.flags = if index == 0 {
+                abi::<u32>(kDefaultActive)
+            } else {
+                0
+            };
             write_str128(&mut b.name, if index == 0 { "Main" } else { "Sidechain" });
             kResultOk
         }
@@ -2850,7 +2896,7 @@ mod tests {
             kResultOk
         }
         unsafe fn canProcessSampleSize(&self, s: int32) -> tresult {
-            if s == kSample32 {
+            if s == abi::<i32>(kSample32) {
                 kResultOk
             } else {
                 kResultFalse
@@ -3156,6 +3202,86 @@ mod tests {
         synth.load_preset(&soft)?;
         assert_eq!(core.lock().unwrap().preset, 1);
         synth.deactivate();
+        Ok(())
+    }
+
+    fn mock_instrument() -> Result<(Vst3Plugin, Arc<Mutex<SynthCore>>)> {
+        let core = Arc::new(Mutex::new(SynthCore::default()));
+        let factory = ComWrapper::new(MockFactory {
+            synth_core: core.clone(),
+        });
+        let mut plugin = Vst3Plugin::from_factory(
+            factory
+                .to_com_ptr::<IPluginFactory2>()
+                .unwrap()
+                .upcast::<IPluginFactory>(),
+            0,
+        )?;
+        plugin.activate(48000., 128, ProcessMode::Offline)?;
+        Ok((plugin, core))
+    }
+    #[test]
+    fn vst3_only_plugin_edits_go_back_to_the_host() -> Result<()> {
+        let (mut plugin, core) = mock_instrument()?;
+        plugin.set_param(10, 0.4)?;
+        let block = |p: &mut Vst3Plugin| {
+            p.process(
+                &[],
+                &mut [&mut [0.; 128], &mut [0.; 128]],
+                128,
+                &[],
+                &TransportInfo::default(),
+            )
+        };
+        assert!(block(&mut plugin)?.is_empty());
+        assert_eq!(core.lock().unwrap().points, 1);
+        unsafe {
+            plugin.handler.performEdit(10, 0.8);
+        }
+        assert!(matches!(
+            block(&mut plugin)?.as_slice(),
+            [PluginEvent::ParamChange {
+                id: 10,
+                value: 0.8,
+                ..
+            }]
+        ));
+        assert!(block(&mut plugin)?.is_empty());
+        assert_eq!(core.lock().unwrap().points, 2);
+        Ok(())
+    }
+    #[test]
+    fn vst3_subblock_and_event_beats_advance() -> Result<()> {
+        let (mut plugin, core) = mock_instrument()?;
+        let time = TransportInfo {
+            tempo: 90.,
+            ppq_pos: 1.,
+            sample_pos: 32000,
+            ..Default::default()
+        };
+        plugin.process(
+            &[],
+            &mut [&mut [0.; 128], &mut [0.; 128]],
+            128,
+            &[
+                PluginEvent::ParamChange {
+                    frame: 32,
+                    id: 10,
+                    value: 0.5,
+                },
+                PluginEvent::NoteOn {
+                    frame: 80,
+                    channel: 0,
+                    key: 60,
+                    note_id: 1,
+                    velocity: 0.9,
+                },
+            ],
+            &time,
+        )?;
+        let core = core.lock().unwrap();
+        assert_eq!(core.transport, vec![(32000, 1.), (32032, 1.001)]);
+        assert_eq!(core.event_times, vec![1.0025]);
         Ok(())
     }
 

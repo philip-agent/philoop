@@ -1,6 +1,6 @@
 //! Offline Batch & live-monitor adapter over `crate::plugin::clap::ClapPlugin`.
 use super::{audio::Signal, plugin::Change};
-use crate::plugin::{clap::ClapPlugin, PluginEvent, PluginInstance, ProcessMode, TransportInfo};
+use crate::plugin::{clap::ClapPlugin, PluginEvent, PluginInstance, ProcessMode};
 use anyhow::{ensure, Result};
 use std::path::Path;
 
@@ -15,6 +15,7 @@ pub(super) struct Stream {
     events: Vec<PluginEvent>,
     cursor: usize,
     clock: usize,
+    time: crate::pact::Tempo,
 }
 
 impl Stream {
@@ -28,6 +29,7 @@ impl Stream {
         changes: Vec<Change>,
         extra_events: Vec<PluginEvent>,
         state: Option<&[u8]>,
+        time: crate::pact::Tempo,
     ) -> Result<Self> {
         ensure!(frames > 0 && rate > 0, "invalid CLAP dimensions");
         let mut plugin = ClapPlugin::open(path, index)?;
@@ -85,6 +87,7 @@ impl Stream {
             events,
             cursor: 0,
             clock: 0,
+            time,
         })
     }
 
@@ -104,8 +107,14 @@ impl Stream {
         ensure!(frames <= self.frames - self.clock, "CLAP frame overflow");
         let mut output = Signal::new(self.out_channels, frames)?;
         let mut block_events = Vec::new();
-        for a in (0..frames).step_by(BLOCK) {
-            let len = (frames - a).min(BLOCK);
+        let mut a = 0;
+        while a < frames {
+            let (transport, len) = super::plugin::native_block(
+                &self.time,
+                self.clock,
+                self.rate,
+                (frames - a).min(BLOCK),
+            );
             let end = self.clock + len;
             block_events.clear();
             while let Some(&ev) = self.events.get(self.cursor) {
@@ -181,13 +190,6 @@ impl Stream {
                 (0..self.out_channels).map(|_| vec![0.0; len]).collect();
             let mut out_slices: Vec<&mut [f32]> =
                 out_vecs.iter_mut().map(Vec::as_mut_slice).collect();
-            let transport = TransportInfo {
-                playing: true,
-                sample_pos: self.clock as i64,
-                tempo: 120.0,
-                ppq_pos: (self.clock as f64 / self.rate as f64) * 2.0,
-                ..TransportInfo::default()
-            };
             self.plugin
                 .process(&in_slices, &mut out_slices, len, &block_events, &transport)?;
             ensure!(
@@ -198,6 +200,7 @@ impl Stream {
             for (c, ch_out) in out_vecs.iter().enumerate() {
                 output.row_mut(c)[a..a + len].copy_from_slice(ch_out);
             }
+            a += len;
         }
         Ok(output)
     }
@@ -218,6 +221,7 @@ pub(super) fn render(
     changes: Vec<Change>,
     events: Vec<PluginEvent>,
     state: Option<&[u8]>,
+    time: crate::pact::Tempo,
 ) -> Result<(Signal, Option<Vec<u8>>)> {
     let in_channels = input.map_or(0, |s| s.channels);
     let mut stream = Stream::open(
@@ -229,6 +233,7 @@ pub(super) fn render(
         changes,
         events,
         state,
+        time,
     )?;
     let output = stream.process_frames(input, frames)?;
     Ok((output, stream.save()?))

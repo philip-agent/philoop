@@ -155,6 +155,7 @@ fn open_insert(
         changes(node)?,
         Vec::new(),
         state.as_deref(),
+        crate::pact::Tempo::read(node.get("tempo"), node.get("meter"))?,
     )
 }
 
@@ -223,6 +224,7 @@ pub(super) fn render_vst3(
     changes: &[Change],
     extra_events: &[PluginEvent],
     state: Option<&[u8]>,
+    time: crate::pact::Tempo,
 ) -> Result<(Signal, Option<Vec<u8>>)> {
     const BLOCK: usize = 512;
     let mut plugin = Vst3Plugin::open(path, idx)?;
@@ -277,8 +279,9 @@ pub(super) fn render_vst3(
     let mut output = Signal::new(out_channels, frames)?;
     let mut cursor = 0usize;
     let mut block_events = Vec::new();
-    for a in (0..frames).step_by(BLOCK) {
-        let len = (frames - a).min(BLOCK);
+    let mut a = 0;
+    while a < frames {
+        let (transport, len) = native_block(&time, a, rate, (frames - a).min(BLOCK));
         let end = a + len;
         block_events.clear();
         while let Some(&ev) = events.get(cursor) {
@@ -352,17 +355,11 @@ pub(super) fn render_vst3(
         };
         let mut out_vecs: Vec<Vec<f32>> = (0..out_channels).map(|_| vec![0.0; len]).collect();
         let mut out_slices: Vec<&mut [f32]> = out_vecs.iter_mut().map(Vec::as_mut_slice).collect();
-        let transport = TransportInfo {
-            playing: true,
-            sample_pos: a as i64,
-            tempo: 120.0,
-            ppq_pos: (a as f64 / rate as f64) * 2.0,
-            ..TransportInfo::default()
-        };
         plugin.process(&in_slices, &mut out_slices, len, &block_events, &transport)?;
         for (c, ch_out) in out_vecs.iter().enumerate() {
             output.row_mut(c)[a..a + len].copy_from_slice(ch_out);
         }
+        a = end;
     }
     plugin.deactivate();
     let saved = plugin.save_state()?;
@@ -384,6 +381,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Res
     let idx = index(n)?;
     let frames = input.map_or(j.frames, |s| s.frames);
     let extra_events = midi_events(&n["events"], frames)?;
+    let time = crate::pact::Tempo::read(n.get("tempo"), n.get("meter"))?;
     let (signal, state) = match format {
         PluginFormat::Clap => super::clap::render(
             &path,
@@ -394,6 +392,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Res
             changes,
             extra_events,
             state.as_deref(),
+            time,
         )?,
         PluginFormat::Vst3 => render_vst3(
             &path,
@@ -404,6 +403,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Res
             &changes,
             &extra_events,
             state.as_deref(),
+            time,
         )?,
     };
     ensure!(
@@ -415,4 +415,34 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Res
         state,
         checkpoints: None,
     })
+}
+
+pub(super) fn native_block(
+    time: &crate::pact::Tempo,
+    start: usize,
+    rate: usize,
+    max: usize,
+) -> (TransportInfo, usize) {
+    let (_, len) = time.run(start as u64, max);
+    let t = time.transport(start as u64, rate as f64, true, None);
+    (TransportInfo::from(&t), len)
+}
+
+#[test]
+fn native_blocks_follow_tempo_and_meter() -> Result<()> {
+    let time = crate::pact::Tempo::new([(0, 90., 0.), (32000, 150., 1.)])?.with_meter(3, 4)?;
+    let (before, len) = native_block(&time, 31950, 48000, 512);
+    assert_eq!((before.tempo, len), (90., 50));
+    let (after, _) = native_block(&time, 51200, 48000, 512);
+    assert_eq!(
+        (after.tempo, after.ppq_pos, after.time_sig_num),
+        (150., 2., 3)
+    );
+    assert_eq!(
+        native_block(&crate::pact::Tempo::default(), 24000, 48000, 128)
+            .0
+            .ppq_pos,
+        1.
+    );
+    Ok(())
 }

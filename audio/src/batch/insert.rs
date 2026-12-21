@@ -71,6 +71,7 @@ pub(super) fn process_with_events(
     let vst3 = format == PluginFormat::Vst3;
     let changes = ordered(param_changes, frames, vst3)?;
     let extra_events = midi_events(&raw_events, frames)?;
+    let time = crate::pact::Tempo::read(req.get("tempo"), req.get("meter"))?;
     let (out, saved) = match format {
         PluginFormat::Vst3 => render_vst3(
             &path,
@@ -81,6 +82,7 @@ pub(super) fn process_with_events(
             &changes,
             &extra_events,
             state,
+            time,
         )?,
         PluginFormat::Clap => clap::render(
             &path,
@@ -91,6 +93,7 @@ pub(super) fn process_with_events(
             changes,
             extra_events,
             state,
+            time,
         )?,
     };
     out.check()?;
