@@ -147,14 +147,17 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert_eq!(good["manifest"]["id"], "org.pact.test.acid-sub");
     assert!(good["wasm_bytes"].as_u64().unwrap() < 10_000);
 
-    // Also verify `describe()["pact_language"]` examples (including monolithic `example_faceplate`) compile cleanly.
+    // Also verify `describe()["pact_language"]` examples (`example_instrument`, `example_faceplate`,
+    // `example_oac_view`, and `example_effect`) compile and validate cleanly, and emit mandatory `theme`.
     let described = desk.request(&json!({"op": "describe"}), false)?;
+    assert!(described["pact_language"]["oac_view_schema"].is_string());
     let inst_src = described["pact_language"]["example_instrument"]
         .as_str()
         .expect("describe example_instrument");
     let inst_ui = &described["pact_language"]["example_faceplate"];
+    let inst_theme = &described["pact_language"]["example_theme"];
     let inst_res = desk.request(
-        &json!({"op": "pact_compile", "source": inst_src, "pact_ui": inst_ui}),
+        &json!({"op": "pact_compile", "source": inst_src, "pact_ui": inst_ui, "pact_theme": inst_theme}),
         false,
     )?;
     assert_eq!(
@@ -162,12 +165,53 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         "example_instrument+faceplate failed: {inst_res}"
     );
     assert_eq!(inst_res["has_monolithic_ui"], true);
+    assert_eq!(inst_res["theme"]["palette"]["accent"], "#ff6b2b");
+    assert_eq!(inst_res["theme"]["palette"]["background_top"], "#0f1219");
+    assert_eq!(
+        inst_res["theme"]["control_skins"]["param:tone/drive"]["cap"],
+        "ring_only"
+    );
+    let inst_manifest: philoop_engine::pact::spec::Manifest =
+        serde_json::from_value(inst_res["manifest"].clone())?;
+    let example_oac: philoop_engine::pact::spec::ViewSpec =
+        serde_json::from_value(described["pact_language"]["example_oac_view"].clone())?;
+    philoop_engine::oac::validate_view(&inst_manifest, &example_oac)?;
+
     let fx_src = described["pact_language"]["example_effect"]
         .as_str()
         .expect("describe example_effect");
     let fx_res = desk.request(&json!({"op": "pact_compile", "source": fx_src}), false)?;
     assert_eq!(fx_res["ok"], true, "example_effect failed: {fx_res}");
     assert_eq!(fx_res["has_monolithic_ui"], false);
+    assert!(fx_res["theme"]["id"].is_string());
+
+    // Invalid modular `pact_theme` hex color fails cleanly.
+    assert!(desk
+        .request(
+            &json!({
+                "op": "pact_compile",
+                "source": fx_src,
+                "pact_theme": {
+                    "id": "bad.theme",
+                    "name": "Bad",
+                    "palette": {
+                        "background": "nope",
+                        "panel": "#25272d",
+                        "border": "#383b44",
+                        "accent": "#f39c3d",
+                        "accent_secondary": "#5ec47a",
+                        "text": "#eceef2",
+                        "muted": "#8f94a3",
+                        "warn": "#e25d5d",
+                        "meter_low": "#4ec26b",
+                        "meter_mid": "#e5b83b",
+                        "meter_high": "#e25050"
+                    }
+                }
+            }),
+            false
+        )
+        .is_err());
 
     // 2. Create a fresh Playlist song and add our PACT synth directly from source.
     let dir = tempfile::tempdir()?;

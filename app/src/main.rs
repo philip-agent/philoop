@@ -496,6 +496,7 @@ impl Studio {
                 && self.song.as_ref().is_some_and(|previous| {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
+            let prev_song = (!ev.opened).then(|| self.song.clone()).flatten();
             if ev.opened {
                 self.pages = Default::default();
                 if let Some([undo, redo]) = s.history.take() {
@@ -508,12 +509,15 @@ impl Studio {
                 if let Some(e) = self.agent.switch() {
                     self.dialog = Dialog::Error(e);
                 }
-            } else if let Some(previous) = &self.song {
+            } else if let Some(previous) = prev_song.as_deref() {
                 self.agent.record(previous, &s, ev.status.as_deref());
             }
             self.order
                 .retain(|n| s.regions.iter().any(|r| &r.name == n));
             self.song = Some(Arc::new(s));
+            if let (Some(previous), Some(current)) = (prev_song.as_deref(), self.song.clone()) {
+                self.follow_agent_views(previous, &current);
+            }
             if stop_order {
                 self.send(json!({"op":"stop"}));
             }

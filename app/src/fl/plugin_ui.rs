@@ -1,20 +1,20 @@
-//! PACT plugins use their bundled faceplate, or Philoop's stock controls
-//! if they have none. An agent can pin a temporary OAC view. Dismissing it
-//! restores the plugin's normal controls.
+//! The PACT bundle's mandatory OAC theme styles both its faceplate and
+//! temporary Agent Views. A plugin without a faceplate uses the stock UI.
+//! Dismissing the Agent View returns to the plugin's normal controls.
 use super::*;
-use crate::controls::{Knob, GREEN, ORANGE};
-use oac_spec::{
-    CapStyle, ControlSkin, Manifest, Palette, ParamKind, ParamSpec, ThemeSpec, ViewSpec,
-};
-use oac_ui::{render_view, ResolvedTheme, SurfaceAction, SurfaceState};
+use crate::controls::{Knob, Light, GREEN, ORANGE};
+use oac_spec::{LayoutKind, Manifest, ParamKind, ParamSpec, ViewNode, ViewSpec};
+use oac_ui::{render_view_with_options, RenderOptions, ResolvedTheme, SurfaceAction, SurfaceState};
 use philoop_engine::pact::{
     self,
     spec::{FaceplateSpec, PluginBundle},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 // Philoop track/mixer surface tones.
+const BACK: Color32 = rgb(0x272d31);
+const HEAD: Color32 = rgb(0x21272b);
 const CARD: Color32 = rgb(0x2f3539);
 const CARD_LINE: Color32 = rgb(0x454d52);
 const PILL_BG: Color32 = rgb(0x23292d);
@@ -23,72 +23,104 @@ const CAPTION: Color32 = rgb(0x99a3a9);
 const INK: Color32 = rgb(0xdde3e6);
 const LIT: Color32 = rgb(0x8dff7d);
 
-/// Philoop's native FL-Studio-inspired OAC ThemeSpec (Layer 3).
-pub(super) fn philoop_oac_theme() -> ThemeSpec {
-    let mut control_skins = BTreeMap::new();
-    control_skins.insert(
-        "knob".into(),
-        ControlSkin {
-            cap: CapStyle::Beveled,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: false,
-            corner_radius: 4.0,
-            accent_override: None,
-        },
+fn rgba(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+fn push_quad(
+    mesh: &mut Mesh,
+    a: (Pos2, Color32),
+    b: (Pos2, Color32),
+    c: (Pos2, Color32),
+    d: (Pos2, Color32),
+) {
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(a.0, a.1);
+    mesh.colored_vertex(b.0, b.1);
+    mesh.colored_vertex(c.0, c.1);
+    mesh.colored_vertex(d.0, d.1);
+    mesh.add_triangle(base, base + 1, base + 2);
+    mesh.add_triangle(base, base + 2, base + 3);
+}
+
+/// Paint a full-bleed edge-to-edge plugin chassis backdrop from `theme`.
+fn paint_plugin_backdrop(p: &Painter, rect: Rect, theme: &ResolvedTheme, is_agent_view: bool) {
+    let top = theme.background_top.unwrap_or(theme.background);
+    let bottom = theme.background;
+    if top == bottom {
+        p.rect_filled(rect, CornerRadius::ZERO, top);
+    } else {
+        let mut mesh = Mesh::default();
+        push_quad(
+            &mut mesh,
+            (rect.left_top(), top),
+            (rect.right_top(), top),
+            (rect.right_bottom(), bottom),
+            (rect.left_bottom(), bottom),
+        );
+        p.add(Shape::mesh(mesh));
+    }
+    if is_agent_view {
+        let wash_h = rect.height().min(96.0);
+        if wash_h > 2.0 {
+            let wash_top = rgba(theme.accent, 22);
+            let wash_bot = rgba(theme.accent, 0);
+            let mut wash = Mesh::default();
+            push_quad(
+                &mut wash,
+                (rect.left_top(), wash_top),
+                (rect.right_top(), wash_top),
+                (pos2(rect.right(), rect.top() + wash_h), wash_bot),
+                (pos2(rect.left(), rect.top() + wash_h), wash_bot),
+            );
+            p.add(Shape::mesh(wash));
+        }
+    }
+    p.line_segment(
+        [
+            pos2(rect.left(), rect.top() + 0.5),
+            pos2(rect.right(), rect.top() + 0.5),
+        ],
+        Stroke::new(1.0_f32, rgba(Color32::WHITE, 18)),
     );
-    control_skins.insert(
-        "vintage_knob".into(),
-        ControlSkin {
-            cap: CapStyle::Hardware,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: true,
-            corner_radius: 4.0,
-            accent_override: Some("#f39c3d".into()),
-        },
-    );
-    ThemeSpec {
-        id: "philoop.fl.dark".into(),
-        name: "Philoop FL Dark".into(),
-        palette: Palette {
-            background: "#21272b".into(),
-            panel: "#2f3539".into(),
-            border: "#454d52".into(),
-            accent: "#f39c3d".into(),
-            accent_secondary: "#8dff7d".into(),
-            text: "#dde3e6".into(),
-            muted: "#99a3a9".into(),
-            warn: "#e25d5d".into(),
-            meter_low: "#4ec26b".into(),
-            meter_mid: "#e5b83b".into(),
-            meter_high: "#e25050".into(),
-        },
-        spacing: 8.0,
-        font_scale: 1.0,
-        default_control: ControlSkin {
-            cap: CapStyle::Beveled,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: false,
-            corner_radius: 4.0,
-            accent_override: None,
-        },
-        control_skins,
+}
+
+/// Whether an OAC View root already organizes its top-level controls into
+/// `Group` card(s) or `Tabs`, or needs a sleek module bay container on the
+/// full-bleed Agent View canvas.
+fn view_has_card_structure(node: &ViewNode) -> bool {
+    match node {
+        ViewNode::Layout {
+            kind: LayoutKind::Group | LayoutKind::Tabs,
+            ..
+        } => true,
+        ViewNode::Layout { children, .. } if !children.is_empty() => children.iter().all(|c| {
+            matches!(
+                c,
+                ViewNode::Layout {
+                    kind: LayoutKind::Group | LayoutKind::Tabs,
+                    ..
+                }
+            )
+        }),
+        _ => false,
     }
 }
 
-/// The owning strip stays the same when the musician selects a different track.
-fn effect_track<'a>(d: &'a Pages, effect: &str) -> Option<&'a str> {
+/// Look up the slot on its owning strip, independently of Mixer selection.
+/// Bypassed slots still belong to the strip. Slot numbers in edits start at 1.
+fn effect_slot<'a>(
+    d: &'a Pages,
+    effect: &str,
+) -> Option<(&'a str, usize, &'a philoop::FxSlotView)> {
     std::iter::once(("backing", &d.view.master))
         .chain(d.view.tracks.iter().map(|t| (t.id.as_str(), &t.strip)))
-        .find_map(|(id, strip)| {
-            strip
-                .slots
-                .iter()
-                .flatten()
-                .any(|fx| fx.id == effect)
-                .then_some(id)
+        .find_map(|(track, strip)| {
+            strip.slots.iter().enumerate().find_map(|(i, slot)| {
+                slot.as_ref()
+                    .filter(|fx| fx.id == effect)
+                    .map(|fx| (track, i + 1, fx))
+            })
         })
 }
 
@@ -96,63 +128,58 @@ fn effect_track<'a>(d: &'a Pages, effect: &str) -> Option<&'a str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target<'a> {
     Track(&'a str),
-    Effect(&'a str),
+    Effect { id: &'a str, owner: Option<&'a str> },
 }
 
 impl<'a> Target<'a> {
     fn id(self) -> &'a str {
         match self {
-            Target::Track(id) | Target::Effect(id) => id,
+            Target::Track(id) | Target::Effect { id, .. } => id,
         }
     }
 
     fn cmd_field(self) -> &'static str {
         match self {
             Target::Track(_) => "track",
-            Target::Effect(_) => "effect",
+            Target::Effect { .. } => "effect",
         }
     }
 
     fn spec(self, d: &'a Pages) -> &'a Value {
         match self {
             Target::Track(id) => &d.score["instruments"][id],
-            Target::Effect(id) => &d.score["effects"][id],
+            Target::Effect { id, .. } => &d.score["effects"][id],
         }
     }
 }
 
-/// Cached manifest and optional monolithic faceplate parsed from a verified
-/// `.pact` bundle on disk.
+/// Cached manifest, mandatory modular OAC theme, and optional monolithic
+/// faceplate parsed from a verified `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
+    theme: ResolvedTheme,
     ui: Option<FaceplateSpec>,
 }
 
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
+#[derive(Default)]
 pub(crate) struct State {
-    theme: ResolvedTheme,
     bundles: HashMap<(PathBuf, String), CachedBundle>,
     /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
     graph_search: HashMap<String, String>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            theme: ResolvedTheme::from_spec(philoop_oac_theme()),
-            bundles: HashMap::new(),
-            graph_search: HashMap::new(),
-        }
-    }
+    /// The gear belongs to one floating window, even if a track and FX share an ID.
+    settings_open: HashSet<Win>,
 }
 
 impl State {
     pub(crate) fn forget_song(&mut self) {
         self.bundles.clear();
         self.graph_search.clear();
+        self.settings_open.clear();
     }
 
-    /// Load & cache a `.pact` bundle's manifest + optional faceplate by `(song_root, rel_path)`.
+    /// Load & cache a `.pact` bundle's manifest, modular OAC theme, and optional
+    /// faceplate by `(song_root, rel_path)`.
     fn load(&mut self, root: &Path, rel: &str) -> Result<&CachedBundle, String> {
         let key = (root.to_path_buf(), rel.to_owned());
         if !self.bundles.contains_key(&key) {
@@ -163,6 +190,7 @@ impl State {
                 key.clone(),
                 CachedBundle {
                     manifest: bundle.manifest,
+                    theme: ResolvedTheme::from_spec(bundle.theme),
                     ui: bundle.ui,
                 },
             );
@@ -211,22 +239,218 @@ fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
 }
 
 impl Studio {
-    /// Shared PACT controls, telemetry and Library action for tracks and effects.
-    pub(super) fn pact_surface(&mut self, ui: &mut Ui, s: &Song, d: &Pages, target: Target<'_>) {
+    /// FL Studio Fruity Wrapper gear toggle placed immediately right of the
+    /// window's `▸` menu arrow. Lit bright green when wrapper settings are open.
+    fn wrapper_gear_tool(
+        &mut self,
+        bar: &mut TitleBar,
+        probe_key: &str,
+        open: bool,
+        tip: &str,
+    ) -> bool {
+        let mut clicked = false;
+        let mut hovered = false;
+        let mut center = None;
+        bar.custom(22., |ui, r| {
+            let resp = ui
+                .interact(
+                    r,
+                    ui.id().with(("wrapper-gear", probe_key)),
+                    Sense::CLICK | Sense::DRAG,
+                )
+                .on_hover_text(tip);
+            center = Some(r.center());
+            hovered = resp.hovered();
+            clicked = resp.clicked();
+            let p = ui.painter();
+            if open {
+                p.block(r, 3, rgb(0x273a25));
+                p.outline(r, 3, rgb(0x7be86b));
+            } else if hovered {
+                p.block(r, 3, LINE);
+            }
+            p.label(
+                r.center(),
+                Align2::CENTER_CENTER,
+                ph::GEAR_SIX,
+                15.,
+                if open {
+                    LIT
+                } else if hovered {
+                    WHITE
+                } else {
+                    rgb(0xd5d5db)
+                },
+            );
+        });
+        if let Some(pos) = center {
+            self.pages.probe(probe_key, pos);
+        }
+        if hovered {
+            self.hint(tip);
+        }
+        clicked
+    }
+
+    /// Compact FL wrapper action button (used for `"Save to Library…"` inside
+    /// the expanded gear panel of PACT instrument and effect windows).
+    fn wrapper_save_button(&mut self, ui: &mut Ui, rect: Rect, probe_key: &str, tip: &str) -> bool {
+        let resp = target(ui, rect, ("wrapper-save", probe_key)).on_hover_text(tip);
+        self.pages.probe(probe_key, rect.center());
+        let p = ui.painter();
+        let bg = if resp.hovered() {
+            rgb(0x3a4349)
+        } else {
+            rgb(0x2b3237)
+        };
+        p.block(rect, 3, bg);
+        p.outline(
+            rect,
+            3,
+            if resp.hovered() {
+                rgb(0x637079)
+            } else {
+                rgb(0x3f474d)
+            },
+        );
+        p.label(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Save to Library…",
+            11.,
+            if resp.hovered() { WHITE } else { INK },
+        );
+        if resp.hovered() {
+            self.hint(tip);
+        }
+        resp.clicked()
+    }
+
+    /// Common title-bar tools and Library action. The plugin fills the window
+    /// unless the musician has expanded the settings for this particular window.
+    pub(super) fn wrapper_header(
+        &mut self,
+        ui: &mut Ui,
+        bar: &mut TitleBar,
+        target: Target<'_>,
+        name: &str,
+    ) -> Option<Rect> {
+        let id = target.id();
+        let (window, kind, glyph, tip) = match target {
+            Target::Track(_) => (
+                Win::Instrument(id.into()),
+                "instrument",
+                ph::SLIDERS_HORIZONTAL,
+                "Wrapper settings (Cut, Swing, Save to Library)",
+            ),
+            Target::Effect { .. } => (
+                Win::Effect(id.into()),
+                "effect",
+                ph::WAVEFORM,
+                "Wrapper settings (effect bypass, wet/dry mix, Save to Library)",
+            ),
+        };
+        let was_open = self.fl.plugins.settings_open.contains(&window);
+        let mut open = was_open;
+        if self.wrapper_gear_tool(bar, &format!("{kind}-gear-{id}"), open, tip) {
+            open = !open;
+        }
+        let mut save = false;
+        bar.menu(|ui| {
+            let button = ui.button("Save to Library…");
+            self.pages
+                .probe(&format!("{kind}-menu-save-{id}"), button.rect.center());
+            if button.clicked() {
+                save = true;
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut open, "Wrapper settings").changed() {
+                ui.close_menu();
+            }
+        });
+        if open != was_open {
+            if open {
+                self.fl.plugins.settings_open.insert(window);
+            } else {
+                self.fl.plugins.settings_open.remove(&window);
+            }
+        }
+        let head = open.then(|| {
+            let body = ui.max_rect();
+            let height = if matches!(target, Target::Track(_)) {
+                46.
+            } else {
+                44.
+            };
+            let head = Rect::from_min_size(body.min, vec2(body.width(), height));
+            let p = ui.painter();
+            p.block(head, 0, HEAD);
+            // Give the mix and bypass controls room at the minimum window width.
+            let mut left = head.left() + 8.;
+            if head.width() >= 282. || matches!(target, Target::Track(_)) {
+                let badge = Rect::from_min_size(pos2(left, head.center().y - 17.), vec2(34., 34.));
+                p.block(badge, 3, rgb(0x2f363b));
+                p.label(badge.center(), Align2::CENTER_CENTER, glyph, 20., LIT);
+                left = badge.right() + 8.;
+            }
+            let save_r = Rect::from_min_size(pos2(left, head.center().y - 11.), vec2(104., 22.));
+            save |= self.wrapper_save_button(
+                ui,
+                save_r,
+                &format!("pact-save-{id}"),
+                &format!("Save {name} to your Philoop Library"),
+            );
+            head
+        });
+        if save {
+            let save_target = match target {
+                Target::Track(_) => SavePluginTarget::Track(id.into()),
+                Target::Effect { .. } => SavePluginTarget::Effect(id.into()),
+            };
+            self.open_save_plugin_prompt(save_target, name.to_owned());
+        }
+        head
+    }
+
+    /// Render a PACT instrument or effect surface flush edge-to-edge inside
+    /// `canvas_rect`:
+    /// - Monolithic faceplate: full-bleed plugin chassis gradient + bespoke layout
+    /// - Agent OAC View: full-bleed plugin-themed canvas + integrated top bar + balanced module bay
+    /// - Stock UI: Philoop's FL-styled Stock UI for headless plugins (no `bundle.ui`)
+    pub(super) fn pact_surface(
+        &mut self,
+        ui: &mut Ui,
+        s: &Song,
+        d: &Pages,
+        target: Target<'_>,
+        canvas_rect: Rect,
+    ) {
         let spec = target.spec(d);
         let Some(rel) = spec["files"]["bundle"].as_str() else {
-            ui.label(RichText::new("Missing PACT bundle path.").color(CAPTION));
+            ui.painter().block(canvas_rect, 0, BACK);
+            let mut inner = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("pact-missing", target.id()))
+                    .max_rect(canvas_rect.shrink2(vec2(12., 10.))),
+            );
+            inner.label(RichText::new("Missing PACT bundle path.").color(CAPTION));
             return;
         };
         let Some(root) = s.workspace.parent() else {
-            ui.label(RichText::new("Song workspace has no parent directory.").color(CAPTION));
+            ui.painter().block(canvas_rect, 0, BACK);
             return;
         };
 
-        let (manifest, faceplate_opt) = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.ui.clone()),
+        let (manifest, plugin_theme, faceplate_opt) = match self.fl.plugins.load(root, rel) {
+            Ok(b) => (b.manifest.clone(), b.theme.clone(), b.ui.clone()),
             Err(err) => {
-                ui.label(RichText::new(err).color(ORANGE));
+                ui.painter().block(canvas_rect, 0, BACK);
+                let mut inner = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("pact-err", target.id()))
+                        .max_rect(canvas_rect.shrink2(vec2(12., 10.))),
+                );
+                inner.label(RichText::new(err).color(ORANGE));
                 return;
             }
         };
@@ -240,7 +464,7 @@ impl Studio {
         let mut telemetry: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         let levels = match target {
             Target::Track(id) => self.fl_level_track(id),
-            Target::Effect(id) => effect_track(d, id).map_or([0.; 2], |id| self.fl_level_track(id)),
+            Target::Effect { owner, .. } => owner.map_or([0.; 2], |id| self.fl_level_track(id)),
         };
         for t in &manifest.telemetry {
             if t.kind == oac_spec::TelemetryKind::Meter {
@@ -249,110 +473,276 @@ impl Studio {
         }
 
         let mut switch_cmd: Option<Value> = None;
-
-        if let SurfaceMode::AgentOac(av) = &mode {
-            Frame::NONE
-                .fill(blend(PILL_BG, ORANGE, 0.14))
-                .stroke(Stroke::new(1.0_f32, ORANGE))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let badge = format!("✦ {}", av.title);
-                        let lbl = ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
-                        self.pages
-                            .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let back_label = if has_faceplate { "Plugin UI" } else { "Back" };
-                            let back = view_pill(ui, back_label, false, false);
-                            self.pages
-                                .probe(&format!("pact-view-{id}-back"), back.rect.center());
-                            if back.clicked() {
-                                switch_cmd = Some(json!({
-                                    "op": "plugin_view",
-                                    field: id,
-                                    "clear": true
-                                }));
-                            }
-                        });
-                    });
-                });
-            ui.add_space(6.0);
-        }
-
-        // --- Body ---
         let prefix = format!("pact-{id}");
+        let clip = canvas_rect.intersect(ui.clip_rect());
+
         let actions = match &mode {
             SurfaceMode::Monolithic(fp) => {
-                let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
-                let acts = faceplate::render_faceplate(
-                    ui,
-                    fp,
-                    &manifest,
-                    &params,
-                    &telemetry,
-                    &prefix,
-                    |name, at| recorded_probes.push((name.to_owned(), at)),
+                paint_plugin_backdrop(
+                    &ui.painter().with_clip_rect(clip),
+                    canvas_rect,
+                    &plugin_theme,
+                    false,
                 );
+                let mut body_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("pact-mono", id))
+                        .max_rect(canvas_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                body_ui.set_clip_rect(clip);
+                let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
+                let acts = ScrollArea::both()
+                    .id_salt(("pact-mono-scroll", id))
+                    .auto_shrink([false, false])
+                    .show(&mut body_ui, |ui| {
+                        faceplate::render_faceplate(
+                            ui,
+                            fp,
+                            &plugin_theme,
+                            &manifest,
+                            &params,
+                            &telemetry,
+                            &prefix,
+                            |name, at| recorded_probes.push((name.to_owned(), at)),
+                        )
+                    })
+                    .inner;
                 for (name, at) in recorded_probes {
                     self.pages.probe(&name, at);
                 }
                 acts
             }
-            SurfaceMode::AgentOac(view) => {
+            SurfaceMode::AgentOac(av) => {
+                let p = ui.painter().with_clip_rect(clip);
+                paint_plugin_backdrop(&p, canvas_rect, &plugin_theme, true);
+
+                // Flush integrated Agent View header strip at the top of the plugin canvas.
+                const AGENT_BAR_H: f32 = 36.0;
+                let bar_rect = Rect::from_min_size(
+                    canvas_rect.min,
+                    vec2(canvas_rect.width(), AGENT_BAR_H.min(canvas_rect.height())),
+                );
+                let bar_fill = oac_ui::theme::blend(plugin_theme.panel, plugin_theme.accent, 0.14);
+                p.rect_filled(bar_rect, CornerRadius::ZERO, bar_fill);
+                p.line_segment(
+                    [bar_rect.left_bottom(), bar_rect.right_bottom()],
+                    Stroke::new(1.0_f32, rgba(plugin_theme.accent, 95)),
+                );
+                let mut bar_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("pact-agent-bar", id))
+                        .max_rect(bar_rect.shrink2(vec2(14.0, 4.0)))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                bar_ui.set_clip_rect(bar_rect.intersect(clip));
+                bar_ui.spacing_mut().item_spacing.x = 8.0;
+
+                // Glowing sparkle icon.
+                let (spark_r, _) = bar_ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                if plugin_theme.glow {
+                    bar_ui.painter().circle_filled(
+                        spark_r.center(),
+                        9.0,
+                        rgba(plugin_theme.accent, 38),
+                    );
+                }
+                bar_ui.painter().text(
+                    spark_r.center(),
+                    Align2::CENTER_CENTER,
+                    ph::SPARKLE,
+                    FontId::proportional(14.5),
+                    plugin_theme.accent,
+                );
+                let lbl = bar_ui.label(
+                    RichText::new(&av.title)
+                        .strong()
+                        .size(13.5)
+                        .color(plugin_theme.text),
+                );
+                self.pages
+                    .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
+                Frame::NONE
+                    .fill(rgba(plugin_theme.accent, 28))
+                    .stroke(Stroke::new(1.0_f32, rgba(plugin_theme.accent, 105)))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(5, 1))
+                    .show(&mut bar_ui, |ui| {
+                        ui.label(
+                            RichText::new("AGENT VIEW")
+                                .size(9.0)
+                                .strong()
+                                .color(plugin_theme.accent),
+                        );
+                    });
+
+                bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let back_label = if has_faceplate { "Plugin UI" } else { "Back" };
+                    let back = ui.add(
+                        Button::new(
+                            RichText::new(back_label)
+                                .size(11.0)
+                                .strong()
+                                .color(plugin_theme.text),
+                        )
+                        .fill(plugin_theme.background)
+                        .stroke(Stroke::new(1.0_f32, plugin_theme.border))
+                        .corner_radius(CornerRadius::same(4))
+                        .min_size(vec2(72.0, 22.0)),
+                    );
+                    self.pages
+                        .probe(&format!("pact-view-{id}-back"), back.rect.center());
+                    if back.hovered() {
+                        self.hint(if has_faceplate {
+                            "Return to the full plugin faceplate"
+                        } else {
+                            "Return to all plugin controls"
+                        });
+                    }
+                    if back.clicked() {
+                        switch_cmd = Some(json!({
+                            "op": "plugin_view",
+                            field: id,
+                            "clear": true
+                        }));
+                    }
+                });
+
+                // Centered, poised module bay below the integrated top bar.
+                let body_rect = Rect::from_min_max(
+                    pos2(canvas_rect.left(), bar_rect.bottom()),
+                    canvas_rect.max,
+                );
+                let mut body_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("pact-agent-body", id))
+                        .max_rect(body_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                body_ui.set_clip_rect(body_rect.intersect(clip));
+
+                let size_key = Id::new(("oac-agent-size", id, &av.id));
+                let prev_size = ui.ctx().data(|m| m.get_temp::<Vec2>(size_key));
+                let avail = body_rect.size();
+                let pad_x = prev_size
+                    .map(|sz| ((avail.x - sz.x) * 0.5).max(16.0))
+                    .unwrap_or(16.0);
+                let pad_y = prev_size
+                    .map(|sz| ((avail.y - sz.y) * 0.36).clamp(16.0, 72.0))
+                    .unwrap_or(18.0);
+
+                let needs_bay = !view_has_card_structure(&av.root);
+                let radius = plugin_theme
+                    .spec
+                    .default_control
+                    .corner_radius
+                    .round()
+                    .clamp(4.0, 10.0) as u8;
                 let state = SurfaceState {
                     manifest: &manifest,
                     params: &params,
                     telemetry: &telemetry,
                     probe_prefix: &prefix,
                 };
-                let theme = self.fl.plugins.theme.clone();
                 let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
-                let mut probe_cb = |name: &str, at: Pos2| {
-                    recorded_probes.push((name.to_owned(), at));
-                };
-                let acts = render_view(ui, view, &state, &theme, Some(&mut probe_cb));
+                let mut measured = Vec2::ZERO;
+
+                let acts = ScrollArea::both()
+                    .id_salt(("pact-agent-scroll", id))
+                    .auto_shrink([false, false])
+                    .show(&mut body_ui, |ui| {
+                        ui.add_space(pad_y);
+                        let out = ui
+                            .horizontal(|ui| {
+                                ui.add_space(pad_x);
+                                let mut probe_cb = |name: &str, at: Pos2| {
+                                    recorded_probes.push((name.to_owned(), at));
+                                };
+                                let (acts, content_rect) = if needs_bay {
+                                    let resp = Frame::NONE
+                                        .fill(plugin_theme.panel)
+                                        .stroke(Stroke::new(1.0_f32, plugin_theme.border))
+                                        .corner_radius(CornerRadius::same(radius))
+                                        .inner_margin(Margin {
+                                            left: 20,
+                                            right: 20,
+                                            top: 16,
+                                            bottom: 18,
+                                        })
+                                        .show(ui, |ui| {
+                                            render_view_with_options(
+                                                ui,
+                                                av,
+                                                &state,
+                                                &plugin_theme,
+                                                RenderOptions { framed: false },
+                                                Some(&mut probe_cb),
+                                            )
+                                        });
+                                    let r = resp.response.rect;
+                                    let top_bar = Rect::from_min_max(
+                                        pos2(r.left() + radius as f32, r.top() + 0.5),
+                                        pos2(r.right() - radius as f32, r.top() + 2.5),
+                                    );
+                                    ui.painter().rect_filled(
+                                        top_bar,
+                                        CornerRadius::same(1),
+                                        rgba(plugin_theme.accent, 215),
+                                    );
+                                    (resp.inner, r)
+                                } else {
+                                    let resp = ui.scope(|ui| {
+                                        render_view_with_options(
+                                            ui,
+                                            av,
+                                            &state,
+                                            &plugin_theme,
+                                            RenderOptions { framed: false },
+                                            Some(&mut probe_cb),
+                                        )
+                                    });
+                                    (resp.inner, resp.response.rect)
+                                };
+                                measured = content_rect.size();
+                                ui.add_space(16.0);
+                                acts
+                            })
+                            .inner;
+                        ui.add_space(16.0);
+                        out
+                    })
+                    .inner;
+
+                if measured.x > 0.0 && prev_size.is_none_or(|prev| (prev - measured).length() > 1.0)
+                {
+                    ui.ctx().data_mut(|m| m.insert_temp(size_key, measured));
+                    ui.ctx().request_repaint();
+                }
                 for (name, at) in recorded_probes {
                     self.pages.probe(&name, at);
                 }
                 acts
             }
-            SurfaceMode::Stock => self.render_stock_ui(ui, id, &manifest, &params),
+            SurfaceMode::Stock => {
+                ui.painter()
+                    .with_clip_rect(clip)
+                    .block(canvas_rect, 0, BACK);
+                let mut body_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("pact-stock", id))
+                        .max_rect(canvas_rect.shrink2(vec2(12., 10.)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                body_ui.set_clip_rect(clip);
+                ScrollArea::vertical()
+                    .id_salt(("pact-stock-scroll", id))
+                    .auto_shrink([false, false])
+                    .show(&mut body_ui, |ui| {
+                        self.render_stock_ui(ui, id, &manifest, &params)
+                    })
+                    .inner
+            }
         };
-
-        // Subtle footer link: Save to Library…
-        ui.add_space(4.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let save = ui.add(
-                Button::new(RichText::new("Save to Library…").size(10.5).color(CAPTION))
-                    .frame(false),
-            );
-            self.pages
-                .probe(&format!("pact-save-{id}"), save.rect.center());
-            if save.hovered() {
-                self.hint(format!(
-                    "Save {} to your Philoop Library for use in any project",
-                    manifest.name
-                ));
-            }
-            if save.clicked() {
-                let default_name = match target {
-                    Target::Track(cid) => d
-                        .view
-                        .tracks
-                        .iter()
-                        .find(|c| c.id == cid)
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| manifest.name.clone()),
-                    Target::Effect(_) => manifest.name.clone(),
-                };
-                let save_target = match target {
-                    Target::Track(cid) => SavePluginTarget::Track(cid.to_owned()),
-                    Target::Effect(eid) => SavePluginTarget::Effect(eid.to_owned()),
-                };
-                self.open_save_plugin_prompt(save_target, default_name);
-            }
-        });
 
         if let Some(cmd) = switch_cmd {
             self.fl_edit_later(cmd);
@@ -594,8 +984,9 @@ impl Studio {
         }
     }
 
-    /// Floating Mixer FX plugin window (`Win::Effect(id)`): shows PACT OAC/Stock
-    /// surface for PACT effects, or native Gain/Lowpass controls for built-in FX.
+    /// Floating Mixer FX plugin window (`Win::Effect(id)`): FL Studio-style
+    /// flush wrapper for PACT effects (with title-bar gear toggle revealing
+    /// bypass/mix/Save to Library), or native Gain/Lowpass/Graph controls.
     pub(super) fn effect_window(
         &mut self,
         ui: &mut Ui,
@@ -607,11 +998,93 @@ impl Studio {
         let Some(spec) = d.score["effects"].get(id) else {
             return;
         };
-        let owner = effect_track(d, id).map_or_else(|| "Mixer".into(), |id| track_name(d, id));
-        bar.title(format!("{id} ({owner})"));
+        let slot_info = effect_slot(d, id);
+        let owner = slot_info.map(|(track, _, _)| track);
+        let title = owner.map_or_else(|| "Mixer".into(), |track| track_name(d, track));
+        bar.title(format!("{id} ({title})"));
 
         let body = ui.max_rect();
-        ui.painter().block(body, 0, rgb(0x272d31));
+        if spec["op"] == "pact" {
+            let default_name = spec["files"]["bundle"]
+                .as_str()
+                .and_then(|rel| {
+                    s.workspace
+                        .parent()
+                        .and_then(|root| self.fl.plugins.display_name(root, rel))
+                })
+                .unwrap_or_else(|| id.to_owned());
+            let target = Target::Effect { id, owner };
+            let canvas = if let Some(head) = self.wrapper_header(ui, bar, target, &default_name) {
+                let p = ui.painter().clone();
+                if let Some((track_key, slot_num, fx)) = slot_info {
+                    let y = head.top() + 17.;
+                    let right = head.right() - 12.;
+                    let slot_r = Rect::from_min_size(pos2(right - 44., y - 9.), vec2(44., 18.));
+                    let mix_r =
+                        Rect::from_center_size(pos2(slot_r.left() - 24., y), vec2(22., 22.));
+                    let light_r =
+                        Rect::from_center_size(pos2(mix_r.center().x - 30., y), vec2(11., 11.));
+                    p.block(slot_r, 3, rgb(0x1b2024));
+                    p.outline(slot_r, 3, rgb(0x363e44));
+                    p.label(
+                        slot_r.center(),
+                        Align2::CENTER_CENTER,
+                        &format!("S{slot_num}"),
+                        11.,
+                        INK,
+                    );
+                    for (r, cap) in [(light_r, "ON"), (mix_r, "MIX"), (slot_r, "SLOT")] {
+                        p.text(
+                            pos2(r.center().x, head.top() + 36.),
+                            Align2::CENTER_CENTER,
+                            cap,
+                            FontId::proportional(8.),
+                            CAPTION,
+                        );
+                    }
+                    let lit = Light::new(fx.enabled)
+                        .probe(&format!("effect-light-{id}"))
+                        .show(ui, Id::new(("effect-light", id)), light_r);
+                    if lit.toggle {
+                        self.fl_edit(json!({
+                            "op": "route_effect",
+                            "track": track_key,
+                            "slot": slot_num,
+                            "connected": !fx.enabled
+                        }));
+                    }
+                    let title = format!("{id} mix");
+                    let live = Knob::mix(&title, fx.mix)
+                        .probe(&format!("effect-mix-{id}"))
+                        .show(ui, Id::new(("effect-mix", id)), mix_r);
+                    self.fl_control_menu(
+                        ui,
+                        &["playlist", "fx", id, "mix"],
+                        &title,
+                        &live,
+                        1.0,
+                        0.0,
+                        1.0,
+                        true,
+                    );
+                }
+
+                p.line_segment(
+                    [
+                        pos2(body.left(), head.bottom()),
+                        pos2(body.right(), head.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, rgb(0x13171a)),
+                );
+                Rect::from_min_max(pos2(body.left(), head.bottom() + 1.0), body.max)
+            } else {
+                body
+            };
+            self.pact_surface(ui, s, d, target, canvas);
+            return;
+        }
+
+        ui.painter().block(body, 0, BACK);
         let mut inner = ui.new_child(
             UiBuilder::new()
                 .id_salt(("effect-body", id))
@@ -624,7 +1097,6 @@ impl Studio {
             .id_salt(("effect-scroll", id))
             .auto_shrink([false, false])
             .show(&mut inner, |ui| match spec["op"].as_str() {
-                Some("pact") => self.pact_surface(ui, s, d, Target::Effect(id)),
                 Some("gain") => {
                     let g = spec["gain"].as_f64().unwrap_or(1.0);
                     ui.horizontal(|ui| {
@@ -763,31 +1235,4 @@ impl Studio {
                 });
         }
     }
-}
-
-fn view_pill(ui: &mut Ui, label: &str, active: bool, accent: bool) -> Response {
-    let fill = if active && accent {
-        blend(PILL_ACTIVE, ORANGE, 0.30)
-    } else if active {
-        PILL_ACTIVE
-    } else {
-        PILL_BG
-    };
-    let border = if active && accent {
-        ORANGE
-    } else if active {
-        LIT
-    } else {
-        CARD_LINE
-    };
-    ui.add(
-        Button::new(
-            RichText::new(label)
-                .size(11.0)
-                .color(if active { WHITE } else { CAPTION }),
-        )
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(3)),
-    )
 }

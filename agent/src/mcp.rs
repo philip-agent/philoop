@@ -70,22 +70,31 @@ pub fn describe() -> Value {
     for (k, v) in ops {
         map.insert(k.into(), json!(v));
     }
-    let example_faceplate: Value = serde_json::from_str(
+    let example_theme: Value = serde_json::from_str(
         r##"{
-            "width": 520,
-            "style": {
-                "bg_top": "#0f1219",
-                "bg_bottom": "#191e2a",
-                "surface": "#1d2331",
+            "palette": {
+                "background_top": "#0f1219",
+                "background": "#191e2a",
+                "panel": "#1d2331",
                 "screen": "#07090e",
                 "border": "#30394d",
                 "accent": "#ff6b2b",
-                "accent_alt": "#ffc145",
+                "accent_secondary": "#ffc145",
                 "text": "#eef2f8",
                 "muted": "#8a95aa",
-                "corner_radius": 8,
                 "glow": true
             },
+            "default_control": {
+                "cap": "hardware",
+                "tick_marks": true,
+                "corner_radius": 8
+            }
+        }"##,
+    )
+    .expect("valid example modular theme JSON");
+    let example_faceplate: Value = serde_json::from_str(
+        r##"{
+            "width": 520,
             "header": {
                 "title": "WARM SUB",
                 "subtitle": "ANALOG BASS SYNTHESIZER",
@@ -141,6 +150,29 @@ pub fn describe() -> Value {
         }"##,
     )
     .expect("valid example faceplate JSON");
+    let example_oac_view: Value = serde_json::from_str(
+        r##"{
+            "id": "bass-punch",
+            "title": "Bass Punch",
+            "root": {
+                "node": "layout",
+                "kind": "row",
+                "children": [
+                    {
+                        "node": "layout",
+                        "kind": "group",
+                        "title": "Tone",
+                        "children": [
+                            {"node": "control", "kind": "knob", "param": "filter/cutoff", "emphasis": "accent"},
+                            {"node": "control", "kind": "knob", "param": "tone/drive"}
+                        ]
+                    },
+                    {"node": "visualizer", "kind": "meter", "telemetry": "peak", "height": 56}
+                ]
+            }
+        }"##,
+    )
+    .expect("valid example OAC ViewSpec JSON");
     json!({
         "formats":{"workspace":"philoop.workspace/1","graph":"philoop.graph/1"},
         "session":"New starts a Playlist song at path like FL Studio's empty project in track form: 140 BPM, one instrument track named Sampler (ID sampler) holding an empty Sampler, Master, and no clips. Supply bpm (10 to 522, up to three decimals) for another tempo. Use playlist:false for an empty plain score with the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
@@ -163,7 +195,11 @@ pub fn describe() -> Value {
             "summary": "Zero-install pure-Rust DSP compiler targeting sandboxed portable PACT v1 .wasm bundles. Put DSP in pact_source and give the plugin its own bespoke monolithic faceplate via pact_ui (FaceplateSpec JSON)—loaded deterministically just like VST3/CLAP. Reserve OAC plugin_view strictly for temporary agent-managed focused micro-surfaces.",
             "syntax": "plugin \"Name\" { id: \"org.me.slug\", kind: instrument|effect|utility, voices: 8, tail: 4800 } | param key: hz|ms|db|pct|st|ratio|int|bool|enum = default (min..max, log|exp|linear, group: \"Group\", labels: [\"A\",\"B\"]) | telemetry key: meter[2]|scope[64]|spectrum[32] (\"Label\") | state { let x: f32 = 0.0; let filt: Svf; let buf: [f32; 64]; } | voice { let phase: f32 = 0.0; let env: Adsr; fn render(note: Note) -> (f32, f32) { ... } } (note fields: note.hz, note.key, note.velocity, note.gate, note.active, note.age) | fn process(l: f32, r: f32) -> (f32, f32) { ... } | tool \"name\" (\"Description\") { let a = arg(\"k\", 1.0); cutoff = clamp(...); }",
             "stdlib": "Constants/math: sample_rate, inv_sample_rate, pi, tau, saw_blep(phase,dt), square_blep(phase,dt,pw), tri(phase), sine(phase), noise(), wrap(x), clamp(x,lo,hi), lerp(a,b,t), db_to_lin(db), lin_to_db(x), midi_to_hz(m), sin, cos, tan, tanh, exp, exp2, ln, log2, pow, sqrt, abs, min, max, floor, ceil, emit(telemetry_key, v0, ...). Stateful types (in state{} or voice{}): Svf (.lowpass/.highpass/.bandpass/.notch(x,hz,res)), Biquad (.lowpass/.highpass/.bandpass(x,hz,q), .peak/.lowshelf/.highshelf(x,hz,q,db)), OnePole (.lowpass/.highpass(x,hz)), Adsr (.tick(gate,a_ms,d_ms,sustain,r_ms), .is_active()), Smooth (.tick(target,ms)), EnvFollower (.tick(x,a_ms,r_ms)), Delay(N) (.write(x), .read(samples), .process(x,samples,fb)), Allpass(N) (.tick(x,samples,coeff)).",
-            "monolithic_ui_schema": "Pass pact_ui JSON on pact_compile / add_track / instrument / add_effect / replace_effect: {width?, style:{bg_top,bg_bottom,surface,screen,border,accent,accent_alt,text,muted,corner_radius,glow}, header?:{title,subtitle?,badge?,meter?}, body:<node>}. Nodes (tag 'type'): row{gap,children}, column{gap,children}, grid{columns,gap,children}, section{title?,accent?,fill?,children}, display{kind:'envelope'|'waveshaper'|'filter'|'meter'|'scope'|'spectrum'|'led', title?, params:[...], telemetry?, height?, color?}, knob{param,label?,radius?,style:'beveled'|'hardware'|'neon_ring'|'vintage'|'flat',color?,ticks?,bipolar?}, fader{param,label?,height?,color?}, toggle{param,label?,color?}, select{param,label?}, xy_pad{x_param,y_param,label?,size?,color?}, button{tool,args?,label?,color?}, text{text,size?,bold?,color?}, divider{color?}, spacer{size?}. Param keys use 'group_slug/name' when param has a group (e.g. 'filter/cutoff'), or 'name' when ungrouped.",
+            "modular_theme_schema": "Pass pact_theme (OAC Layer 3 ThemeSpec JSON) on pact_compile / add_track / instrument / add_effect / replace_effect — single source of truth styling BOTH monolithic pact_ui faceplates and temporary Agent OAC Views (all fields have defaults): {palette:{background, background_top?, panel, screen, border, accent, accent_secondary, text, muted, warn, meter_low, meter_mid, meter_high, glow}, spacing?, font_scale?, default_control:{cap:'flat'|'beveled'|'ring_only'|'hardware', sweep_degrees?, arc_width?, tick_marks?, corner_radius?, accent_override?}, control_skins?:{name: ControlSkin}}.",
+            "example_theme": example_theme,
+            "monolithic_ui_schema": "Pass pact_ui JSON on pact_compile / add_track / instrument / add_effect / replace_effect (uses the bundle's single modular `theme` for all colors/gradients/glow): {width?, height?, header?:{title,subtitle?,badge?,meter?}, body:<node>}. Nodes (tag 'type'): row{gap,children}, column{gap,children}, grid{columns,gap,children}, section{title?,accent?,fill?,children}, display{kind:'envelope'|'waveshaper'|'filter'|'meter'|'scope'|'spectrum'|'led', title?, params:[...], telemetry?, height?, color?}, knob{param,label?,radius?,style:'beveled'|'hardware'|'neon_ring'|'vintage'|'flat',color?,ticks?,bipolar?}, fader{param,label?,height?,color?}, toggle{param,label?,color?}, select{param,label?}, xy_pad{x_param,y_param,label?,size?,color?}, button{tool,args?,label?,color?}, text{text,size?,bold?,color?}, divider{color?}, spacer{size?}. Param keys use 'group_slug/name' when param has a group (e.g. 'filter/cutoff'), or 'name' when ungrouped.",
+            "oac_view_schema": "Pass view (OAC ViewSpec JSON) on plugin_view to surface a temporary focused agent micro-UI (automatically styled with the plugin's mandatory modular ThemeSpec and brought to the foreground in desktop): {id, title, preferred_width?, preferred_height?, root:<node>}. Nodes (tag 'node'): layout{kind:'row'|'column'|'grid'|'group'|'tabs'|'split', title?, columns?, children:[...]}, control{kind:'knob'|'fader'|'toggle'|'select'|'xy_pad'|'envelope'|'eq_curve'|'button', param?, params?, tool?, tool_args?, label?, size?:'sm'|'md'|'lg', emphasis?:'normal'|'accent'|'muted'|'warn', skin?}, visualizer{kind:'meter'|'scope'|'spectrum'|'response_curve'|'voice_leds', telemetry, label?, height?}, label{text, emphasis?}, spacer{size?}. Pass {op:'plugin_view', track|effect, clear:true} to dismiss.",
+            "example_oac_view": example_oac_view,
             "example_instrument": "plugin \"Warm Sub\" { id: \"org.pact.warm-sub\", kind: instrument, voices: 8, tail: 4800 }\nparam cutoff: hz = 900.0 (40.0..18000.0, log, group: \"Filter\")\nparam res: pct = 0.25 (0.0..0.9, group: \"Filter\")\nparam drive: db = 2.0 (0.0..24.0, group: \"Tone\")\nparam release: ms = 180.0 (5.0..2000.0, log, group: \"Env\")\ntelemetry peak: meter[2] (\"Peak\")\nvoice {\n    let phase: f32 = 0.0;\n    let env: Adsr;\n    let filt: Svf;\n    fn render(note: Note) -> (f32, f32) {\n        let dt = note.hz * inv_sample_rate;\n        phase = wrap(phase + dt);\n        let osc = saw_blep(phase, dt) * 0.7 + sine(phase * 0.5) * 0.35;\n        let g = env.tick(note.gate, 4.0, 40.0, 0.75, release);\n        let y = filt.lowpass(tanh(osc * db_to_lin(drive)), cutoff, res) * g * note.velocity * 0.4;\n        (y, y)\n    }\n}\nfn process(l: f32, r: f32) -> (f32, f32) { emit(peak, l, r); (l, r) }",
             "example_faceplate": example_faceplate,
             "example_effect": "plugin \"Tape Glow\" { id: \"org.pact.tape-glow\", kind: effect, tail: 2400 }\nparam drive: db = 4.0 (0.0..24.0, group: \"Tape\")\nparam tone: hz = 6500.0 (400.0..18000.0, log, group: \"Tape\")\nparam mix: pct = 1.0 (0.0..1.0, group: \"Output\")\nstate {\n    let lp_l: OnePole;\n    let lp_r: OnePole;\n}\nfn process(l: f32, r: f32) -> (f32, f32) {\n    let g = db_to_lin(drive);\n    let wl = lp_l.lowpass(tanh(l * g), tone);\n    let wr = lp_r.lowpass(tanh(r * g), tone);\n    (lerp(l, wl, mix), lerp(r, wr, mix))\n}"

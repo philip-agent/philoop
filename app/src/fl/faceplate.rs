@@ -1,19 +1,14 @@
-//! Deterministic GPU-rendered monolithic faceplate engine for PACT plugins
-//! (`pact_spec::FaceplateSpec`).
-//!
-//! Unlike OAC (which is host-themed and managed dynamically by AI agents), a
-//! PACT monolithic faceplate owns its full visual identity — gradient chassis,
-//! recessed glossy screens with live reactive curves, bespoke hardware/neon/
-//! vintage knobs, LEDs, and typography — rendered directly in Philoop's `egui`
-//! canvas at 120 FPS with zero OS WebView airspace glitches.
+//! PACT faceplates and temporary Agent Views share the bundle's OAC theme.
+//! The host paints the window background. Here the plugin's faceplate lays
+//! out its header, controls, displays and live meters on that canvas.
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout,
     Margin, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use oac_spec::{Manifest, ParamKind, ParamSpec};
-use oac_ui::{parse_hex_color, SurfaceAction};
+use oac_ui::{parse_hex_color, ResolvedTheme, SurfaceAction};
 use philoop_engine::pact::spec::{
-    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, FaceplateStyle, KnobStyle,
+    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, KnobStyle,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -21,7 +16,6 @@ use std::f32::consts::TAU;
 
 struct Palette {
     bg_top: Color32,
-    bg_bottom: Color32,
     surface: Color32,
     screen: Color32,
     border: Color32,
@@ -34,20 +28,23 @@ struct Palette {
 }
 
 impl Palette {
-    fn from_style(s: &FaceplateStyle) -> Self {
+    fn from_theme(t: &ResolvedTheme) -> Self {
         Self {
-            bg_top: parse_hex_color(&s.bg_top).unwrap_or(Color32::from_rgb(0x11, 0x14, 0x1b)),
-            bg_bottom: parse_hex_color(&s.bg_bottom).unwrap_or(Color32::from_rgb(0x1a, 0x1f, 0x29)),
-            surface: parse_hex_color(&s.surface).unwrap_or(Color32::from_rgb(0x1f, 0x25, 0x31)),
-            screen: parse_hex_color(&s.screen).unwrap_or(Color32::from_rgb(0x08, 0x0a, 0x0f)),
-            border: parse_hex_color(&s.border).unwrap_or(Color32::from_rgb(0x32, 0x3a, 0x4a)),
-            accent: parse_hex_color(&s.accent).unwrap_or(Color32::from_rgb(0xff, 0x6b, 0x2b)),
-            accent_alt: parse_hex_color(&s.accent_alt)
-                .unwrap_or(Color32::from_rgb(0xff, 0xc1, 0x45)),
-            text: parse_hex_color(&s.text).unwrap_or(Color32::from_rgb(0xee, 0xf2, 0xf8)),
-            muted: parse_hex_color(&s.muted).unwrap_or(Color32::from_rgb(0x8e, 0x98, 0xab)),
-            radius: s.corner_radius.round().clamp(0.0, 18.0) as u8,
-            glow: s.glow,
+            bg_top: t.background_top.unwrap_or(t.background),
+            surface: t.panel,
+            screen: t.screen,
+            border: t.border,
+            accent: t.accent,
+            accent_alt: t.accent_secondary,
+            text: t.text,
+            muted: t.muted,
+            radius: t
+                .spec
+                .default_control
+                .corner_radius
+                .round()
+                .clamp(0.0, 18.0) as u8,
+            glow: t.glow,
         }
     }
 
@@ -109,17 +106,21 @@ fn paint_vertical_gradient(
     }
 }
 
-/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly into `ui`.
+/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly onto
+/// the host's flush full-bleed themed canvas, styled by the bundle's
+/// single-source-of-truth modular OAC [`ResolvedTheme`].
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_faceplate(
     ui: &mut Ui,
     spec: &FaceplateSpec,
+    theme: &ResolvedTheme,
     manifest: &Manifest,
     params: &BTreeMap<String, f64>,
     telemetry: &BTreeMap<String, Vec<f32>>,
     probe_prefix: &str,
     mut probe: impl FnMut(&str, Pos2),
 ) -> Vec<SurfaceAction> {
-    let pal = Palette::from_style(&spec.style);
+    let pal = Palette::from_theme(theme);
     let mut actions = Vec::new();
     let mut ctx = Ctx {
         pal: &pal,
@@ -132,61 +133,20 @@ pub(super) fn render_faceplate(
         seq: 0,
     };
 
-    let desired_w = spec
-        .width
-        .map(|w| w.max(260.0))
-        .unwrap_or_else(|| ui.available_width().max(320.0));
-    let outer_w = ui
-        .available_width()
-        .max(desired_w.min(ui.available_width()));
+    let avail_w = ui.available_width().max(260.0);
+    let desired_w = spec.width.map(|w| w.max(260.0)).unwrap_or(avail_w);
+    let inner_w = (avail_w.max(desired_w.min(avail_w)) - 28.0).max(240.0);
 
-    // Paint chassis backdrop using an egui Frame that measures content first.
-    let bg_idx = ui.painter().add(Shape::Noop);
-    let resp = Frame::NONE
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_min_width((outer_w - 24.0).max(240.0));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                if let Some(header) = &spec.header {
-                    ctx.header(ui, header);
-                }
-                ctx.node(ui, &spec.body);
-            });
-        })
-        .response;
-
-    let rect = resp.rect;
-    let mut shapes = Vec::new();
-    // Chassis gradient + subtle top specular bevel + crisp bezel outline.
-    let mut tmp_mesh = Mesh::default();
-    push_quad(
-        &mut tmp_mesh,
-        (rect.left_top(), pal.bg_top),
-        (rect.right_top(), pal.bg_top),
-        (rect.right_bottom(), pal.bg_bottom),
-        (rect.left_bottom(), pal.bg_bottom),
-    );
-    shapes.push(Shape::rect_filled(
-        rect,
-        CornerRadius::same(pal.radius),
-        pal.bg_top,
-    ));
-    shapes.push(Shape::mesh(tmp_mesh));
-    shapes.push(Shape::line_segment(
-        [
-            pos2(rect.left() + pal.radius as f32, rect.top() + 1.0),
-            pos2(rect.right() - pal.radius as f32, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0_f32, alpha(Color32::WHITE, 26)),
-    ));
-    shapes.push(Shape::rect_stroke(
-        rect,
-        CornerRadius::same(pal.radius),
-        Stroke::new(1.0_f32, pal.border),
-        StrokeKind::Inside,
-    ));
-    ui.painter().set(bg_idx, Shape::Vec(shapes));
+    Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
+        ui.set_min_width(inner_w);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            if let Some(header) = &spec.header {
+                ctx.header(ui, header);
+            }
+            ctx.node(ui, &spec.body);
+        });
+    });
 
     actions
 }

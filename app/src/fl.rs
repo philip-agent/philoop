@@ -1056,6 +1056,34 @@ impl Studio {
         }
     }
 
+    /// A new or changed Agent View raises the corresponding floating plugin.
+    /// Dismissing a view leaves the plugin open on its usual controls.
+    pub(crate) fn follow_agent_views(&mut self, previous: &Song, next: &Song) {
+        let (Some(prev), Some(curr)) = (previous.pages.as_ref(), next.pages.as_ref()) else {
+            return;
+        };
+        for collection in ["instruments", "effects"] {
+            let Some(plugins) = curr.score[collection].as_object() else {
+                continue;
+            };
+            for (id, spec) in plugins {
+                let view = &spec["view"];
+                if spec["op"] != "pact"
+                    || !view.is_object()
+                    || view == &prev.score[collection][id]["view"]
+                {
+                    continue;
+                }
+                if collection == "instruments" {
+                    self.select_track(id);
+                    self.open_window(Win::Instrument(id.clone()));
+                } else {
+                    self.open_window(Win::Effect(id.clone()));
+                }
+            }
+        }
+    }
+
     /// A new song opens with the first track selected and no clip open.
     pub(crate) fn fl_opened(&mut self, s: &Song) {
         let track = s

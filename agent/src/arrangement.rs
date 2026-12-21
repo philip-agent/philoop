@@ -688,6 +688,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "pact_source",
             "pact_file",
             "pact_ui",
+            "pact_theme",
             "params",
             "state",
             "name",
@@ -728,6 +729,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "pact_source",
             "pact_file",
             "pact_ui",
+            "pact_theme",
             "params",
             "state",
         ],
@@ -762,6 +764,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "pact_source",
             "pact_file",
             "pact_ui",
+            "pact_theme",
             "params",
             "state",
             "slot",
@@ -773,6 +776,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "pact_source",
             "pact_file",
             "pact_ui",
+            "pact_theme",
             "params",
             "state",
         ],
@@ -1121,11 +1125,12 @@ fn take_name(score: &Value, title: &str) -> String {
 }
 
 /// The fields that name an instrument track's instrument.
-const INSTRUMENT_FIELDS: [&str; 6] = [
+const INSTRUMENT_FIELDS: [&str; 7] = [
     "file",
     "pact_source",
     "pact_file",
     "pact_ui",
+    "pact_theme",
     "params",
     "state",
 ];
@@ -1215,6 +1220,7 @@ impl Desk {
                 pact_source.as_deref(),
                 pact_file.as_deref(),
                 cmd.get("pact_ui"),
+                cmd.get("pact_theme"),
             )?;
             crate::pact::ensure_instrument(&staged.bundle)?;
             let spec = crate::pact::node_spec(
@@ -1286,6 +1292,7 @@ impl Desk {
             source.as_deref(),
             file.as_deref(),
             cmd.get("pact_ui"),
+            cmd.get("pact_theme"),
         )?;
         crate::pact::ensure_effect(&staged.bundle)?;
         let spec = crate::pact::node_spec(

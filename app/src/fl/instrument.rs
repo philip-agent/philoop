@@ -5,6 +5,9 @@ use crate::controls::{Knob, Number, GREEN, ORANGE};
 use philoop::TrackView;
 use philoop_music::playlist::{Panel, Sampler};
 
+/// Height of the Cut and Swing row inside the PACT wrapper.
+const MISC_STRIP: f32 = 38.;
+
 const BACK: Color32 = rgb(0x272d31);
 const BOX: Color32 = rgb(0x363c40);
 const WELL: Color32 = rgb(0x2a3034);
@@ -61,6 +64,35 @@ impl Studio {
         };
         bar.title(c.name.clone());
         let body = ui.max_rect();
+        if instrument.op == "pact" {
+            let target = plugin_ui::Target::Track(id);
+            let canvas = if let Some(head) = self.wrapper_header(ui, bar, target, &c.name) {
+                let misc_band = Rect::from_min_size(
+                    pos2(body.left(), head.bottom()),
+                    vec2(body.width(), MISC_STRIP),
+                );
+                let p = ui.painter().clone();
+                p.block(misc_band, 0, rgb(0x1c2226));
+                let mut misc_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("instrument-wrapper-misc", id))
+                        .max_rect(misc_band.shrink2(vec2(8., 3.)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                misc_ui.set_clip_rect(misc_band.intersect(ui.clip_rect()));
+                self.misc_row(&mut misc_ui, d, c);
+                p.line_segment(
+                    [misc_band.left_bottom(), misc_band.right_bottom()],
+                    Stroke::new(1.0_f32, rgb(0x13171a)),
+                );
+                Rect::from_min_max(pos2(body.left(), misc_band.bottom() + 1.0), body.max)
+            } else {
+                body
+            };
+            self.pact_surface(ui, s, d, target, canvas);
+            return;
+        }
+
         ui.painter().block(body, 0, BACK);
         let mut inner = ui.new_child(
             UiBuilder::new()
@@ -86,7 +118,7 @@ impl Studio {
                     self.sampler_body(&mut settings, s, d, c);
                 });
         } else {
-            self.instrument_body(&mut inner, s, d, c)
+            self.instrument_body(&mut inner, d, c);
         }
     }
 
@@ -504,7 +536,7 @@ impl Studio {
     }
 
     /// Compact Miscellaneous strip shared by both Samplers and instruments:
-    /// Cut (`--` or `1..=99`), Cut by (`--` or `1..=99`), Cut itself button
+    /// Cut (`--` or `1..=255`), Cut by (`--` or `1..=255`), Cut itself button
     /// and track Swing mix knob (`0..=100%`, default `100%`).
     fn misc_row(&mut self, ui: &mut Ui, d: &Pages, c: &TrackView) {
         let id = c.id.as_str();
@@ -649,9 +681,8 @@ impl Studio {
         }
     }
 
-    /// An instrument: PACT OAC/Stock surface when `op == "pact"`, else legacy
-    /// parameter rows, followed by Cut & Swing controls.
-    fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &TrackView) {
+    /// A legacy non-PACT instrument: parameter rows followed by Cut & Swing controls.
+    fn instrument_body(&mut self, ui: &mut Ui, d: &Pages, c: &TrackView) {
         ScrollArea::vertical()
             .id_salt(("instrument-controls", &c.id))
             .auto_shrink([false, false])
@@ -659,11 +690,7 @@ impl Studio {
                 let sp = ui.spacing_mut();
                 sp.item_spacing.y = 6.;
                 sp.interact_size.y = 22.;
-                if d.score["instruments"][&c.id]["op"] == "pact" {
-                    self.pact_surface(ui, s, d, plugin_ui::Target::Track(&c.id));
-                } else {
-                    self.instrument_panel(ui, d, &c.id);
-                }
+                self.instrument_panel(ui, d, &c.id);
                 ui.add_space(8.);
                 self.misc_row(ui, d, c);
             });
