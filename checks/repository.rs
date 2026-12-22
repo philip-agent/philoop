@@ -45,10 +45,11 @@ pub fn check_script(path: &str, body: &str) -> Result<()> {
 
 fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
     if path.ends_with(".rs") {
-        comments::check(
-            path,
-            std::str::from_utf8(bytes).with_context(|| format!("read {path}"))?,
-        )?;
+        let source = std::str::from_utf8(bytes).with_context(|| format!("read {path}"))?;
+        comments::check(path, source)?;
+        if path.starts_with("audio/src/realtime/") {
+            crate::realtime::check(path, source)?;
+        }
     }
     if matches!(path, "checks/repository.rs" | "checks/dependencies.rs") {
         return Ok(());
@@ -184,6 +185,14 @@ mod tests {
         ] {
             assert!(check_source(path, header).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn restrict_callbacks_but_allow_setup_to_prepare_buffers() {
+        let setup = b"fn scratch() { let _ = vec![0f32; 128]; }";
+        check_source("audio/src/bin/philoop-output/device.rs", setup).unwrap();
+        assert!(check_source("audio/src/realtime/callback.rs", setup).is_err());
+        assert!(check_source("audio/src/realtime/nested/extra.rs", setup).is_err());
     }
 
     #[test]

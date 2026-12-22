@@ -54,7 +54,7 @@ impl Studio {
     }
 
     pub fn stop(&mut self) {
-        self.fl.paused_in_place = false;
+        self.editor.paused_in_place = false;
         self.stop_transport();
         self.status = "Stopped".into();
     }
@@ -66,7 +66,7 @@ impl Studio {
         let here = self.position;
         self.stop_transport();
         self.position = here;
-        self.fl.paused_in_place = true;
+        self.editor.paused_in_place = true;
         self.status = "Paused".into();
     }
 
@@ -215,7 +215,7 @@ impl Studio {
                     }
                     let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
-                        self.agent.finished(agent::Finished {
+                        self.agent.finished(assistant::Finished {
                             error: Some(message.into()),
                             ..Default::default()
                         });
@@ -259,7 +259,7 @@ impl Studio {
                 self.refresh_queued = false;
             }
             if run {
-                self.agent.finished(agent::Finished {
+                self.agent.finished(assistant::Finished {
                     error: Some(e.to_string()),
                     ..Default::default()
                 });
@@ -294,7 +294,7 @@ impl Studio {
         }
         if let Some(levels) = update.levels {
             let now = self.ctx.input(|i| i.time);
-            self.fl.meters.hear(levels, now);
+            self.editor.meters.hear(levels, now);
         }
         let state = update.status;
         if !control.ready && state["token"].is_string() {
@@ -492,8 +492,8 @@ impl Studio {
 
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
-        self.fl.windows.paused = self.editing_paused();
-        self.fl.windows.keys(ctx, input);
+        self.editor.windows.paused = self.editing_paused();
+        self.editor.windows.keys(ctx, input);
         self.reference_epoch =
             if input.focused && !self.playing && !self.agent.running && !self.opening() {
                 self.control.as_ref().map(Control::epoch)
@@ -517,10 +517,10 @@ impl Studio {
             }
         }
         let line_speed = ctx.options(|o| o.line_scroll_speed).max(1.);
-        let roll_rect = self.fl.bottom_rect;
-        let roll_focused = self.active_pane() == Some(fl::Pane::PianoRoll);
+        let roll_rect = self.editor.bottom_rect;
+        let roll_focused = self.active_pane() == Some(editor::Pane::PianoRoll);
         let raw_alt = input.modifiers.alt;
-        self.fl.roll_alt_wheel = 0.;
+        self.editor.roll_alt_wheel = 0.;
         input.events.retain(|event| match *event {
             Event::WindowFocused(value) => {
                 focused = value;
@@ -544,7 +544,7 @@ impl Studio {
                     eframe::egui::MouseWheelUnit::Line => line_speed,
                     eframe::egui::MouseWheelUnit::Page => line_speed * 3.0,
                 };
-                self.fl.roll_alt_wheel += delta.y * scale;
+                self.editor.roll_alt_wheel += delta.y * scale;
                 false
             }
             Event::Key {

@@ -1,5 +1,8 @@
 //! Device-process boundary. Only stereo PCM and integer fences cross it.
 //! No user code, allocator, pipe or device driver on the opposite side.
+#[path = "../realtime/ring.rs"]
+mod realtime;
+
 use super::*;
 use std::{
     env,
@@ -258,50 +261,6 @@ impl Receiver {
     /// the device callback.
     pub fn realtime_denied(&self) {
         self.link.data().denied.store(1, SeqCst);
-    }
-    pub fn consume(&mut self, out: &mut [f32], starts: bool) {
-        let d = self.link.data();
-        let epoch = d.epoch.load(SeqCst);
-        let read = d.read.load(SeqCst);
-        let frames = (out.len() / 2) as u64;
-        // SAFETY: The integer converter may split a single request. Budget for
-        //   the entire callback, not only its final conversion fragment.
-        if starts {
-            if self.priming && self.request > 0 && d.write.load(SeqCst) >= self.request {
-                self.priming = false;
-            }
-            self.request = 0;
-        }
-        self.request += frames;
-        d.size.fetch_max(self.request, SeqCst);
-        out.fill(0.);
-        if self.priming {
-            if self.request > CAP as u64 {
-                d.underrun.store(self.request, SeqCst);
-            }
-            return;
-        }
-        let skip = d.skip.load(SeqCst);
-        let read = if starts
-            && skip > read
-            && d.write.load(SeqCst).saturating_sub(skip) >= d.size.load(SeqCst)
-        {
-            d.jumped.store(skip, SeqCst);
-            skip
-        } else {
-            read
-        };
-        if d.write.load(SeqCst).saturating_sub(read) < frames {
-            d.underrun.fetch_add(frames, SeqCst);
-            return;
-        }
-        for (i, y) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let cell = &d.samples[(read as usize + i) % CAP];
-            if cell[0].load(SeqCst) == epoch {
-                y.copy_from_slice(&bytemuck::cast::<u64, Stereo>(cell[1].load(SeqCst)));
-            }
-        }
-        d.read.store(read + frames, SeqCst);
     }
 }
 
@@ -642,15 +601,15 @@ fn isolation_ring_fences_pcm_already_queued() {
     };
     enqueue(parent.data(), 0, &[[1., -1.]; 3]);
     let mut frame = [0.; 2];
-    child.consume(&mut frame, true);
+    crate::callback_tests::assert_no_alloc(|| child.consume(&mut frame, true));
     assert_eq!(frame, [1., -1.]);
     parent.fence(1);
     enqueue(parent.data(), 1, &[[0.25; 2]]);
     let mut block = [1.; 6];
-    child.consume(&mut block, false);
+    crate::callback_tests::assert_no_alloc(|| child.consume(&mut block, false));
     assert_eq!(parent.data().size.load(SeqCst), 4);
     assert_eq!(block, [0., 0., 0., 0., 0.25, 0.25]);
-    child.consume(&mut block, true);
+    crate::callback_tests::assert_no_alloc(|| child.consume(&mut block, true));
     assert_eq!(block, [0.; 6]);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);
 }
@@ -665,12 +624,12 @@ fn shortage_inserts_silence_and_resumes_with_the_queued_audio() {
     };
     enqueue(parent.data(), 0, &[[0.5; 2], [0.75; 2]]);
     let mut block = [1.; 6];
-    child.consume(&mut block, true);
+    crate::callback_tests::assert_no_alloc(|| child.consume(&mut block, true));
     assert_eq!(block, [0.; 6]);
     assert_eq!(parent.data().read.load(SeqCst), 0);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);
     enqueue(parent.data(), 0, &[[0.25; 2]]);
-    child.consume(&mut block, true);
+    crate::callback_tests::assert_no_alloc(|| child.consume(&mut block, true));
     assert_eq!(block, [0.5, 0.5, 0.75, 0.75, 0.25, 0.25]);
     assert_eq!(parent.data().read.load(SeqCst), 3);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);

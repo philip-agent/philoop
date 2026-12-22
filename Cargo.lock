@@ -4952,9 +4952,11 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "proc-macro2",
  "ra-ap-rustc_lexer",
  "regex",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

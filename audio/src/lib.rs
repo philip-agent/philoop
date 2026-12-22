@@ -1,5 +1,7 @@
 //! Shared signal engine and Batch runtime. The audio process owns device access.
 pub mod batch;
+#[cfg(test)]
+mod callback_tests;
 pub mod control;
 mod graph;
 pub mod monitor;

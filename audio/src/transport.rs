@@ -1,13 +1,13 @@
 //! The same block functions drive file rehearsals and native callbacks.
 //! Neither block function waits for disk, allocates, or calls external code.
+#[path = "realtime/transport.rs"]
+mod realtime;
+
 use crate::control::Processor;
 use crate::plan::{Audio, Plan};
 use crate::record::Capture;
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::atomic::{
-    AtomicU64,
-    Ordering::{Relaxed, Release},
-};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
@@ -25,21 +25,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    // SAFETY: Only the output thread publishes these ranges. Read after stream shutdown.
-    fn missing(&self, first: u64, stop: u64) {
-        if first == stop {
-            return;
-        }
-        self.underruns.fetch_add(stop - first, Relaxed);
-        if let Some(log) = self.holes.get() {
-            let i = self.hole_count.fetch_add(1, Relaxed);
-            if let Some(entry) = log.get(i as usize) {
-                entry[0].store(first, Relaxed);
-                entry[1].store(stop, Relaxed);
-            }
-        }
-    }
-
     pub fn monitor_gaps(&self) -> Option<Vec<[u64; 2]>> {
         let count = self.hole_count.load(Relaxed) as usize;
         let entries = self.holes.get()?.get(..count)?;
@@ -61,26 +46,6 @@ pub struct Input {
     clock: Arc<Clock>,
 }
 
-impl Input {
-    pub fn process(&mut self, data: &[f32]) {
-        let frames = (data.len() / self.channels).min((self.limit - self.sent) as usize);
-        let src = &data[..frames * self.channels];
-        self.capture.push(src);
-        if let Some(tx) = &mut self.monitor {
-            // SAFETY: Commit only complete frames. The consumer can only increase free space.
-            let accepted = frames.min(tx.slots() / self.channels);
-            for &x in &src[..accepted * self.channels] {
-                let _ = tx.push(x);
-            }
-            self.clock
-                .overruns
-                .fetch_add((frames - accepted) as u64, Relaxed);
-        }
-        self.sent += frames as u64;
-        self.clock.captured.store(self.sent, Relaxed);
-    }
-}
-
 pub struct Output {
     graph: Option<Processor>,
     channels: usize,
@@ -92,74 +57,6 @@ pub struct Output {
     sent: u64,
     monitor: Option<Consumer<f32>>,
     clock: Arc<Clock>,
-}
-
-impl Output {
-    pub fn process(&mut self, data: &mut [f32], starts_callback: bool) {
-        data.fill(0.0);
-        let frames = (data.len() / self.width).min((self.limit - self.sent) as usize);
-        if frames == 0 {
-            if starts_callback && !data.is_empty() {
-                self.clock.silence.fetch_add(1, Relaxed);
-            }
-            return;
-        }
-        let out = &mut data[..frames * self.width];
-        if let Some(graph) = &mut self.graph {
-            let start = std::time::Instant::now();
-            let mut source = [0.; 256];
-            let ready = self
-                .monitor
-                .as_ref()
-                .map_or(0, |rx| frames.min(rx.slots() / self.channels));
-            for (offset, dest) in out.chunks_exact_mut(self.width).enumerate() {
-                let index = self.sent + offset as u64;
-                let position = graph.backing_frame(index);
-                let backing = self.backing.as_ref().map_or(&[][..], |a| a.frame(position));
-                let input = if offset < ready {
-                    let rx = self.monitor.as_mut().unwrap();
-                    for x in &mut source[..self.channels] {
-                        *x = rx.pop().unwrap_or(0.);
-                    }
-                    &source[..self.channels]
-                } else {
-                    &[][..]
-                };
-                graph.tick(index, input, backing, dest);
-            }
-            if self.monitor.is_some() {
-                self.clock
-                    .missing(self.sent + ready as u64, self.sent + frames as u64);
-            }
-            graph.measure(frames, start.elapsed());
-        } else {
-            if let Some(a) = &self.backing {
-                a.add(self.sent, out, self.width, self.backing_gain);
-            }
-            if let Some(rx) = &mut self.monitor {
-                let ready = frames.min(rx.slots() / self.channels);
-                for frame in out.chunks_exact_mut(self.width).take(ready) {
-                    if self.channels == 1 {
-                        let x = rx.pop().unwrap_or(0.0) * self.monitor_gain;
-                        for y in frame {
-                            *y += x;
-                        }
-                    } else {
-                        for channel in 0..self.channels {
-                            let x = rx.pop().unwrap_or(0.0);
-                            if let Some(y) = frame.get_mut(channel) {
-                                *y += self.monitor_gain * x;
-                            }
-                        }
-                    }
-                }
-                self.clock
-                    .missing(self.sent + ready as u64, self.sent + frames as u64);
-            }
-        }
-        self.sent += frames as u64;
-        self.clock.played.store(self.sent, Release);
-    }
 }
 
 pub fn connect(
@@ -231,8 +128,10 @@ mod tests {
         assert!(input.is_none());
         let mut sink = output.unwrap();
         let mut data = [9.; 12];
-        sink.process(&mut data[..2], true);
-        sink.process(&mut data[2..], true);
+        crate::callback_tests::assert_no_alloc(|| {
+            sink.process(&mut data[..2], true);
+            sink.process(&mut data[2..], true);
+        });
         for (pair, expected) in data
             .as_chunks::<2>()
             .0
@@ -261,12 +160,12 @@ mod tests {
         let clock = Arc::new(Clock::default());
         let (input, output) = connect(&mut plan, Some(capture), &clock, None, None);
         let (mut input, mut output) = (input.unwrap(), output.unwrap());
-        input.process(&[1., 2., 3., 4., 5., 6.]);
+        crate::callback_tests::assert_no_alloc(|| input.process(&[1., 2., 3., 4., 5., 6.]));
         let mut out = [9.; 6];
-        output.process(&mut out, true);
+        crate::callback_tests::assert_no_alloc(|| output.process(&mut out, true));
         assert_eq!(out, [0.5, 1., 1.5, 2., 0., 0.]);
-        input.process(&[7., 8., 9., 10., 11., 12.]);
-        output.process(&mut out, true);
+        crate::callback_tests::assert_no_alloc(|| input.process(&[7., 8., 9., 10., 11., 12.]));
+        crate::callback_tests::assert_no_alloc(|| output.process(&mut out, true));
         assert_eq!(out, [3.5, 4., 4.5, 5., 0., 0.]);
         assert_eq!(clock.overruns.load(Relaxed), 1);
         assert_eq!(clock.underruns.load(Relaxed), 1);

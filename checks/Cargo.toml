@@ -11,6 +11,8 @@ path = "main.rs"
 
 [dependencies]
 anyhow = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"
 rustc_lexer = { package = "ra-ap-rustc_lexer", version = "0.174.1" }
 serde_json = "1"
+syn = { version = "2", features = ["full", "visit"] }

@@ -1,6 +1,7 @@
 mod architecture;
 mod comments;
 mod dependencies;
+mod realtime;
 mod repository;
 
 use anyhow::{bail, ensure, Context, Result};

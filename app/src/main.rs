@@ -1,26 +1,26 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod actions;
-mod agent;
-mod bridge;
+mod assistant;
+mod authoring_bridge;
 mod check;
 #[allow(dead_code)]
 mod controls;
-mod fl;
+mod editor;
 mod icon;
 mod modal;
 mod pages;
 mod panels;
-#[cfg(test)]
-mod rehearsal;
 mod session;
 mod style;
 mod tempo;
+#[cfg(test)]
+mod tests;
 mod unsaved;
 #[allow(dead_code)]
 mod windows;
 
-use bridge::{Bridge, Event, Song};
+use authoring_bridge::{Bridge, Event, Song};
 use eframe::egui::*;
 use egui_phosphor::regular as ph;
 use serde_json::{json, Value};
@@ -52,7 +52,11 @@ fn system_cursor(_: &Context) -> Option<Pos2> {
     None
 }
 
-fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::Region]) -> bool {
+fn order_changed(
+    order: &[String],
+    before: &[authoring_bridge::Region],
+    after: &[authoring_bridge::Region],
+) -> bool {
     order.iter().any(|name| {
         before.iter().find(|r| &r.name == name) != after.iter().find(|r| &r.name == name)
     })
@@ -110,7 +114,7 @@ struct Studio {
     status: String,
     dialog: Dialog,
     failures: Failures,
-    fl: fl::Fl,
+    editor: editor::State,
     tempo: tempo::Tempo,
     home: Option<PathBuf>,
     working: Option<philoop::untitled::Working>,
@@ -124,9 +128,9 @@ struct Studio {
     after_save: Option<Next>,
     tail: philoop_music::length::Tail,
     settings: Option<PathBuf>,
-    agent: agent::Agent,
+    agent: assistant::Agent,
     #[cfg(test)]
-    probes: rehearsal::Probes,
+    probes: tests::Probes,
     ctx: Context,
     output: philoop_music::Output,
     actor: String,
@@ -194,19 +198,19 @@ impl Studio {
         self.settings = Some(settings);
         if let Some(layout) = saved.get("windows") {
             match serde_json::from_value(layout.clone()) {
-                Ok(fl::WorkspaceLayout { windows, bottom }) => {
-                    self.fl.windows = windows;
-                    self.fl.bottom = bottom;
+                Ok(editor::WorkspaceLayout { windows, bottom }) => {
+                    self.editor.windows = windows;
+                    self.editor.bottom = bottom;
                 }
                 Err(_) => {
-                    self.fl.windows = Default::default();
-                    self.fl.bottom = Default::default();
+                    self.editor.windows = Default::default();
+                    self.editor.bottom = Default::default();
                     self.remember_layout();
                 }
             }
         }
         if let Some(browser) = saved.get("browser") {
-            self.fl.browser.restore(browser);
+            self.editor.browser.restore(browser);
         }
     }
 }
@@ -276,7 +280,7 @@ impl Studio {
             status: "Opening song…".into(),
             dialog: Dialog::None,
             failures: Failures::default(),
-            fl: Default::default(),
+            editor: Default::default(),
             tempo: Default::default(),
             home: None,
             working: None,
@@ -290,7 +294,7 @@ impl Studio {
             after_save: None,
             tail: Default::default(),
             settings: None,
-            agent: agent::Agent::new(),
+            agent: assistant::Agent::new(),
             #[cfg(test)]
             probes: Default::default(),
             ctx: ctx.clone(),
@@ -479,7 +483,7 @@ impl Studio {
             self.agent.started();
         }
         if ev.finished {
-            self.agent.finished(agent::Finished {
+            self.agent.finished(assistant::Finished {
                 reply: ev.reply.take(),
                 log: ev.log.take(),
                 listening: ev.listening.take(),
@@ -514,7 +518,7 @@ impl Studio {
             self.exporting = false;
         }
         if ev.saved_plugin.is_some() {
-            self.fl.browser.refresh_library();
+            self.editor.browser.refresh_library();
         }
         if let Some(e) = ev.error {
             if ev.load_id.is_some() || ev.save_finished {
@@ -649,12 +653,12 @@ impl Studio {
             return;
         }
         self.start_transport(false);
-        if self.fl.paused_in_place {
-            self.started = self.fl.play_origin;
-            self.fl.paused_in_place = false;
+        if self.editor.paused_in_place {
+            self.started = self.editor.play_origin;
+            self.editor.paused_in_place = false;
         } else {
             self.started = self.position;
-            self.fl.play_origin = self.position;
+            self.editor.play_origin = self.position;
         }
         self.status = "Starting…".into();
         let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
@@ -694,14 +698,14 @@ impl Studio {
                     self.play();
                 }
             } else if key == Key::Home && modifiers.command && modifiers.alt && !repeat {
-                self.fl.allow_left_resize = !self.fl.allow_left_resize;
-                self.status = if self.fl.allow_left_resize {
+                self.editor.allow_left_resize = !self.editor.allow_left_resize;
+                self.status = if self.editor.allow_left_resize {
                     "Left-edge resizing enabled".into()
                 } else {
                     "Left-edge resizing disabled".into()
                 };
             } else if key == Key::Home && modifiers.is_none() {
-                if self.active_pane() != Some(fl::Pane::Mixer) {
+                if self.active_pane() != Some(editor::Pane::Mixer) {
                     self.restart(s);
                 }
             } else if key == Key::F8 && modifiers.alt && !modifiers.command && !repeat {
@@ -723,8 +727,8 @@ impl Studio {
                 }
             } else if modifiers.is_none() && !repeat {
                 match key {
-                    Key::F7 => self.toggle_pane(fl::Pane::PianoRoll),
-                    Key::F9 => self.toggle_pane(fl::Pane::Mixer),
+                    Key::F7 => self.toggle_pane(editor::Pane::PianoRoll),
+                    Key::F9 => self.toggle_pane(editor::Pane::Mixer),
                     Key::F2 => {
                         if let Some(d) = &s.pages {
                             self.context_rename(d);
@@ -961,31 +965,4 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(Studio::new(&cc.egui_ctx)?))),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_named_song_opens_in_place_of_a_new_one() {
-        assert_eq!(
-            startup("missing.phlp".into()).unwrap(),
-            json!({"op":"open","path":"missing.phlp"})
-        );
-    }
-    #[test]
-    fn playback_order_depends_only_on_the_selected_section_bounds() {
-        let section = |name: &str, end| bridge::Region {
-            name: name.into(),
-            start: 0,
-            end,
-        };
-        let original = [section("Verse", 200), section("Hook", 300)];
-        let order = ["Hook".to_owned(), "Hook".to_owned()];
-        assert!(!order_changed(&order, &original, &[section("Hook", 300)]));
-        assert!(!order_changed(&[], &original, &[]));
-        assert!(order_changed(&order, &original, &[section("Verse", 200)]));
-        assert!(order_changed(&order, &original, &[section("Hook", 301)]));
-    }
 }

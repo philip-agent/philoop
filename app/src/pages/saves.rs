@@ -358,7 +358,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     for (id, name, strip, solo) in std::iter::once(master).chain(tracks) {
         let mut track = rows.remove(id).unwrap_or_else(|| {
             let spec = next["instruments"].get(id);
-            bridge::Track {
+            authoring_bridge::Track {
                 id: id.to_owned(),
                 name: String::new(),
                 instrument: spec
@@ -374,7 +374,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
         track.mute = strip.mute;
         track.solo = solo;
         while let Some(c) = clips.next_if(|c| c.track == id) {
-            track.clips.push(bridge::Clip {
+            track.clips.push(authoring_bridge::Clip {
                 id: c.id.clone(),
                 name: c.take.clone(),
                 start: c.start,

@@ -1,5 +1,8 @@
 //! One audio producer and one disk consumer. Only the consumer touches the WAV.
 
+#[path = "realtime/capture.rs"]
+mod realtime;
+
 use anyhow::{anyhow, ensure, Context, Result};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -40,21 +43,6 @@ impl Capture {
     /// Offline sources can wait for a free block. Device callbacks must never wait.
     pub fn ready(&self) -> bool {
         !self.free.is_empty()
-    }
-
-    /// Copy whole interleaved frames. Never allocate, wait or overwrite a queued block.
-    pub fn push(&mut self, interleaved: &[f32]) {
-        debug_assert_eq!(interleaved.len() % self.channels, 0);
-        for chunk in interleaved.chunks(self.block_samples) {
-            if let Ok(mut block) = self.free.pop() {
-                block.start = self.frames;
-                block.len = chunk.len();
-                block.samples[..chunk.len()].copy_from_slice(chunk);
-                // SAFETY: Both rings fit the entire pool. Holding one block guarantees space.
-                self.ready.push(block).expect("reserved recording slot");
-            }
-            self.frames += (chunk.len() / self.channels) as u64;
-        }
     }
 }
 
