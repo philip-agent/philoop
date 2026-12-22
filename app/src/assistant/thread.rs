@@ -326,7 +326,7 @@ impl Studio {
             return;
         };
         let mut play = None;
-        let playing = self.agent.playing.clone();
+        let playing = self.audio_note();
         for (i, turn) in shown.turns.iter().enumerate() {
             match turn {
                 Turn::Musician(s) => {
@@ -344,10 +344,8 @@ impl Studio {
                                     if let Some(name) = &n.name {
                                         ui.label(RichText::new(name).size(12.).color(QUIET));
                                     }
-                                    let played = playing
-                                        .as_ref()
-                                        .filter(|(f, _)| *f == n.file)
-                                        .map(|(_, t)| {
+                                    let played =
+                                        playing.filter(|(f, _)| *f == n.file).map(|(_, t)| {
                                             t.elapsed().as_secs_f32()
                                                 / n.note.seconds().max(0.001) as f32
                                         });
@@ -431,13 +429,13 @@ impl Studio {
         }
         if let Some((i, j, stop)) = play {
             if stop {
-                self.send(json!({"op":"stop"}));
+                self.stop();
             } else if let Some(Turn::Musician(s)) =
                 self.agent.shown().and_then(|shown| shown.turns.get(i))
             {
                 if let Some(n) = s.notes.get(j) {
                     let file = n.file.clone();
-                    self.play_note(file);
+                    self.play_audio_note(file);
                 }
             }
         }

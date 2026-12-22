@@ -18,14 +18,14 @@ fn stop_on_space_stays_silent_until_a_fresh_physical_press() {
     d.frame(vec![space(true, false)]);
     for event in [None, Some(space(true, true)), Some(space(true, false))] {
         d.frame(event.into_iter().collect());
-        assert!(!d.app.playing);
+        assert!(!d.app.playing());
         assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     }
     d.frame(vec![space(false, false)]);
     d.frame(vec![space(true, false)]);
     assert_eq!(d.pull(128)[0][0], 0.25);
     d.frame(vec![space(true, true)]);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.frame(vec![Input::WindowFocused(false)]);
     d.frame(vec![Input::WindowFocused(true)]);
     d.frame(vec![space(true, false)]);
@@ -63,7 +63,7 @@ fn repeated_space_down_cannot_restart_a_queued_play() {
     d.frame(vec![space(true, false)]);
     d.frame(vec![space(true, false)]);
     d.frame(vec![space(true, true)]);
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     resume.send(()).unwrap();
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.frame(vec![space(false, false)]);
@@ -80,10 +80,7 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         d.ride("backing", 0.125);
         d.ride("backing", 0.32);
         let resume = d.pause_control();
-        d.app.edit(Edit::Control(
-            &crate::editor::Parameter::Gain("backing".into()),
-            0.32,
-        ));
+        crate::editor::Parameter::Gain("backing".into()).finish(&mut d.app, 1., 0.32);
         assert!(
             d.close_and_release(HOLD),
             "window accepted Close before delivery"
@@ -278,8 +275,7 @@ fn close_during_failed_save_or_multiple_reply_batches() {
         let mut expected = Vec::new();
         for i in 0..count {
             if count == 1 || i % 2 == 1 {
-                d.app
-                    .send(json!({"op":"save_song","path":path,"overwrite":false}));
+                d.app.queue_save_as_for_test(&path);
                 expected.push("Save song failed");
             } else {
                 d.app
@@ -309,8 +305,7 @@ fn failed_export_survives_another_failure_in_one_frame() {
     assert!(d.app.exporting);
     let occupied = d.dir.path().join("occupied.phlp");
     std::fs::write(&occupied, b"previous song").unwrap();
-    d.app
-        .send(json!({"op":"save_song","path":occupied,"overwrite":false}));
+    d.app.queue_save_as_for_test(&occupied);
     let (send, events) = std::sync::mpsc::channel();
     for _ in 0..2 {
         let result = d

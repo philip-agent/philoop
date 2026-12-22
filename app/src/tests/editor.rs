@@ -372,7 +372,7 @@ fn opening_a_clip_allows_a_session_reply_on_the_next_frame() {
     d.frame(vec![]);
     d.check();
     assert_eq!(d.app.control.as_ref().unwrap().received, sent);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.app.editor.clip.as_deref(), Some("keys.1"));
     assert_eq!(d.app.active_pane(), Some(Pane::PianoRoll));
 
@@ -389,7 +389,7 @@ fn opening_a_clip_allows_a_session_reply_on_the_next_frame() {
     d.check();
     let control = d.app.control.as_ref().unwrap();
     assert_eq!(control.received, control.sent);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
 }
 
@@ -713,10 +713,10 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     };
     send(&plugin, tap(Key::Space, Modifiers::NONE));
     d.frame(vec![]);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     send(&plugin, tap(Key::Space, Modifiers::NONE));
     d.frame(vec![]);
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     let t = token(&d);
     d.app.edit(json!({"op":"tempo","bpm":100}));
     settle(&mut d, &t);
@@ -768,13 +768,13 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     let mut d = pages::open();
     assert_eq!(d.app.fl_level_track("backing"), [0.; 2]);
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     d.pull(9600);
     d.wait(|a| a.fl_level_track("backing")[0] > 0.01);
     assert_eq!(d.app.fl_level_track("pad"), [0.; 2]);
     assert!(d.app.fl_level_track("kick").iter().any(|l| *l > 0.01));
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     let levels = d.inspect(|s| s.levels());
     assert!(levels.tracks.values().all(|l| *l == [0.; 2]));
     d.wait(|a| a.fl_level_track("backing") == [0.; 2] && a.fl_level_track("kick") == [0.; 2]);

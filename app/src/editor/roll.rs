@@ -4809,7 +4809,7 @@ impl Studio {
     }
 
     fn roll_playhead(&self, d: &Pages, clip: &MidiClip) -> Option<f64> {
-        if !self.playing || self.playing_file {
+        if !self.playing_song() {
             return None;
         }
         let &[start, end] = d.view.bounds.get(&clip.id)?;

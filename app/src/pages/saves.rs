@@ -8,7 +8,6 @@ pub(crate) struct Saves {
     commands: VecDeque<PendingEdit>,
     lineage: VecDeque<String>,
     started: Option<Instant>,
-    pub play: Option<Value>,
     riding: bool,
     preview_from: Option<usize>,
 }
@@ -65,14 +64,14 @@ impl Editor {
 impl Studio {
     pub(crate) fn edit<'a>(&mut self, edit: impl Into<Edit<'a>>) -> bool {
         let edit = edit.into();
-        let Edit::Control(target, value) = edit else {
+        let Edit::Control(control) = edit else {
             return self.enqueue(edit);
         };
         if !self.enqueue(edit) {
             self.cancel_preview();
             return false;
         }
-        self.native(target.release(value));
+        self.send_ride(control.release());
         self.gesture = None;
         true
     }
@@ -91,6 +90,15 @@ impl Studio {
                 return false;
             }
         };
+        if edit.kind == EditKind::History {
+            if self.gesture.is_some() {
+                self.abort();
+                return false;
+            }
+            if !self.pages.can_reverse(edit.command["op"] == "undo") {
+                return false;
+            }
+        }
         let stale = self
             .pages
             .pressed
@@ -137,12 +145,11 @@ impl Studio {
     }
 
     fn dispatch_page(&mut self) {
-        let mut cmd = self.pages.saves.commands.front().unwrap().command.clone();
         let saves = &mut self.pages.saves;
-        cmd["token"] = json!(saves.lineage.back().unwrap());
-        cmd["direct"] = json!(true);
+        let edit = saves.commands.front().unwrap();
+        let token = saves.lineage.back().unwrap();
         saves.started.get_or_insert_with(Instant::now);
-        if let Err(e) = self.bridge.send(cmd) {
+        if let Err(e) = self.bridge.send_edit(edit, token) {
             self.reject_pages(e.to_string());
         }
     }
@@ -169,11 +176,11 @@ impl Studio {
 
     fn reject_pages(&mut self, error: String) {
         self.gesture = None;
-        self.native(json!({"op":"ride","phase":"reject"}));
+        self.send_ride(editor::Ride::reject());
         let saves = std::mem::take(&mut self.pages.saves);
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
-        if saves.play.is_some() {
+        if self.play_pending() {
             self.stop();
         }
         let song = self.song.as_ref().unwrap();
@@ -248,19 +255,16 @@ impl Studio {
         if let Some(index) = saves.lineage.iter().position(|v| v == token) {
             saves.lineage.drain(..index);
             if saves.commands.is_empty() && saves.lineage.len() == 1 {
-                let play = saves.play.take();
                 let riding = saves.riding;
                 *saves = Saves::default();
                 if riding {
-                    self.native(json!({"op":"ride","phase":"settle"}));
+                    self.send_ride(editor::Ride::settle());
                 }
-                if let Some(cmd) = play {
-                    self.native(cmd);
-                }
+                self.resume_pending_play();
             }
         } else if saves.commands.is_empty() {
             *saves = Saves::default();
-            self.native(json!({"op":"ride","phase":"reject"}));
+            self.send_ride(editor::Ride::reject());
             self.stop();
             self.abort();
             self.refresh_projection();
@@ -374,10 +378,9 @@ mod tests {
     #[test]
     fn only_live_controls_can_play_through_a_pending_save() {
         let mut saves = Saves::default();
-        let level = editor::Parameter::Gain("keys".into());
         let control = PendingEdit {
             kind: EditKind::Control,
-            command: level.edit(0.8),
+            command: json!({"op":"track","track":"keys","gain":0.8}),
         };
         saves.commands.push_back(control);
         assert!(!saves.mixer_only());
@@ -414,6 +417,23 @@ mod tests {
                 EditKind::History
             );
         }
-        assert!(PendingEdit::new(json!({"op":"save_song"})).is_err());
+        for op in ["save_song", "edit", "sequence", "commit", "ride"] {
+            assert!(PendingEdit::new(json!({"op":op})).is_err(), "{op}");
+        }
+    }
+
+    #[test]
+    fn only_the_save_queue_supplies_revision_and_dispatch_fields() {
+        let command = json!({"op":"notes","clip":"keys.1","remove":["first"]});
+        for field in ["token", "direct", "gesture", "preview"] {
+            let mut forged = command.clone();
+            forged[field] = json!(true);
+            assert!(PendingEdit::new(forged).is_err(), "{field}");
+        }
+        let edit = PendingEdit::new(command.clone()).unwrap();
+        let request = edit.request("current");
+        assert_eq!(request["token"], "current");
+        assert_eq!(request["direct"], true);
+        assert_eq!(edit.command, command);
     }
 }

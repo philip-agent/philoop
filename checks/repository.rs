@@ -60,6 +60,10 @@ fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
         if path.starts_with("audio/src/realtime/") {
             crate::realtime::check(path, source)?;
         }
+        if path.starts_with("app/src/") && !path.contains("/tests/") && !path.ends_with("/tests.rs")
+        {
+            crate::desktop::check(path, source)?;
+        }
     }
     if matches!(path, "checks/repository.rs" | "checks/dependencies.rs") {
         return Ok(());

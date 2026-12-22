@@ -1000,11 +1000,11 @@ impl Studio {
                 before,
                 ..
             }) => {
-                if !self.playing {
+                if !self.playing() {
                     self.position = before;
                 }
             }
-            Some(Drag::Audition { .. }) if self.playing => {
+            Some(Drag::Audition { .. }) if self.playing() => {
                 self.stop();
             }
             _ => {}
@@ -1952,7 +1952,7 @@ impl Studio {
                     last_frame: frame,
                 });
                 self.song_position(frame);
-                if !self.playing {
+                if !self.playing() {
                     self.play();
                 }
                 return;
@@ -1976,7 +1976,7 @@ impl Studio {
                 }
             } else {
                 self.editor.playlist.drag = None;
-                if self.playing {
+                if self.playing() {
                     self.stop();
                 }
             }
@@ -4769,8 +4769,7 @@ impl Studio {
         if response.hovered() {
             self.hint("Click or drag to move the song position   Ctrl+drag selects a range   double-click clears it");
         }
-        if self.playing
-            && !self.playing_file
+        if self.playing_song()
             && !mods.command
             && self.editor.playlist.drag.is_none()
             && response.hovered()
@@ -4899,7 +4898,7 @@ impl Studio {
                 }
                 _ => None,
             };
-            if let Some(to) = live.filter(|_| !self.playing) {
+            if let Some(to) = live.filter(|_| !self.playing()) {
                 self.position = self.in_range(to);
             }
         }
@@ -4925,7 +4924,7 @@ impl Studio {
     }
 
     fn release_range(&mut self) {
-        if !self.playing || self.playing_file {
+        if !self.playing_song() {
             return self.set_range(None);
         }
         let had = self.range.is_some() || !self.order.is_empty();

@@ -483,7 +483,44 @@ impl Bridge {
         Some(event)
     }
 
-    pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
+    pub fn send(&mut self, message: Value) -> std::io::Result<()> {
+        let op = message["op"].as_str().unwrap_or_default();
+        let allowed = matches!(
+            op,
+            "new"
+                | "open"
+                | "refresh"
+                | "save_plugin"
+                | "export"
+                | "handoff"
+                | "review"
+                | "run_harness"
+                | "cancel_harness"
+                | "discover_harnesses"
+                | "install_harness"
+        ) || (cfg!(test) && op == "section");
+        if !allowed || message.get("direct").is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Cannot send {op} directly. Use the corresponding Studio operation."),
+            ));
+        }
+        self.submit(message)
+    }
+
+    pub fn save(&mut self, save: crate::unsaved::SongSave) -> std::io::Result<()> {
+        self.submit(save.into_value())
+    }
+
+    pub fn send_edit(
+        &mut self,
+        edit: &crate::pages::PendingEdit,
+        token: &str,
+    ) -> std::io::Result<()> {
+        self.submit(edit.request(token))
+    }
+
+    fn submit(&mut self, mut message: Value) -> std::io::Result<()> {
         let load = matches!(message["op"].as_str(), Some("new" | "open"));
         if load {
             message["load_id"] = Value::from(self.requested + 1);

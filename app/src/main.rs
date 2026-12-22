@@ -3,7 +3,6 @@
 mod actions;
 mod assistant;
 mod authoring_bridge;
-mod check;
 #[allow(dead_code)]
 mod controls;
 mod editor;
@@ -11,7 +10,8 @@ mod icon;
 mod modal;
 mod pages;
 mod panels;
-mod session;
+mod transport;
+use transport::{check, session};
 mod style;
 mod tempo;
 #[cfg(test)]
@@ -98,18 +98,14 @@ struct Studio {
     pages: pages::Editor,
     bridge: Bridge,
     song: Option<Arc<Song>>,
-    playing: bool,
-    dropouts_before: Option<u64>,
+    transport: transport::Transport,
     play_rect: Rect,
     stop_pressed: bool,
     space_down: bool,
     reference_epoch: Option<u64>,
-    playing_file: bool,
     visit: usize,
-    repeat: bool,
     exporting: bool,
     position: u64,
-    started: u64,
     order: Vec<String>,
     range: Option<[u64; 2]>,
     status: String,
@@ -137,7 +133,7 @@ struct Studio {
     actor: String,
     journals: std::collections::HashMap<PathBuf, session::Journal>,
     control: Option<session::Control>,
-    gesture: Option<(String, Value)>,
+    gesture: Option<editor::Gesture>,
     suppressed: bool,
     save_label: String,
     closing: bool,
@@ -264,18 +260,14 @@ impl Studio {
             pages: Default::default(),
             bridge,
             song: None,
-            playing: false,
-            dropouts_before: None,
+            transport: Default::default(),
             play_rect: Rect::NOTHING,
             stop_pressed: false,
             space_down: false,
             reference_epoch: None,
-            playing_file: false,
             visit: 0,
-            repeat: true,
             exporting: false,
             position: 0,
-            started: 0,
             order: vec![],
             range: None,
             status: "Opening song…".into(),
@@ -425,19 +417,9 @@ impl Studio {
                 }
                 s.undo = old.undo;
                 s.redo = old.redo;
-                if old.grid.tempo() != s.grid.tempo() {
-                    let at = |frame: u64| old.grid.follow(frame, &s.grid).min(s.horizon - 1);
-                    self.position = at(self.position);
-                    self.started = at(self.started);
-                    self.range = self
-                        .range
-                        .map(|[a, b]| [at(a), at(b)])
-                        .filter(|[a, b]| a < b);
-                    self.tempo.follow(at);
-                }
+                self.follow_tempo(&s);
             }
-            let stop_order = self.playing
-                && !self.playing_file
+            let stop_order = self.playing_song()
                 && self.song.as_ref().is_some_and(|previous| {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
@@ -464,7 +446,7 @@ impl Studio {
                 self.follow_agent_views(previous, &current);
             }
             if stop_order {
-                self.send(json!({"op":"stop"}));
+                self.stop();
             }
         } else if !ev.save_finished {
             if let Some(digest) = ev.digest.take() {
@@ -540,135 +522,6 @@ impl Studio {
         }
     }
 
-    fn cue(&self, s: &Song) -> u64 {
-        self.bounds(s).map_or(0, |b| b[0])
-    }
-
-    fn jump(&mut self, frame: u64, clear_range: bool) {
-        if self.playing_file {
-            return;
-        }
-        let frame = self
-            .song
-            .as_ref()
-            .map_or(frame, |s| frame.min(s.horizon - 1));
-        if !self.playing {
-            self.position = frame;
-            return;
-        }
-        self.started = frame;
-        if clear_range || (self.range.is_none() && self.order.is_empty()) {
-            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat,"jump":true}));
-            return;
-        }
-        let visit = self
-            .song
-            .as_ref()
-            .and_then(|s| {
-                let contains = |name: &String| {
-                    s.regions
-                        .iter()
-                        .any(|r| &r.name == name && (r.start..r.end).contains(&frame))
-                };
-                if self.order.get(self.visit).is_some_and(contains) {
-                    Some(self.visit)
-                } else {
-                    self.order.iter().position(contains)
-                }
-            })
-            .unwrap_or(0);
-        let mut cmd =
-            json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat,"jump":true});
-        cmd["visits"] = self.visits();
-        self.send(cmd);
-    }
-
-    fn seek_to(&mut self, s: &Song, frame: u64) {
-        if self.playing_file {
-            return;
-        }
-        let frame = frame.min(s.horizon - 1);
-        let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
-            || s.regions
-                .iter()
-                .any(|r| self.order.contains(&r.name) && (r.start..r.end).contains(&frame));
-        let clear = (!self.playing || !inside) && (self.range.is_some() || !self.order.is_empty());
-        if clear {
-            self.range = None;
-            self.order.clear();
-        }
-        self.jump(frame, clear);
-    }
-
-    fn bounds(&self, s: &Song) -> Option<[u64; 2]> {
-        self.range.or_else(|| {
-            self.order
-                .first()
-                .and_then(|name| s.regions.iter().find(|r| &r.name == name))
-                .map(|r| [r.start, r.end])
-        })
-    }
-
-    fn visits(&self) -> Value {
-        self.range
-            .map_or_else(|| json!(self.order), |range| json!([range]))
-    }
-
-    fn set_range(&mut self, range: Option<[u64; 2]>) {
-        let changed = self.range != range || !self.order.is_empty();
-        if changed && self.playing_file {
-            self.stop();
-        }
-        let release = self.playing && range.is_none() && changed;
-        self.order.clear();
-        self.range = range;
-        if release {
-            self.jump(self.position, true);
-        }
-        if let Some([a, _]) = range {
-            if !self.playing {
-                self.position = a;
-            } else if changed {
-                self.jump(a, false);
-            }
-        }
-    }
-
-    fn restart(&mut self, s: &Song) {
-        self.visit = 0;
-        self.jump(self.cue(s), false);
-    }
-
-    fn standby(&mut self) {
-        if self.playing || self.opening() || self.reloading || self.pages.needs_refresh {
-            return;
-        }
-        if let Some(control) = &mut self.control {
-            control.standby();
-        }
-    }
-
-    fn play(&mut self) {
-        if self.playing {
-            self.send(json!({"op":"stop"}));
-            return;
-        }
-        self.start_transport(false);
-        if self.editor.paused_in_place {
-            self.started = self.editor.play_origin;
-            self.editor.paused_in_place = false;
-        } else {
-            self.started = self.position;
-            self.editor.play_origin = self.position;
-        }
-        self.status = "Starting…".into();
-        let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
-        if self.range.is_some() || !self.order.is_empty() {
-            cmd["visits"] = self.visits()
-        }
-        self.send(cmd);
-    }
-
     fn shortcuts(&mut self, ctx: &Context, s: &Song, events: &[eframe::egui::Event]) {
         if self.editing_paused() || ctx.wants_keyboard_input() {
             return;
@@ -690,7 +543,7 @@ impl Studio {
             }
             if key == Key::Space && !repeat {
                 if modifiers.command {
-                    if self.playing {
+                    if self.playing() {
                         self.pause_transport();
                     } else {
                         self.play();
@@ -757,7 +610,7 @@ impl Studio {
                     if ui.button("Reset zoom").clicked() {
                         ui.ctx().set_zoom_factor(1.);
                     }
-                    if self.playing && ui.button("Stop playback").clicked() {
+                    if self.playing() && ui.button("Stop playback").clicked() {
                         self.play();
                     }
                 });
@@ -829,6 +682,7 @@ impl Studio {
         if !self.closing && !self.force_close && self.refresh_queued && !self.refresh_in_flight {
             self.refresh_projection();
         }
+        self.tick_preview(std::time::Instant::now());
         self.fl_frame();
         self.pages.track_press(ctx);
         let song = self.song.clone();
@@ -902,7 +756,7 @@ impl Studio {
         drop(song);
         self.save_requested();
         self.show_release();
-        if self.pending() || self.playing {
+        if self.pending() || self.playing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.end_input(ctx);

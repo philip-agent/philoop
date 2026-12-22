@@ -4,7 +4,7 @@ use philoop_music::playlist::{
     DEFAULT_EQ_HZ, DEFAULT_EQ_WIDTH, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ, MAX_VOLUME,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EqField {
     Db,
     Hz,
@@ -21,7 +21,7 @@ impl EqField {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Parameter {
     Gain(String),
     Pan(String),
@@ -29,6 +29,81 @@ pub(crate) enum Parameter {
     Send(String, String),
     Mix(String),
     Eq(String, usize, EqField),
+}
+
+#[derive(Debug)]
+pub(crate) struct Gesture {
+    id: String,
+    target: Parameter,
+    value: f64,
+}
+
+#[cfg(test)]
+impl Gesture {
+    pub(crate) fn held(&self) -> (&Parameter, f64) {
+        (&self.target, self.value)
+    }
+}
+
+pub(crate) struct Ride(Value);
+
+impl Ride {
+    pub(crate) fn settle() -> Self {
+        Self(json!({"op":"ride","phase":"settle"}))
+    }
+
+    pub(crate) fn reject() -> Self {
+        Self(json!({"op":"ride","phase":"reject"}))
+    }
+
+    pub(crate) fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Control<'a> {
+    target: &'a Parameter,
+    value: f64,
+}
+
+impl Control<'_> {
+    pub(crate) fn edit(self) -> Value {
+        self.target.edit(self.value)
+    }
+
+    pub(crate) fn release(self) -> Ride {
+        Ride(self.target.ride("release", self.value))
+    }
+
+    pub(crate) fn reject_raw(command: &Value) -> anyhow::Result<()> {
+        let has = |key: &str| command.get(key).is_some();
+        let mixer = match command["op"].as_str() {
+            Some("track") => has("gain") || has("pan") || has("stereo_sep"),
+            Some("send") => has("gain"),
+            Some("track_eq") => has("db") || has("hz") || has("width") || has("eq"),
+            Some("effect_mix") => true,
+            Some("arrange") => command["edits"].as_array().is_some_and(|edits| {
+                edits.iter().any(|edit| {
+                    let path = &edit["path"];
+                    match path[0].as_str() {
+                        Some("tracks") => matches!(
+                            path[2].as_str(),
+                            None | Some("gain" | "pan" | "stereo_sep" | "eq" | "sends")
+                        ),
+                        Some("playlist") => {
+                            path[1].is_null()
+                                || (path[1] == "fx" && (path[3].is_null() || path[3] == "mix"))
+                        }
+                        _ => false,
+                    }
+                })
+            }),
+            _ => false,
+        };
+        anyhow::ensure!(!mixer, "Use a mixer Parameter to change a live control");
+        Ok(())
+    }
 }
 
 impl Parameter {
@@ -45,7 +120,7 @@ impl Parameter {
         }
     }
 
-    pub(crate) fn edit(&self, value: f64) -> Value {
+    fn edit(&self, value: f64) -> Value {
         match self {
             Self::Gain(track) => json!({"op":"track","track":track,"gain":value}),
             Self::Pan(track) => json!({"op":"track","track":track,"pan":value}),
@@ -88,23 +163,59 @@ impl Parameter {
         json!({"op":"ride","phase":phase,"edits":[{"path":self.path(),"value":value}]})
     }
 
+    fn control(&self, value: f64) -> Option<Control<'_>> {
+        value.is_finite().then(|| Control {
+            target: self,
+            value: self.scale().clamp(value),
+        })
+    }
+
     pub(crate) fn hold(&self, studio: &mut Studio, value: f64) {
-        if !studio.reloading && !studio.pages.needs_refresh {
-            studio.preview(self.ride("hold", value));
+        if studio.reloading || studio.pages.needs_refresh || studio.suppressed || studio.opening() {
+            return;
         }
-    }
-
-    pub(crate) fn release(&self, value: f64) -> Value {
-        self.ride("release", value)
-    }
-
-    pub(super) fn finish(&self, studio: &mut Studio, initial: f64, value: f64) {
-        let value = self.scale().clamp(value);
-        if !value.is_finite() || (value - initial).abs() < 1e-9 {
+        let Some(control) = self.control(value) else {
             studio.cancel_preview();
-        } else {
-            studio.edit(Edit::Control(self, value));
-        }
+            return;
+        };
+        let value = control.value;
+        let id = match &mut studio.gesture {
+            Some(held) if held.target == *self => {
+                if held.value == value {
+                    return;
+                }
+                held.value = value;
+                &held.id
+            }
+            previous => {
+                &previous
+                    .insert(Gesture {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        target: self.clone(),
+                        value,
+                    })
+                    .id
+            }
+        };
+        let mut cmd = self.ride("hold", value);
+        cmd["gesture"] = json!(id);
+        cmd["preview"] = json!(true);
+        studio.send_ride(Ride(cmd));
+    }
+
+    pub(crate) fn finish(&self, studio: &mut Studio, initial: f64, value: f64) -> bool {
+        let changed = self.control(value).filter(|c| {
+            (c.value - initial).abs() >= 1e-9
+                && studio
+                    .gesture
+                    .as_ref()
+                    .is_none_or(|held| held.target == *self)
+        });
+        let Some(control) = changed else {
+            studio.cancel_preview();
+            return false;
+        };
+        studio.edit(Edit::Control(control))
     }
 
     pub(super) fn show(&self, studio: &mut Studio, ui: &mut Ui, label: &str, live: Live) {
@@ -239,6 +350,12 @@ impl TypeValue {
 }
 
 impl Studio {
+    pub(crate) fn cancel_preview(&mut self) {
+        if self.gesture.take().is_some() {
+            self.send_ride(Ride(json!({"op":"ride","phase":"cancel"})));
+        }
+    }
+
     pub(super) fn effect_mix_control(
         &mut self,
         ui: &mut Ui,
@@ -349,8 +466,41 @@ mod tests {
                 json!({"op":"effect_mix","effect":"verb","mix":0.5}),
             ),
         ] {
-            assert_eq!(target.path(), path);
-            assert_eq!(target.edit(0.5), op);
+            let control = target.control(0.5).unwrap();
+            assert_eq!(control.edit(), op);
+            assert_eq!(
+                control.release().into_value(),
+                json!({"op":"ride","phase":"release","edits":[{"path":path,"value":0.5}]})
+            );
+            assert!(Control::reject_raw(&op).is_err());
+            assert!(Control::reject_raw(&json!({
+                "op":"arrange","edits":[{"path":["clips","hit","gain"],"value":0.75},{"path":path,"value":0.5}]
+            })).is_err());
+        }
+    }
+
+    #[test]
+    fn strip_and_eq_resets_are_distinct_from_live_control_changes() {
+        for cmd in [
+            json!({"op":"track","track":"keys","reset":true}),
+            json!({"op":"track_eq","track":"keys","reset":true}),
+            json!({"op":"send","track":"keys","to":"room","pre":true}),
+            json!({"op":"arrange","edits":[
+                {"path":["clips","hit","gain"],"value":0.75},
+                {"path":["effects","boost","gain"],"value":1.5},
+                {"path":["tracks","keys","mute"],"value":true}
+            ]}),
+        ] {
+            Control::reject_raw(&cmd).unwrap();
+        }
+        for cmd in [
+            json!({"op":"track_eq","track":"keys","eq":[]}),
+            json!({"op":"track_eq","track":"keys","band":1,"hz":1000}),
+            json!({"op":"track_eq","track":"keys","band":2,"width":0.2}),
+            json!({"op":"arrange","edits":[{"path":["tracks","keys"],"value":{"pan":1}}]}),
+            json!({"op":"arrange","edits":[{"path":["playlist","fx"],"value":{"room":{"mix":1}}}]}),
+        ] {
+            assert!(Control::reject_raw(&cmd).is_err(), "{cmd}");
         }
     }
 }

@@ -98,7 +98,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
             {"path":["tracks","backing","gain"],"value":0.5}
         ]}),
     )?;
-    let updated = saved_song.save(&db)?;
+    let updated = saved_song.save()?;
     assert_eq!(updated["token"], edited["token"]);
     assert_eq!(updated["score"]["tracks"]["backing"]["gain"], 0.5);
     same_access(&reopened, &copy_ordinary)?;
@@ -106,7 +106,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let journal = copy_dir.path().join("saved.phlp-journal");
     fs::write(&journal, b"another writer's journal")?;
     let saved = fs::read(&reopened)?;
-    assert!(saved_song.save(&db).is_err());
+    assert!(saved_song.save().is_err());
     assert_eq!(fs::read(&reopened)?, saved);
     assert_eq!(fs::read(&journal)?, b"another writer's journal");
     Ok(())

@@ -208,10 +208,9 @@ impl Desktop {
         self.frame(vec![]);
     }
     fn let_go(&mut self, track: &str, gain: f64) {
-        self.app.edit(Edit::Control(
-            &crate::editor::Parameter::Gain(track.into()),
-            gain,
-        ));
+        let song = self.app.song.as_ref().unwrap();
+        let initial = song.tracks.iter().find(|t| t.id == track).unwrap().gain;
+        crate::editor::Parameter::Gain(track.into()).finish(&mut self.app, initial.into(), gain);
         self.button(HOLD, false);
     }
     fn peer(&mut self, track: &str, gain: &str) {
@@ -369,7 +368,7 @@ fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
 
     d.app.set_range(Some([28769, 28809]));
-    d.app.repeat = true;
+    d.app.set_repeat(true);
     d.space();
     compare(&d.pull(80), &r[23969..24009].repeat(2));
     d.space();
@@ -418,14 +417,14 @@ fn unsupported_media_is_refused_before_it_reaches_the_song() {
             .len(),
         2
     );
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
 }
 
 #[test]
 fn repeated_visits_seek_and_loop_follow_applied_position() {
     let mut d = Desktop::open("basic", Output::Manual);
     d.app.order = vec!["head".into(), "turn".into(), "head".into()];
-    d.app.repeat = true;
+    d.app.set_repeat(true);
     d.space();
     let r = d.reference();
     compare(
@@ -496,7 +495,7 @@ fn pending_play_can_be_stopped_before_start() {
     let mut d = Desktop::open("basic", Output::Manual);
     d.space();
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     assert_ne!(d.status()["playing"], true);
     if d.inspect(|s| s.prepared()) {
         assert_eq!(d.pull(128), vec![[0.; 2]; 128])
@@ -512,7 +511,7 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     assert!(
         matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.rs")&&e.contains("instrument keys"))
     );
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     d.app.dialog = Dialog::None;
     let token = d.status()["token"].clone();
     d.grab();
@@ -592,7 +591,7 @@ fn pending_attack_is_silent_while_queued_and_after_stop() {
     ready.recv_timeout(Duration::from_secs(10)).unwrap();
     d.space();
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     resume.send(()).unwrap();
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.space();
@@ -669,9 +668,9 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     let start = d.app.position;
     assert_eq!(start, 14 * 96000 + 48000);
     d.space();
-    d.wait(|s| s.playing && !s.pending());
+    d.wait(|s| s.playing() && !s.pending());
     compare(&d.pull(4800), &d.render(start + 4800)[start as usize..]);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
 }
 
@@ -693,12 +692,12 @@ fn structural_authoring_reconciles_then_play_and_stop_buttons_share_the_session(
     let pt = d.app.play_rect.center();
     d.button(pt, true);
     d.button(pt, false);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.pull(128)[0][0], 0.25 + 100. / 96000.);
     d.button(pt, true);
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.button(pt, false);
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     d.app
         .edit(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
     d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 5 && !a.reloading);

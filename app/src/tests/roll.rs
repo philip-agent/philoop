@@ -547,7 +547,7 @@ fn every_clip_counts_from_its_own_bar_1() {
     d.frame(vec![]);
     assert!(!d.app.pages.probes.contains_key("roll-cursor"));
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     d.pull(4800);
     d.wait(|a| a.position > start);
     d.frame(vec![]);
@@ -586,7 +586,7 @@ fn trimmed_clip_starts_at_bar_one_and_edits_source_ticks() {
     let span = [start, start + 72000];
     d.app.set_range(Some(span));
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     compare(&d.pull(72000 + 6000), &d.looped(span, 72000 + 6000));
     d.wait(|a| a.position == start + 6000);
     d.frame(vec![]);
@@ -651,7 +651,7 @@ fn space_plays_the_song_even_when_the_open_clip_is_elsewhere() {
     let song = d.played(start, 9600);
     d.app.song_position(start);
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     compare(&d.pull(4800), &song[..4800]);
     d.wait(|s| s.position == start + 4800);
     d.app.pages.probes.remove("roll-cursor");

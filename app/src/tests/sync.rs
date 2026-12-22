@@ -28,7 +28,7 @@ impl Desktop {
     }
 
     fn plays_on_repaired(&mut self, from: usize, mono_end: usize) {
-        assert!(self.app.playing && self.inspect(|s| s.prepared()));
+        assert!(self.app.playing() && self.inspect(|s| s.prepared()));
         let heard = self.pull(512 - from);
         for (i, [left, right]) in heard.into_iter().enumerate() {
             let frame = from + i;
@@ -373,6 +373,30 @@ fn a_new_bus_and_its_send_are_queued_together_without_previewing_either() {
 }
 
 #[test]
+fn mixer_changes_must_use_the_same_control_for_preview_and_save() {
+    let mut d = super::pages::open();
+    let before = super::pages::token(&d);
+    for command in [
+        json!({"op":"track","track":"kick","pan":0.5}),
+        json!({"op":"arrange","edits":[{"path":["tracks","kick","pan"],"value":0.5}]}),
+    ] {
+        assert!(!d.app.edit(command));
+        assert!(d.app.status.contains("Parameter"));
+    }
+    let pan = crate::editor::Parameter::Pan("kick".into());
+    pan.hold(&mut d.app, 1.25);
+    assert_eq!(d.app.gesture.as_ref().unwrap().held(), (&pan, 1.));
+    let gain = crate::editor::Parameter::Gain("kick".into());
+    assert!(!gain.finish(&mut d.app, 1., 0.25));
+    assert!(d.app.gesture.is_none());
+    pan.hold(&mut d.app, 0.5);
+    assert!(!pan.finish(&mut d.app, 0., f64::INFINITY));
+    assert!(d.app.gesture.is_none());
+    assert!(!d.app.pages.saves.active());
+    assert_eq!(super::pages::token(&d), before);
+}
+
+#[test]
 fn submitting_a_control_always_ends_its_preview() {
     let mut d = super::pages::open();
     let level = crate::editor::Parameter::Gain("kick".into());
@@ -381,7 +405,7 @@ fn submitting_a_control_always_ends_its_preview() {
         level.hold(&mut d.app, 0.25);
         assert!(d.app.gesture.is_some());
         d.app.pages.needs_refresh = blocked;
-        assert_eq!(d.app.edit(Edit::Control(&level, 0.25)), !blocked);
+        assert_eq!(level.finish(&mut d.app, 1., 0.25), !blocked);
         assert!(d.app.gesture.is_none());
         d.app.pages.needs_refresh = false;
         d.saved();

@@ -2,7 +2,7 @@ use super::*;
 use authoring_bridge::{Catalog, Provider};
 #[cfg(not(test))]
 use rfd::FileDialog;
-use std::{path::Path, time::Instant};
+use std::path::Path;
 
 pub(crate) mod brand;
 mod context;
@@ -132,7 +132,6 @@ pub struct Agent {
     made: u64,
     pub(crate) draft_session: NewSession,
     pub input: Input,
-    playing: Option<(PathBuf, Instant)>,
     catalog: Catalog,
     selected: Option<Provider>,
     models: std::collections::HashMap<String, String>,
@@ -239,7 +238,6 @@ impl Agent {
 
     pub fn switch(&mut self) -> Option<String> {
         let error = self.finish_recording();
-        self.playing = None;
         self.whole_for = None;
         self.busy = None;
         self.sessions.clear();
@@ -946,9 +944,6 @@ impl Studio {
     }
 
     pub fn note_tick(&mut self, ctx: &Context) {
-        if !self.playing_file {
-            self.agent.playing = None;
-        }
         for session in &mut self.agent.sessions {
             for note in &mut session.notes {
                 if let Some(e) = note.poll() {
@@ -962,15 +957,6 @@ impl Studio {
         if self.agent.recording() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
-    }
-
-    fn play_note(&mut self, file: PathBuf) {
-        if self.playing {
-            self.stop();
-        }
-        self.start_transport(true);
-        self.agent.playing = Some((file.clone(), Instant::now()));
-        self.send(json!({"op":"play_file","path":file}));
     }
 
     fn note_rows(&mut self, ui: &mut Ui, area: Rect) {
@@ -999,18 +985,16 @@ impl Studio {
         match action {
             "play" => {
                 let file = self.agent.notes()[i].file.clone();
-                self.play_note(file);
+                self.play_audio_note(file);
             }
-            "stop" => self.send(json!({"op":"stop"})),
+            "stop" => self.stop(),
             "stop_recording" => {
                 if let Some(shown) = self.agent.shown_mut() {
                     shown.notes[i].stop();
                 }
             }
             other => {
-                if self.agent.playing.take().is_some() {
-                    self.send(json!({"op":"stop"}));
-                }
+                self.stop_audio_note();
                 if other == "continue" {
                     self.record_note(Some(i));
                 } else if let Some(shown) = self.agent.shown_mut() {
@@ -1054,11 +1038,7 @@ impl Studio {
             );
             s.right() - 84.
         } else {
-            let playing = self
-                .agent
-                .playing
-                .as_ref()
-                .is_some_and(|(f, _)| *f == note.file);
+            let playing = self.audio_note().is_some_and(|(f, _)| f == note.file);
             if tool(
                 ui,
                 left,
@@ -1130,9 +1110,7 @@ impl Studio {
             );
         } else {
             let progress = self
-                .agent
-                .playing
-                .as_ref()
+                .audio_note()
                 .filter(|(f, _)| *f == note.file)
                 .map(|(_, t)| t.elapsed().as_secs_f32() / note.note.seconds().max(0.001) as f32);
             bars(&p, wave, &note.bars(), recording, progress);
@@ -1152,9 +1130,7 @@ impl Studio {
     }
 
     pub fn send_checked(&mut self, review: &Value) {
-        if self.agent.playing.take().is_some() {
-            self.send(json!({"op":"stop"}));
-        }
+        self.stop_audio_note();
         self.agent.post(review);
         self.send(json!({"op":"run_harness","id":review["id"],"listen":true}));
     }

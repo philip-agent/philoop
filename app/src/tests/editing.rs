@@ -192,7 +192,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         d.space();
         d.inspect(|_| ());
         d.frame(vec![]);
-        if d.app.playing {
+        if d.app.playing() {
             d.space();
         }
         d.frame(vec![]);

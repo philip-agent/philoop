@@ -114,7 +114,7 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     assert_ne!(other.app.working.as_ref().unwrap().dir(), folder.as_path());
     drop(other);
     d.space();
-    d.wait(|a| a.playing && !a.pending());
+    d.wait(|a| a.playing() && !a.pending());
     d.space();
     d.frame(vec![]);
 }
@@ -262,7 +262,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     .unwrap();
     assert!(reference.iter().any(|f| f[0].abs() > 0.01));
     d.space();
-    d.wait(|a| a.playing && !a.pending());
+    d.wait(|a| a.playing() && !a.pending());
     compare(&d.pull(9600), &reference);
     d.space();
     assert!(d.app.pages.can_reverse(true));

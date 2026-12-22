@@ -26,6 +26,8 @@ pub(crate) fn schema(db: &Connection, name: &str) -> Result<()> {
 }
 
 pub(crate) struct Verified {
+    pub identity: String,
+    pub last: u64,
     pub origin: Value,
     pub pins: Value,
     pub score: Value,
@@ -146,6 +148,8 @@ pub(crate) fn verify(tx: &Transaction, shift: i64) -> Result<Verified> {
         "history differs from current revision"
     );
     Ok(Verified {
+        identity,
+        last,
         origin,
         pins,
         score: selected.context("missing revision")?,

@@ -1,6 +1,7 @@
 mod architecture;
 mod comments;
 mod dependencies;
+mod desktop;
 mod realtime;
 mod repository;
 

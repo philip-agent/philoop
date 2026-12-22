@@ -113,13 +113,13 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
     assert_eq!(notes[1].samples, expected.samples[..second]);
     eprintln!("Recorded {first} + {more} and {second} mono frames");
     click(&mut d, "note-left-1");
-    assert!(d.app.playing_file);
+    assert!(d.app.playing_file());
     let heard = d.pull(4800);
     for (frame, s) in heard.iter().zip(&notes[1].samples) {
         assert_eq!(*frame, [*s as f32 / 32768.; 2]);
     }
     click(&mut d, "note-left-1");
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
     saved(&mut d);

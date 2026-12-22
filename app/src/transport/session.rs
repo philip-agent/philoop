@@ -82,7 +82,7 @@ pub struct Update {
     pub reset: bool,
     pub error: Option<String>,
     pub notice: Option<(u64, String)>,
-    pub transport: Option<u64>,
+    pub playback_epoch: Option<u64>,
     pub queued: Duration,
     pub recovered: Vec<String>,
     pub saved: Option<Instant>,
@@ -138,7 +138,7 @@ impl Control {
         }
     }
 
-    pub fn send(&mut self, input: Value) -> Result<()> {
+    pub(super) fn send(&mut self, input: Value) -> Result<()> {
         let serial = self.sent + 1;
         let durable = matches!(
             input["op"].as_str(),
@@ -164,10 +164,10 @@ impl Control {
         self.sent = serial;
         Ok(())
     }
-    pub fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.stop.stop();
     }
-    pub fn standby(&mut self) {
+    pub(super) fn standby(&mut self) {
         if !self.standby_sent && self.send(json!({"op":"standby"})).is_ok() {
             self.standby_sent = true;
         }
@@ -198,7 +198,14 @@ impl Control {
             })
             .unwrap()
     }
+    #[cfg(test)]
     pub fn inspect<R: Send + 'static>(
+        &self,
+        inspect: impl FnOnce(&mut Session) -> R + Send + 'static,
+    ) -> R {
+        self.with_session(inspect)
+    }
+    pub(super) fn with_session<R: Send + 'static>(
         &self,
         inspect: impl FnOnce(&mut Session) -> R + Send + 'static,
     ) -> R {
@@ -296,7 +303,7 @@ impl Worker {
             update.generation = self.generation;
             update.serial = self.serial;
             update.status = self.session.status();
-            update.transport = self.route;
+            update.playback_epoch = self.route;
             self.settle_route(&update.status);
             let active = self.route.is_some();
             if active {

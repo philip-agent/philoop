@@ -2,8 +2,7 @@ use super::*;
 use crate::controls::{self, Fader, Knob, Light, Meter, Toggle, GREEN, ORANGE, RED};
 use philoop::{FxSlotView, Strip, TrackView};
 use philoop_music::playlist::{
-    commit_slots_edits, resolve_slots, EqBand, Kind, Routes, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ,
-    FX_SLOTS, MAX_DELAY_SAMPLES,
+    EqBand, Kind, Routes, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ, FX_SLOTS, MAX_DELAY_SAMPLES,
 };
 use std::f32::consts::FRAC_PI_2;
 
@@ -766,8 +765,9 @@ impl Studio {
                 }
             }
             if !repeat && !alt && !shift {
+                let strip = current.map_or(&d.view.master, |t| &t.strip);
                 if key == Key::Backtick && ctrl {
-                    self.enable_all_fx_slots(d);
+                    self.route_fx_slots(strip, None);
                     continue;
                 }
                 let slot_num = match key {
@@ -785,62 +785,41 @@ impl Studio {
                 };
                 if let Some(n) = slot_num {
                     if ctrl {
-                        self.solo_fx_slot(d, n - 1);
-                    } else {
-                        let sel = self.editor.track.clone();
-                        let r = current.map_or(&d.view.master, |t| &t.strip);
-                        if let Some(Some(fx)) = r.slots.get(n - 1) {
-                            self.edit(json!({
-                                "op": "route_effect",
-                                "track": sel,
-                                "slot": n,
-                                "connected": !fx.enabled
-                            }));
-                        }
+                        self.route_fx_slots(strip, Some(n - 1));
+                    } else if let Some(Some(fx)) = strip.slots.get(n - 1) {
+                        self.edit(json!({
+                            "op": "route_effect",
+                            "track": self.editor.track,
+                            "slot": n,
+                            "connected": !fx.enabled
+                        }));
                     }
                 }
             }
         }
     }
 
-    fn solo_fx_slot(&mut self, d: &Pages, idx: usize) {
-        let key = self.editor.track.clone();
-        let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
-        if slots.get(idx).and_then(Option::as_ref).is_none() {
-            return;
-        }
-        let already = slots[idx].as_ref().is_some_and(|(_, on, _)| *on)
-            && slots
-                .iter()
-                .take(VISIBLE_SLOTS)
-                .enumerate()
-                .all(|(i, s)| i == idx || s.as_ref().is_none_or(|(_, on, _)| !*on));
-        for (i, entry) in slots.iter_mut().take(VISIBLE_SLOTS).enumerate() {
-            if let Some((_, on, _)) = entry {
-                *on = already || i == idx;
+    fn route_fx_slots(&mut self, strip: &Strip, solo: Option<usize>) {
+        let slots = &strip.slots[..VISIBLE_SLOTS.min(strip.slots.len())];
+        let mut enabled = [true; VISIBLE_SLOTS];
+        if let Some(index) = solo {
+            let Some(Some(effect)) = slots.get(index) else {
+                return;
+            };
+            if !effect.enabled || slots.iter().flatten().filter(|fx| fx.enabled).count() != 1 {
+                enabled.fill(false);
+                enabled[index] = true;
             }
         }
-        let edits = commit_slots_edits(&key, &slots, &d.playlist.bypassed, &d.playlist.fx);
-        if !edits.is_empty() {
-            self.edit(json!({"op":"arrange","edits":edits}));
-        }
-    }
-
-    fn enable_all_fx_slots(&mut self, d: &Pages) {
-        let key = self.editor.track.clone();
-        let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
-        let mut changed = false;
-        for (_, on, _) in slots.iter_mut().take(VISIBLE_SLOTS).flatten() {
-            if !*on {
-                *on = true;
-                changed = true;
-            }
-        }
-        if changed {
-            let edits = commit_slots_edits(&key, &slots, &d.playlist.bypassed, &d.playlist.fx);
-            if !edits.is_empty() {
-                self.edit(json!({"op":"arrange","edits":edits}));
-            }
+        if slots
+            .iter()
+            .zip(enabled)
+            .any(|(slot, on)| slot.as_ref().is_some_and(|fx| fx.enabled != on))
+        {
+            self.edit(Edit::EffectSwitches {
+                track: &self.editor.track.clone(),
+                enabled: &enabled,
+            });
         }
     }
 

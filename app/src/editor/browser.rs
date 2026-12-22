@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 const SEARCH: f32 = 38.;
 const ROW: f32 = 24.;
@@ -18,7 +17,6 @@ const SPLIT: f32 = 150.;
 const LEAST: f32 = 300.;
 const LEAST_SIDEBAR: f32 = 110.;
 const LEAST_CONTENT: f32 = 180.;
-const PREVIEW: Duration = Duration::from_secs(5);
 const WALK: usize = 50_000;
 const DEPTH: usize = 8;
 const RESULTS: usize = 200;
@@ -456,7 +454,6 @@ pub(crate) struct State {
     library_dir: Option<PathBuf>,
     library_files: Vec<IndexedFile>,
     library_dirty: bool,
-    preview: Option<Instant>,
     pub(crate) rect: Rect,
 }
 
@@ -481,7 +478,6 @@ impl Default for State {
             library_dir: None,
             library_files: vec![],
             library_dirty: true,
-            preview: None,
             rect: Rect::NOTHING,
         }
     }
@@ -1519,7 +1515,7 @@ impl Studio {
                 self.load_track_effect(d, &self.editor.track.clone(), None, fx);
             }
             (action, Item::Sample(path)) => {
-                if self.playing_file {
+                if self.playing_file() {
                     self.stop();
                 }
                 let selected = &self.editor.track;
@@ -1614,36 +1610,6 @@ impl Studio {
             _ => return,
         }
         self.edit(cmd);
-    }
-
-    fn preview_sample(&mut self, path: &Path) {
-        let wav = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "wav" | "wave"));
-        if !wav || (self.playing && !self.playing_file) {
-            return;
-        }
-        if self.playing {
-            self.stop();
-        }
-        self.start_transport(true);
-        self.editor.browser.preview = Some(Instant::now());
-        self.send(json!({"op":"play_file","path":path}));
-    }
-
-    pub(super) fn stop_preview(&mut self) {
-        let Some(since) = self.editor.browser.preview else {
-            return;
-        };
-        if !self.playing_file {
-            self.editor.browser.preview = None;
-        } else if since.elapsed() >= PREVIEW {
-            self.editor.browser.preview = None;
-            self.send(json!({"op":"stop"}));
-        } else {
-            self.ctx.request_repaint_after(PREVIEW - since.elapsed());
-        }
     }
 
     fn edge_divider(&mut self, ui: &mut Ui, r: Rect) -> Response {

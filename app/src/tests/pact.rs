@@ -499,8 +499,7 @@ fn mixer_and_effect_mix_cancel_at_unwritten_unity() {
     d.files(Some(at(&d, "mixer-keys")), &[path], true);
     settle(&mut d, &t);
     let t = token(&d);
-    d.app
-        .edit(json!({"op":"arrange","edits":[{"path":["playlist","fx"]}]}));
+    fixtures::edit(&d.workspace(), json!([{"path":["playlist","fx"]}])).unwrap();
     settle(&mut d, &t);
     click(&mut d, "mixer-keys");
     let original = token(&d);
@@ -916,10 +915,10 @@ fn plays_as_rendered(d: &mut Desktop, frames: usize) {
     let reference = d.reference();
     assert!(reference.len() > frames);
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     compare(&d.pull(frames), &reference[..frames]);
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
 }
 
 #[test]
@@ -953,7 +952,7 @@ fn recolouring_or_renaming_a_playing_track_reaches_its_pact_instrument() {
     let mut d = pact_song(LANTERN_SRC, "lantern", 64);
     d.caught_up();
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     let heard = |d: &mut Desktop| *d.pull(4800).last().unwrap();
     let rendered = |d: &Desktop| d.render(4800)[4799];
     let first = heard(&mut d);
@@ -969,7 +968,7 @@ fn recolouring_or_renaming_a_playing_track_reaches_its_pact_instrument() {
         settle(&mut d, &t);
         d.caught_up();
         let now = heard(&mut d);
-        assert!(d.app.playing);
+        assert!(d.app.playing());
         let told = now[1] / first[1];
         assert!(
             (told - (step + 2) as f32).abs() < 1e-3,

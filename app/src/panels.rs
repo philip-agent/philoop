@@ -13,7 +13,7 @@ fn dialog(saved: Option<&std::path::Path>) -> FileDialog {
 
 impl Studio {
     pub fn open(&mut self) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
@@ -39,7 +39,7 @@ impl Studio {
     }
 
     pub(crate) fn prompt_open(&mut self, path: PathBuf) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }

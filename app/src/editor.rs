@@ -10,7 +10,7 @@ mod instrument;
 mod mixer;
 mod parameter;
 use parameter::EqField;
-pub(crate) use parameter::{Parameter, TypeValue};
+pub(crate) use parameter::{Control, Gesture, Parameter, Ride, TypeValue};
 mod playlist;
 mod plugin_ui;
 mod roll;
@@ -161,8 +161,6 @@ pub(crate) struct State {
     pub(crate) global_snap: usize,
     pub(crate) allow_left_resize: bool,
     pub(crate) clock_bars: bool,
-    pub(crate) play_origin: u64,
-    pub(crate) paused_in_place: bool,
     drawing: bool,
     queue: Vec<(Act, Win)>,
     pub(crate) roll_alt_wheel: f32,
@@ -195,8 +193,6 @@ impl Default for State {
             global_snap: 0,
             allow_left_resize: true,
             clock_bars: false,
-            play_origin: 0,
-            paused_in_place: false,
             drawing: false,
             queue: vec![],
             roll_alt_wheel: 0.,
@@ -568,16 +564,6 @@ impl Studio {
                 self.editor.save_plugin_prompt = None;
             }
         }
-    }
-
-    pub(crate) fn audition_note(&mut self, track: &str, note: philoop_music::playlist::Note) {
-        let Some(epoch) = self.note_epoch() else {
-            return;
-        };
-        if self.reloading || self.pages.needs_refresh {
-            return;
-        }
-        self.send(json!({"op":"play_note","track":track,"note":note,"reference_epoch":epoch}));
     }
 
     pub(crate) fn audition(&mut self, track: &str, pitch: u8) {
@@ -1159,7 +1145,6 @@ impl Studio {
             self.ctx.request_repaint();
         }
         self.fl_follow();
-        self.stop_preview();
     }
 }
 

@@ -62,7 +62,11 @@ impl Studio {
             Align2::CENTER_CENTER,
             ph::PLAY,
             16.,
-            if self.playing { controls::GREEN } else { WHITE },
+            if self.playing() {
+                controls::GREEN
+            } else {
+                WHITE
+            },
         );
         if response.hovered() {
             self.hint("Play or stop   Space");
@@ -88,16 +92,10 @@ impl Studio {
             self.hint("Stop (again to return to start)");
         }
         if response.clicked() {
-            if self.playing {
-                self.send(json!({"op":"stop"}));
-            } else {
-                self.editor.paused_in_place = false;
-                self.position = self.range.map_or(0, |r| r[0]);
-                self.editor.play_origin = self.position;
-            }
+            self.stop_or_rewind();
         }
         x += 34.;
-        let repeat = Toggle::new(ph::REPEAT, self.repeat).probe("repeat").show(
+        let repeat = Toggle::new(ph::REPEAT, self.repeat()).probe("repeat").show(
             ui,
             Id::new("repeat"),
             rect(x, one.top() + 3., 28., 26.),
@@ -106,10 +104,7 @@ impl Studio {
             self.hint("Repeat the song or the range");
         }
         if repeat.clicked() {
-            self.repeat = !self.repeat;
-            if self.playing && !self.playing_file {
-                self.send(json!({"op":"repeat","repeat":self.repeat}));
-            }
+            self.set_repeat(!self.repeat());
         }
         x += 36.;
         self.tempo_control(ui, s, rect(x, one.top() + 3., 78., 26.));

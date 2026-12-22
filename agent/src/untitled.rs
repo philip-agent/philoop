@@ -363,9 +363,9 @@ pub fn save_as(working: &Path, dest: &Path) -> Result<(Value, music::SavedSong)>
     music::save_as(working, dest)
 }
 
-pub fn save(working: &Path, song: &mut music::SavedSong) -> Result<Value> {
-    check_destination(working, song.path())?;
-    song.save(working)
+pub(super) fn save(song: &mut music::SavedSong) -> Result<Value> {
+    check_destination(song.working(), song.path())?;
+    song.save()
 }
 
 fn check_destination(working: &Path, dest: &Path) -> Result<()> {
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
         assert!(save_as(&ws, &song).is_err());
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
-        let updated = save(&ws, &mut target)?;
+        let updated = save(&mut target)?;
         assert_eq!(updated["digest"], edited["digest"]);
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 95]]));
         assert!(save_as(&ws, &work.dir().join("Inside.phlp")).is_err());

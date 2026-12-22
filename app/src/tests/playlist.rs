@@ -295,7 +295,7 @@ fn lock_writer(d: &Desktop) -> rusqlite::Connection {
 }
 
 fn playing(d: &mut Desktop) {
-    d.wait(|s| s.playing && !s.pending());
+    d.wait(|s| s.playing() && !s.pending());
 }
 
 fn wav(path: &std::path::Path, frames: usize, level: f32) {
@@ -595,12 +595,14 @@ fn nested_drums() -> Desktop {
     for op in [
         json!({"op":"group_tracks","id":"drums","tracks":["kick","snare","hat"]}),
         json!({"op":"group_tracks","id":"kit","tracks":["kick","snare"]}),
-        json!({"op":"track","track":"kit","gain":0.25}),
     ] {
         let old = token(&d);
         d.app.edit(op);
         settle(&mut d, &old);
     }
+    let old = token(&d);
+    crate::editor::Parameter::Gain("kit".into()).finish(&mut d.app, 1., 0.25);
+    settle(&mut d, &old);
     d
 }
 
@@ -1183,7 +1185,7 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     let range = [BAR, 3 * BAR + 24007];
     assert_eq!(d.app.range, Some(range));
     assert_eq!(d.app.position, BAR);
-    assert!(d.app.repeat);
+    assert!(d.app.repeat());
     assert_eq!(token(&d), t);
     let n = (range[1] - range[0]) as usize;
     let expected = d.looped(range, 2 * n);
@@ -1206,7 +1208,7 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     d.key(Key::L, Modifiers::COMMAND);
     assert_eq!(d.app.range, Some([0, 4 * BAR]));
     assert_eq!(d.app.position, 0);
-    assert!(!d.app.repeat);
+    assert!(!d.app.repeat());
 }
 
 #[test]
@@ -1238,22 +1240,22 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     }
     d.frame(vec![]);
     assert_eq!(d.app.range, None);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     playing(&mut d);
     d.sweep(two, four, Modifiers::COMMAND);
     assert!(d.app.range.is_some());
     d.tap_with(three, Modifiers::COMMAND);
     assert_eq!(d.app.range, None);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     d.tap(four);
     assert_eq!(d.app.position, 3 * BAR);
     d.space();
     playing(&mut d);
     d.pull(4800);
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     assert_eq!(d.app.position, 3 * BAR);
     d.sweep(two, four, Modifiers::COMMAND);
     d.tap(three);
@@ -1312,7 +1314,7 @@ fn dragging_the_ruler_while_playing_moves_the_song_as_it_goes() {
     d.frame(vec![]);
     d.app.probes.modifiers = Modifiers::NONE;
     compare(&d.pull(500), &r[6500..7000]);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
     assert_eq!(d.app.position, 6000);
 }
@@ -1335,7 +1337,7 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
     );
     settle(&mut d, &t);
     d.caught_up();
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.status()["frame"], at);
     let r = d.reference();
     let heard = d.pull(48000);
@@ -1347,7 +1349,7 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
         .find(|a| a.track == data(&d).view.tracks[row - 1].id)
         .unwrap();
     assert!((at..at + 48000).contains(&clip.start), "{}", clip.start);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.wait(|a| a.position == at + 48000);
     d.space();
     assert_eq!(d.app.position, 0);
@@ -1381,7 +1383,7 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
         Modifiers::COMMAND,
     );
     assert_eq!(d.app.range, Some([7 * BAR, 8 * BAR]));
-    d.app.repeat = true;
+    d.app.set_repeat(true);
     d.space();
     playing(&mut d);
     let looped = d.looped([672000, 768000], 98048);
@@ -1411,7 +1413,7 @@ fn exact_range_uses_the_tempo_change_inside_a_step() {
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
     let t = token(&d);
-    d.app.send(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["tempo"],"value":[[0,120],["1/8",240]]},
         {"path":["playlist","placements","kick.1","tick"],"value":120}
     ]}));
@@ -1434,7 +1436,7 @@ fn exact_range_uses_the_tempo_change_inside_a_step() {
     assert_eq!(d.app.range, Some([0, 4500]));
     assert_eq!(d.app.editor.focus, Focus::None);
     assert!(texts(&mut d).iter().any(|t| t == "00:00.000 – 00:00.093"));
-    d.app.repeat = true;
+    d.app.set_repeat(true);
     d.space();
     playing(&mut d);
     compare(&d.pull(9000), &d.looped([0, 4500], 9000));
@@ -1445,7 +1447,7 @@ fn exact_range_uses_the_tempo_change_inside_a_step() {
 fn playlist_miniatures_follow_the_tempo_map_and_ruler() {
     let mut d = open();
     let t = token(&d);
-    d.app.send(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["tempo"],"value":[[0,120],[2,240]]}
     ]}));
     settle(&mut d, &t);
@@ -1480,8 +1482,8 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     front(&mut d);
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.frames, song.room), (BAR, 16 * BAR));
-    assert!(d.app.repeat);
-    d.app.repeat = false;
+    assert!(d.app.repeat());
+    d.app.set_repeat(false);
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     d.app
@@ -1508,13 +1510,13 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     );
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().frames, 9 * BAR);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     heard.extend(d.pull(10 * BAR as usize));
     let expected = d.render(11 * BAR);
     let kick = (8 * BAR + 15 * 6000) as usize;
     assert!(expected[kick..kick + 4800].iter().any(|f| f[0] != 0.));
     compare(&heard, &expected);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
     d.saved();
     let room = d.app.song.as_ref().unwrap().room;
@@ -1790,13 +1792,13 @@ fn delayed_writes_keep_each_gesture_and_undo_in_order() {
     d.key(Key::Z, Modifiers::COMMAND);
     d.key(Key::Y, Modifiers::COMMAND);
     d.space();
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
     drop(lock);
     d.saved();
     assert_eq!(data(&d).playlist.placements["kick.8"].tick, 25920);
     assert_eq!(on_track(&d, 5), [0, 3840, 7680, 11520]);
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     assert_eq!(d.status()["token"], token(&d));
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
@@ -1867,14 +1869,17 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
         spot(&d, 5, 3.5 * TICKS),
         Modifiers::SHIFT,
     );
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     compare(&d.pull(128), &original[128..256]);
     drop(lock);
     d.saved();
     let revised = d.reference();
     assert_ne!(original, revised);
-    assert_eq!(d.app.playing, d.status()["playing"] == true);
-    assert!(d.app.playing, "A Playlist edit keeps the transport running");
+    assert_eq!(d.app.playing(), d.status()["playing"] == true);
+    assert!(
+        d.app.playing(),
+        "A Playlist edit keeps the transport running"
+    );
     compare(
         &d.pull(4 * BAR as usize - 256),
         &revised[256..4 * BAR as usize],
@@ -2078,13 +2083,13 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     d.pause();
     d.motion(p1);
     d.button(p1, true);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.app.position, 2 * BAR);
     d.motion(p2);
     assert_eq!(d.app.position, 3 * BAR);
     d.button(p2, false);
     d.frame(vec![]);
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
 
     d.key(Key::P, Modifiers::NONE);
     d.pause();
@@ -2092,12 +2097,12 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     let aud = spot(&d, 1, TICKS);
     d.motion(aud);
     d.right(aud, true);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.app.position, BAR);
     d.right(aud, false);
     d.frame(vec![]);
     d.app.probes.modifiers = Modifiers::NONE;
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
 }
 
 #[test]

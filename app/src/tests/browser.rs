@@ -341,7 +341,7 @@ fn undo(d: &mut Desktop) {
 fn hear(d: &mut Desktop) {
     let expected = d.reference();
     d.space();
-    d.wait(|a| a.playing && !a.pending());
+    d.wait(|a| a.playing() && !a.pending());
     compare(&d.pull(4800), &expected[..4800]);
     d.space();
 }
@@ -509,7 +509,7 @@ fn double_click_loads_the_sample_while_its_preview_is_starting() {
         &mut d,
         |d| {
             click(d, "browser-item-Kick.wav");
-            assert!(d.app.playing_file);
+            assert!(d.app.playing_file());
         },
         |d| click(d, "browser-item-Kick.wav"),
     );
@@ -521,8 +521,51 @@ fn double_click_loads_the_sample_while_its_preview_is_starting() {
         .unwrap()
         .sample
         .is_some());
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+}
+
+#[test]
+fn preview_timeout_and_note_controls_belong_only_to_the_current_file() {
+    let mut d = super::untitled::launch();
+    let sample = d.dir.path().join("Kick.wav");
+    let note = d.dir.path().join("Voice.wav");
+    wav(&sample);
+    std::fs::write(
+        &note,
+        philoop::listen::wav(48000, &vec![[0.5, 0.5]; 4800], false).unwrap(),
+    )
+    .unwrap();
+    d.app.preview_sample(&sample);
+    assert_eq!(d.pull(128), vec![[0.25, -0.25]; 128]);
+    d.app.play_audio_note(note.clone());
+    d.app.tick_preview(Instant::now() + Duration::from_secs(6));
+    assert_eq!(d.app.audio_note().unwrap().0, note);
+    assert_eq!(d.pull(128), vec![[0.5, 0.5]; 128]);
+    d.app.preview_sample(&sample);
+    assert!(d.app.audio_note().is_none());
+    d.app.stop_audio_note();
+    assert_eq!(d.pull(128), vec![[0.25, -0.25]; 128]);
+    d.app.tick_preview(Instant::now() + Duration::from_secs(6));
+    assert!(!d.app.playing());
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+}
+
+#[test]
+fn preview_cannot_replace_a_song_and_stop_cancels_its_deferred_start() {
+    let mut d = super::pages::open();
+    let sample = d.dir.path().join("Kick.wav");
+    wav(&sample);
+    let before = super::pages::token(&d);
+    assert!(d.app.edit(json!({"op":"track","track":"keys","mute":true})));
+    d.app.play();
+    assert!(d.app.play_pending());
+    d.app.preview_sample(&sample);
+    assert!(d.app.playing_song() && d.app.play_pending());
+    d.app.stop();
+    super::pages::settle(&mut d, &before);
+    assert!(!d.app.play_pending() && !d.app.playing());
+    assert!(!d.inspect(|s| s.status()["playing"] == true));
 }
 
 #[test]
@@ -534,7 +577,7 @@ fn stop_and_play_replace_an_in_flight_song_start() {
         d.space();
     });
     d.check();
-    assert!(d.app.playing && !d.app.playing_file);
+    assert!(d.app.playing() && !d.app.playing_file());
     compare(&d.pull(4800), &expected[..4800]);
 }
 
@@ -577,7 +620,7 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
     click(&mut d, "browser-item-Loops");
     assert!(shows(&mut d, "Beat"));
     click(&mut d, "browser-item-Kick 808.wav");
-    assert!(d.app.playing && d.app.playing_file);
+    assert!(d.app.playing() && d.app.playing_file());
     d.app.stop();
     let ctx = d.app.ctx.clone();
     let next_click =
@@ -674,7 +717,7 @@ fn the_current_project_lists_tracks_and_changes() {
         .is_visible(&Win::Instrument("pad".into())));
     assert!(shows(&mut d, "Edits to this song will appear here."));
     let t = super::pages::token(&d);
-    d.app.edit(json!({"op":"track","track":"pad","gain":0.5}));
+    crate::editor::Parameter::Gain("pad".into()).finish(&mut d.app, 1., 0.5);
     super::pages::settle(&mut d, &t);
     assert!(shows(&mut d, "Local edit"));
     click(&mut d, "browser-item-Tracks");

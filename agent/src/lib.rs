@@ -329,27 +329,24 @@ impl SaveTarget {
         }
     }
 
-    fn recover(&self, original: Option<&str>, backup: &Path) -> Self {
+    fn recover(&self, original: Option<&str>, backup: music::SavedSong) -> Self {
         let Some(path) = original.map(Path::new) else {
             return Self::Untitled;
         };
         match self {
-            Self::Verified(song) if song.path() == path && path != backup => {
-                Self::Verified(song.clone())
+            Self::Verified(song) if song.path() == path && path != backup.path() => {
+                Self::Verified(song.restored_from(backup))
             }
             _ => Self::Recovered(path.to_owned()),
         }
     }
 
-    fn save(&mut self, working: &Path, requested: &Path) -> Result<Value> {
-        ensure!(
-            self.path() == Some(requested),
-            "Use Save As for another song"
-        );
+    fn save(&mut self, requested: &Path) -> Result<Value> {
         let Self::Verified(song) = self else {
             bail!("Use Save As for a new song");
         };
-        untitled::save(working, song)
+        ensure!(song.path() == requested, "Use Save As for another song");
+        untitled::save(song)
     }
 }
 
@@ -496,7 +493,7 @@ impl Desk {
                     let (title, saved) = match revert {
                         Some(song) => (
                             field(song, "title")?.to_owned(),
-                            self.saved.recover(song["saved_path"].as_str(), &path),
+                            self.saved.recover(song["saved_path"].as_str(), opened),
                         ),
                         None if recovering => (title, SaveTarget::Untitled),
                         None => (title, SaveTarget::Verified(opened)),
@@ -532,8 +529,7 @@ impl Desk {
                 };
                 let saved = target().and_then(|dest| {
                     let view = if overwrite {
-                        let working = self.path.as_deref().context("Open a workspace first.")?;
-                        self.saved.save(working, &dest)?
+                        self.saved.save(&dest)?
                     } else {
                         let (view, song) = untitled::save_as(self.path()?, &dest)?;
                         self.saved = SaveTarget::Verified(song);

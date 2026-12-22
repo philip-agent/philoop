@@ -1,12 +1,19 @@
 use super::*;
 #[cfg(not(test))]
 use philoop::untitled;
-#[cfg(not(test))]
 use std::path::Path;
 
 pub(super) enum SaveRequest {
     Save(Option<Next>),
     SaveAs(Option<Next>),
+}
+
+pub(super) struct SongSave(Value);
+
+impl SongSave {
+    pub(super) fn into_value(self) -> Value {
+        self.0
+    }
 }
 
 impl Studio {
@@ -26,7 +33,7 @@ impl Studio {
     }
 
     fn create_untitled(&mut self) {
-        if self.playing {
+        if self.playing() {
             self.stop();
         }
         if self.switch_blocked() {
@@ -39,7 +46,7 @@ impl Studio {
     }
 
     pub(crate) fn revert(&mut self, backup: PathBuf) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
@@ -176,12 +183,28 @@ impl Studio {
         self.saving = true;
         self.after_save = then;
         self.status = "Saving song…".into();
-        self.dispatch(json!({
+        if let Err(e) = self.submit_save(&song, &path, overwrite) {
+            self.saving = false;
+            self.after_save = None;
+            self.status = "Save song failed".into();
+            self.dialog = Dialog::Error(e.to_string());
+        }
+    }
+
+    fn submit_save(&mut self, song: &Song, path: &Path, overwrite: bool) -> std::io::Result<()> {
+        self.bridge.save(SongSave(json!({
             "op": "save_song",
             "path": path,
             "overwrite": overwrite,
             "digest": song.digest,
-        }));
+            "token": song.token,
+        })))
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_save_as_for_test(&mut self, path: &Path) {
+        self.submit_save(&self.song.clone().unwrap(), path, false)
+            .unwrap();
     }
 
     pub(crate) fn cleanup_working(&mut self) {

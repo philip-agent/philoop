@@ -10,15 +10,11 @@ pub struct Tempo {
     drag: bool,
     cancelled: bool,
     wheel: Option<f64>,
-    resume: Option<u64>,
 }
 
 impl Tempo {
     pub fn dragging(&self) -> bool {
         self.drag
-    }
-    pub fn follow(&mut self, at: impl Fn(u64) -> u64) {
-        self.resume = self.resume.map(at);
     }
     pub fn cancel(&mut self) {
         self.drag = false;
@@ -53,7 +49,7 @@ impl Studio {
         let song = milli(&s.bpm);
         if self.tempo.sent.is_some() && !self.pages.saves.active() {
             self.tempo.sent = None;
-            self.resume_playback();
+            self.resume_after_tempo();
         }
         let now = ui.input(|i| i.time);
         let over = ui.rect_contains_pointer(r);
@@ -110,31 +106,17 @@ impl Studio {
             t.ready = false;
             if let Some(value) = t.value.take() {
                 if Some(value) != song {
-                    if self.playing && !self.playing_file {
-                        let at = self.position;
-                        self.tempo.resume = Some(self.started);
-                        self.stop_transport();
-                        self.position = at;
-                    }
+                    self.suspend_for_tempo();
                     if self.edit(Edit::Tempo(value)) {
                         self.tempo.sent = Some(value);
                     } else {
-                        self.resume_playback();
+                        self.resume_after_tempo();
                     }
                 }
             }
         }
         if self.tempo.ready || self.tempo.sent.is_some() {
             ui.ctx().request_repaint();
-        }
-    }
-
-    fn resume_playback(&mut self) {
-        if let Some(started) = self.tempo.resume.take() {
-            if !self.playing {
-                self.play();
-                self.started = started;
-            }
         }
     }
 }

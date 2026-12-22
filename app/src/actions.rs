@@ -1,6 +1,5 @@
 use super::*;
 use session::Control;
-use uuid::Uuid;
 
 impl Studio {
     pub fn opening(&self) -> bool {
@@ -30,46 +29,6 @@ impl Studio {
         self.pages.saves.active() || self.control.as_ref().is_some_and(Control::busy)
     }
 
-    pub(crate) fn start_transport(&mut self, file: bool) {
-        self.playing = true;
-        self.playing_file = file;
-        self.dropouts_before = None;
-    }
-
-    pub(crate) fn stop_transport(&mut self) {
-        self.pages.saves.play = None;
-        if let Some(control) = &self.control {
-            control.stop()
-        }
-        if let Some(s) = self
-            .song
-            .as_ref()
-            .filter(|_| self.playing && !self.playing_file)
-        {
-            self.position = self.started.min(s.horizon - 1);
-        }
-        self.playing = false;
-        self.playing_file = false;
-        self.visit = 0;
-    }
-
-    pub fn stop(&mut self) {
-        self.editor.paused_in_place = false;
-        self.stop_transport();
-        self.status = "Stopped".into();
-    }
-
-    pub(crate) fn pause_transport(&mut self) {
-        if !self.playing {
-            return;
-        }
-        let here = self.position;
-        self.stop_transport();
-        self.position = here;
-        self.editor.paused_in_place = true;
-        self.status = "Paused".into();
-    }
-
     pub(crate) fn panic_stop(&mut self) {
         self.abort();
         self.stop();
@@ -77,65 +36,13 @@ impl Studio {
     }
 
     pub fn stop_for_close(&mut self) {
-        if self.playing {
+        if self.playing() {
             self.stop();
         } else {
             self.stop_transport();
         }
         if self.agent.running {
             self.bridge.revoke();
-        }
-    }
-
-    pub(crate) fn native(&mut self, cmd: Value) {
-        if self.opening() && !matches!(cmd["op"].as_str(), Some("ride" | "cancel")) {
-            self.status = "Opening song…".into();
-            return;
-        }
-        if (self.reloading || self.pages.needs_refresh)
-            && !matches!(cmd["op"].as_str(), Some("ride" | "cancel"))
-            && cmd["jump"] != true
-        {
-            self.stop();
-            self.dialog = Dialog::Error(
-                "The arrangement changed. Review the refreshed song before editing or playing."
-                    .into(),
-            );
-            return;
-        }
-        if let Some(control) = &mut self.control {
-            if control.send(cmd).is_ok() {
-                return;
-            }
-        }
-        self.stop();
-        self.dialog =
-            Dialog::Error("The editor session is unavailable. Reopen this workspace.".into());
-    }
-
-    pub fn preview(&mut self, mut cmd: Value) {
-        if self.suppressed || self.opening() {
-            return;
-        }
-        let (id, previous) = self
-            .gesture
-            .get_or_insert_with(|| (Uuid::new_v4().to_string(), Value::Null));
-        if *previous == cmd {
-            return;
-        }
-        *previous = cmd.clone();
-        cmd["gesture"] = json!(id);
-        cmd["preview"] = json!(true);
-        self.native(cmd);
-    }
-
-    pub fn cancel_preview(&mut self) {
-        if let Some((_, draft)) = self.gesture.take() {
-            if draft["op"] == "ride" {
-                self.native(json!({"op":"ride","phase":"cancel"}));
-            } else {
-                self.native(json!({"op":"cancel"}));
-            }
         }
     }
 
@@ -149,7 +56,7 @@ impl Studio {
         self.pending()
             || self.saving
             || self.gesture.is_some()
-            || self.playing
+            || self.playing()
             || (self.bridge.blocks_switch() && !self.bridge.opening())
     }
 
@@ -169,36 +76,7 @@ impl Studio {
             }
         }
         match op {
-            "stop" => return self.stop(),
-            "play" | "play_file" | "pitch" | "play_note" | "seek" | "repeat" => {
-                if op == "repeat" {
-                    if let Some(play) = &mut self.pages.saves.play {
-                        play["repeat"] = cmd["repeat"].clone();
-                        return;
-                    }
-                }
-                if self.pages.saves.active()
-                    && !self.pages.saves.mixer_only()
-                    && matches!(op, "play" | "seek")
-                {
-                    self.pages.saves.play = Some(cmd);
-                    return;
-                }
-                return self.native(cmd);
-            }
-            "undo" | "redo" => {
-                if self.gesture.is_some() {
-                    self.abort();
-                    return;
-                }
-                if self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
-                    if self.pages.can_reverse(op == "undo") {
-                        self.edit(cmd);
-                    }
-                    return;
-                }
-                return self.native(cmd);
-            }
+            "undo" | "redo" => return self.reverse_history(op == "undo"),
             "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" => {}
             _ => {
                 if (load && self.switch_blocked())
@@ -207,11 +85,6 @@ impl Studio {
                     if op == "export" {
                         self.exporting = false;
                         self.status = "WAV export cancelled".into();
-                    }
-                    if op == "save_song" {
-                        self.saving = false;
-                        self.after_save = None;
-                        self.status = "Save cancelled".into();
                     }
                     let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
@@ -235,7 +108,6 @@ impl Studio {
             self.status = "Opening song…".into();
         }
         let export = op == "export";
-        let save = op == "save_song";
         let run = op == "run_harness";
         let check = op == "review";
         if let Some(song) = &self.song {
@@ -247,11 +119,6 @@ impl Studio {
             if export {
                 self.exporting = false;
                 self.status = "WAV export failed".into();
-            }
-            if save {
-                self.saving = false;
-                self.after_save = None;
-                self.status = "Save song failed".into();
             }
             self.reloading = false;
             if op == "refresh" {
@@ -326,36 +193,18 @@ impl Studio {
         control.generation = update.generation;
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
-        let current = update.transport == Some(control.epoch());
+        let current = update.playback_epoch == Some(control.epoch());
         let moved = update.serial >= control.moved;
         if generation_changed {
             if !following || update.error.is_some() {
                 self.abort();
             }
-            if !current && self.playing && self.pages.saves.play.is_none() {
+            if !current && self.playing() && !self.play_pending() {
                 self.stop()
             }
         }
-        if current && self.playing && self.pages.saves.play.is_none() {
-            let missed = state["missed"].as_u64().unwrap_or_default();
-            let before = *self.dropouts_before.get_or_insert(missed);
-            if state["starting"] == true {
-                if state["playing"] != true {
-                    self.status = "Starting…".into();
-                }
-            } else if state["playing"] == true {
-                self.status = playing_status(
-                    state["version"] != state["applied"] && !self.playing_file,
-                    missed.saturating_sub(before),
-                    state["realtime"] == true,
-                );
-                if !self.playing_file && moved {
-                    self.position = state["frame"].as_u64().unwrap_or(self.position);
-                    self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
-                }
-            } else {
-                self.stop()
-            }
+        if current {
+            self.update_playback(&state, moved);
         }
         let mut refresh = !following
             && (update.reset
@@ -487,7 +336,7 @@ impl Studio {
 
     pub fn note_epoch(&self) -> Option<u64> {
         self.reference_epoch
-            .filter(|_| !self.playing && !self.agent.running)
+            .filter(|_| !self.playing() && !self.agent.running)
     }
 
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
@@ -495,7 +344,7 @@ impl Studio {
         self.editor.windows.paused = self.editing_paused();
         self.editor.windows.keys(ctx, input);
         self.reference_epoch =
-            if input.focused && !self.playing && !self.agent.running && !self.opening() {
+            if input.focused && !self.playing() && !self.agent.running && !self.opening() {
                 self.control.as_ref().map(Control::epoch)
             } else {
                 None
@@ -559,7 +408,7 @@ impl Studio {
                     true
                 } else if !focused || repeat || was_down {
                     false
-                } else if self.playing {
+                } else if self.playing() {
                     if modifiers.command {
                         self.pause_transport();
                     } else {
@@ -572,7 +421,7 @@ impl Studio {
             }
             _ => true,
         });
-        if !self.playing {
+        if !self.playing() {
             return;
         }
         let pressed_stop = input.events.iter().any(|event| {
@@ -626,31 +475,4 @@ impl Studio {
             self.suppressed = false
         }
     }
-}
-
-fn playing_status(queued: bool, dropouts: u64, realtime: bool) -> String {
-    let mut status = String::from(if queued {
-        "Playing · change queued"
-    } else {
-        "Playing"
-    });
-    if dropouts > 0 {
-        let plural = if dropouts == 1 { "" } else { "s" };
-        status += &format!(" · {dropouts} dropout{plural}");
-        if !realtime {
-            status += " (no real-time priority)";
-        }
-    }
-    status
-}
-
-#[test]
-fn playing_status_counts_dropouts_heard_in_this_playback() {
-    assert_eq!(playing_status(false, 0, true), "Playing");
-    assert_eq!(playing_status(true, 0, false), "Playing · change queued");
-    assert_eq!(playing_status(false, 1, true), "Playing · 1 dropout");
-    assert_eq!(
-        playing_status(true, 3, false),
-        "Playing · change queued · 3 dropouts (no real-time priority)"
-    );
 }

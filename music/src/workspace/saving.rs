@@ -93,17 +93,44 @@ fn only_the_verified_song_can_be_saved_again() -> Result<()> {
     let b = edit(&right, 0.25)?;
     assert_eq!(a["token"], b["token"]);
     assert_ne!(a["digest"], b["digest"]);
-    assert_eq!(first.save(&left)?["digest"], a["digest"]);
+    assert_eq!(first.save()?["digest"], a["digest"]);
     let saved = fs::read(&original)?;
-    assert!(second.save(&right).is_err());
+    assert!(second.save().is_err());
     assert_eq!(fs::read(&original)?, saved);
     assert_eq!(
         project(&right, json!({"op":"inspect"}))?["digest"],
         b["digest"]
     );
     let next = edit(&left, 0.75)?;
-    assert_eq!(first.save(&left)?["digest"], next["digest"]);
+    assert_eq!(first.save()?["digest"], next["digest"]);
     check_song(&left, &original)
+}
+
+#[test]
+fn a_different_workspace_at_the_same_working_path_cannot_replace_a_song() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = song(&dir.path().join("song"))?;
+    let other = song(&dir.path().join("other"))?;
+    let working = dir.path().join("working.phlp");
+    let copy = dir.path().join("copy.phlp");
+    let mut opened = SavedSong::open(&original, &working)?;
+    let (_, mut saved_as) = save_as(&working, &copy)?;
+    let before = fs::read(&original)?;
+    let copied = fs::read(&copy)?;
+    let ours = fs::read(&working)?;
+    let theirs = fs::read(&other)?;
+    fs::write(&working, &theirs)?;
+    for target in [&mut opened, &mut saved_as] {
+        let err = target.save().unwrap_err();
+        assert!(err.to_string().contains("working copy"), "{err:#}");
+    }
+    assert_eq!(fs::read(&working)?, theirs);
+    assert_eq!(fs::read(&original)?, before);
+    assert_eq!(fs::read(&copy)?, copied);
+    fs::write(&working, ours)?;
+    opened.save()?;
+    saved_as.save()?;
+    Ok(())
 }
 
 #[test]
@@ -117,10 +144,10 @@ fn replacing_the_destination_during_save_preserves_the_new_file() -> Result<()> 
         fs::write(other, b"another writer")?;
         Ok(())
     })));
-    assert!(saved.save(&src).is_err());
+    assert!(saved.save().is_err());
     assert!(AFTER_ASSETS.take().is_none());
     assert_eq!(fs::read(&dest)?, b"another writer");
-    assert!(saved.save(&src).is_err());
+    assert!(saved.save().is_err());
     assert_eq!(fs::read(&dest)?, b"another writer");
     Ok(())
 }

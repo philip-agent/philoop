@@ -1,5 +1,6 @@
 use super::pages::{self, at, click, motion::Film, saved, settle, token};
 use super::*;
+use crate::editor::Parameter;
 
 fn open() -> Desktop {
     let mut d = pages::open();
@@ -152,7 +153,7 @@ pub(super) fn hear(d: &mut Desktop) -> Vec<[f32; 2]> {
     let live = d.pull(expected.len());
     compare(&live, &expected);
     d.app.stop();
-    d.wait(|s| !s.playing && !s.pending());
+    d.wait(|s| !s.playing() && !s.pending());
     live
 }
 
@@ -563,8 +564,8 @@ fn post_and_pre_sends_follow_mute_solo_and_undo() {
     let b = a + vec2(0., 38.);
     d.motion(b);
     assert_eq!(
-        d.app.gesture.as_ref().unwrap().1["edits"][0]["path"],
-        json!(["tracks", "kick", "sends", "bus-2"])
+        d.app.gesture.as_ref().unwrap().held().0,
+        &Parameter::Send("kick".into(), "bus-2".into())
     );
     let held = d.pull(2048);
     assert_eq!(token(&d), t);
@@ -795,8 +796,9 @@ fn late_ride_under_writer_lock() {
     let a = at(&d, "mixer-fader-kick");
     let start = 672000;
     let fresh = d.looped([start, start + 8192], 8192);
-    d.app
-        .send(json!({"op":"play","visits":[[start,start+8192]],"repeat":true}));
+    d.app.set_range(Some([start, start + 8192]));
+    d.app.set_repeat(true);
+    d.app.play();
     let lock = lock_writer(&d);
     compare(&d.pull(128), &fresh[..128]);
     d.motion(a);
@@ -843,6 +845,7 @@ fn late_ride_under_writer_lock() {
     let after = d.reference();
     assert!(original != after);
     d.save_song();
+    d.app.stop();
     for (op, expected) in [("undo", &original), ("redo", &after)] {
         let current = token(&d);
         d.app
@@ -862,8 +865,9 @@ fn pending_rides_hold_across_confirmations() {
         let lock = lock_writer(&d);
         drag(&mut d, first, vec2(0., 30.));
         let gain = score(&d)["tracks"]["kick"]["gain"].clone();
-        d.app
-            .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+        d.app.set_range(Some([672000, 676096]));
+        d.app.set_repeat(true);
+        d.app.play();
         settle_loop(&mut d, 4096);
         let prior = d.pull(4096);
         let a = at(&d, "mixer-fader-kick");
@@ -891,8 +895,9 @@ fn pending_rides_hold_across_confirmations() {
 #[test]
 fn pending_rides_rejected_while_held() {
     let mut d = open();
-    d.app
-        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.app.set_range(Some([672000, 676096]));
+    d.app.set_repeat(true);
+    d.app.play();
     settle_loop(&mut d, 4096);
     let reference = d.pull(4096);
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
@@ -928,9 +933,9 @@ fn escape_cancels_ride_in_actual_selected_loop() {
             serde_json::from_value(v["targets"]["score/stem/kick"].clone()).unwrap();
         let range = Some([672000, 676096]);
         d.app.set_range(range);
-        d.app.repeat = true;
+        d.app.set_repeat(true);
         d.space();
-        d.wait(|a| a.playing);
+        d.wait(|a| a.playing());
         settle_loop(&mut d, 4096);
         let settled = d.pull(4096);
         let gain = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap() as f32;
@@ -944,9 +949,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         d.motion(a);
         d.button(a, true);
         d.motion(a + vec2(0., -25.));
-        let from = d.app.gesture.as_ref().unwrap().1["edits"][0]["value"]
-            .as_f64()
-            .unwrap() as f32;
+        let from = d.app.gesture.as_ref().unwrap().held().1 as f32;
         assert!(from > to + 0.05);
         d.pull(256);
         let epoch = d.status()["epoch"].clone();
@@ -967,7 +970,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         );
         compare(&actual, &expected);
         assert_eq!(d.app.range, range);
-        assert!(d.app.playing && d.app.repeat);
+        assert!(d.app.playing() && d.app.repeat());
         assert_eq!(d.status()["epoch"], epoch);
         assert_eq!(d.status()["frame"], 672384);
         drop(lock);
@@ -994,9 +997,9 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     let mut levels = std::collections::BTreeSet::new();
     for dy in [8., 14., 22., 36., 49.] {
         d.motion(a - vec2(0., dy));
-        let held = &d.app.gesture.as_ref().unwrap().1["edits"][0];
-        assert_eq!(held["path"], json!(["tracks", "keys", "pan"]));
-        levels.insert(held["value"].to_string());
+        let (target, value) = d.app.gesture.as_ref().unwrap().held();
+        assert_eq!(target, &Parameter::Pan("keys".into()));
+        levels.insert(value.to_string());
     }
     assert!(levels.len() >= 4, "Rendered pans {levels:?}");
     assert_eq!(track(&d, "keys").strip.pan, 0.);
@@ -1035,7 +1038,7 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     d.space();
     saved(&mut d);
     d.wait(|s| {
-        s.playing && s.control.as_ref().unwrap().received == s.control.as_ref().unwrap().sent
+        s.playing() && s.control.as_ref().unwrap().received == s.control.as_ref().unwrap().sent
     });
     assert_eq!(effects(&d, "keys"), chain);
     assert_eq!(score(&d)["tracks"]["backing"]["gain"], gain);
@@ -1101,7 +1104,7 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     let mut d = open();
     click(&mut d, "mixer-keys");
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     let epoch = d.status()["epoch"].clone();
     let first = d.reference();
     compare(&d.pull(256), &first[..256]);
@@ -1198,9 +1201,37 @@ fn rack(d: &mut Desktop) {
     assert!(shows(d, "echo") && shows(d, "amp"));
 }
 
+#[test]
+fn effect_switches_preserve_unwritten_mix_levels_and_block_raw_replacements() {
+    let (mut d, _) = signal(false);
+    rack(&mut d);
+    assert!(!data(&d).playlist.fx.contains_key("amp"));
+    let before = token(&d);
+    for command in [
+        json!({"op":"arrange","edits":[
+            {"path":["tracks","probe","mute"],"value":true},
+            {"path":["playlist","fx"],"value":{"amp":{"slot":1,"mix":0.1}}}
+        ]}),
+        json!({"op":"sequence","operations":[{"op":"effect_mix","effect":"amp","mix":0.1}]}),
+    ] {
+        assert!(!d.app.edit(command));
+        assert!(!d.app.pending() && !d.app.bridge.unsettled());
+    }
+    assert!(d.app.edit(Edit::EffectSwitches {
+        track: "probe",
+        enabled: &[true, false],
+    }));
+    settle(&mut d, &before);
+    assert_eq!(effects(&d, "probe"), json!(["echo"]));
+    assert_eq!(data(&d).playlist.fx["amp"].mix, 1.);
+    undo(&mut d);
+    assert_eq!(effects(&d, "probe"), json!(["echo", "amp"]));
+    assert!(!data(&d).playlist.fx.contains_key("amp"));
+}
+
 fn play_probe(d: &mut Desktop) -> Value {
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     d.status()["epoch"].clone()
 }
 
@@ -1214,7 +1245,7 @@ fn lab_peak(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
 }
 
 fn lab_clock(d: &Desktop, e: &Value, n: usize) {
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     let state = d.status();
     assert_eq!(state["epoch"], *e);
     assert_eq!(state["frame"], n);
@@ -1316,9 +1347,9 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
     let (mut d, x) = signal(true);
     rack(&mut d);
     d.app.set_range(Some([0, 2048]));
-    d.app.repeat = true;
+    d.app.set_repeat(true);
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     let epoch = d.status()["epoch"].clone();
     let original = d.reference();
     compare(&d.pull(1800), &original[..1800]);
@@ -1427,7 +1458,7 @@ fn late_selection_refreshes_after_bypass() {
         let (mut d, x) = signal(false);
         rack(&mut d);
         d.app.set_range(Some([4096, 8192]));
-        d.app.repeat = true;
+        d.app.set_repeat(true);
         let mut film = Film(
             if reconnect {
                 "reconnect"
@@ -1539,8 +1570,9 @@ fn lab_automate() {
 #[test]
 fn reviewer_double() {
     let mut d = open();
-    d.app
-        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.app.set_range(Some([672000, 676096]));
+    d.app.set_repeat(true);
+    d.app.play();
     d.pull(128);
     let lock = lock_writer(&d);
     drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
@@ -1569,6 +1601,7 @@ fn reviewer_double() {
     assert!(second > first);
     assert!(token(&d).ends_with(".2"));
     d.save_song();
+    d.app.stop();
     for expected in [first, fixture::fader(0.76)] {
         let old = token(&d);
         d.app
@@ -1588,7 +1621,7 @@ fn film_the_mixer() {
     let mut d = open();
     click(&mut d, "mixer-keys");
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     d.pull(4800);
     d.wait(|a| a.fl_level_track("keys")[0] > 0.01 && a.fl_level_track("kick")[0] > 0.01);
     assert!(d.app.fl_level_track("backing")[0] > 0.01);
@@ -1618,7 +1651,7 @@ fn current_column_shows_3db_scale_and_follows_selected_track() {
     let shown = texts(&mut d);
     assert!(shown.iter().any(|t| t.starts_with("Current (Keys) - ")));
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     d.pull(4800);
     d.wait(|a| a.fl_level_track("keys")[0] > 0.01);
     d.space();
@@ -1741,7 +1774,7 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     let reference = d.reference();
     assert!(reference != original);
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     compare(&d.pull(4800), &reference[..4800]);
     d.space();
     right_click(&mut d, "mixer-keys");
@@ -1884,10 +1917,10 @@ fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
         );
         d.space();
         assert!(
-            d.app.pages.saves.play.is_none(),
+            !d.app.play_pending(),
             "{label}: Space must not stall behind an in-flight ride save"
         );
-        d.wait(|s| s.playing);
+        d.wait(|s| s.playing());
         let live = d.pull(4800);
         d.space();
         drop(lock);

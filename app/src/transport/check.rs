@@ -57,8 +57,8 @@ pub fn desktop() -> Result<()> {
     let Some(control) = app.control.as_ref() else {
         bail!("No song")
     };
-    let status = control.inspect(|s| s.status());
-    let heard = control.inspect(|s| s.pull(128).unwrap_or_default());
+    let status = control.with_session(|s| s.status());
+    let heard = control.with_session(|s| s.pull(128).unwrap_or_default());
     ensure!(
         status["playing"] == false && heard.iter().flatten().all(|&x| x == 0.),
         "Unexpected playback on open"
@@ -76,7 +76,7 @@ pub fn desktop() -> Result<()> {
             "Use --play with a valid --loop start stop"
         );
         app.set_range(repeat);
-        app.repeat = true;
+        app.set_repeat(true);
         app.position = a;
         (b - a)
             .checked_mul(2)
@@ -101,7 +101,7 @@ pub fn desktop() -> Result<()> {
             .control
             .as_ref()
             .unwrap()
-            .inspect(move |s| -> Result<_> {
+            .with_session(move |s| -> Result<_> {
                 let mut digest = Sha256::new();
                 let mut peak = 0f32;
                 let mut remaining = capture;
@@ -129,8 +129,12 @@ pub fn desktop() -> Result<()> {
                 && state["fault"].is_null(),
             "Unexpected change or gap {state}"
         );
-        app.send(json!({"op":"stop"}));
-        let silence = app.control.as_ref().unwrap().inspect(|s| s.pull(128))?;
+        app.stop();
+        let silence = app
+            .control
+            .as_ref()
+            .unwrap()
+            .with_session(|s| s.pull(128))?;
         ensure!(silence == vec![[0.; 2]; 128], "Audio after Stop");
         result["captured_frames"] = json!(capture);
         result["silent_stop"] = json!(true);

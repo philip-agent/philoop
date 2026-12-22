@@ -96,6 +96,36 @@ fn pause(d: &mut Desktop) {
 }
 
 #[test]
+fn authoring_bridge_rejects_unscheduled_edits_and_forged_receipt_requests() {
+    let mut bridge = Bridge::start(Context::default()).unwrap();
+    for op in philoop::PLANNED.iter().chain(philoop::FILED).chain(&[
+        "undo",
+        "redo",
+        "import",
+        "edit",
+        "sequence",
+        "revert",
+        "play",
+        "seek",
+        "stop",
+        "repeat",
+        "play_file",
+        "play_note",
+        "pitch",
+        "save_song",
+        "ride",
+    ]) {
+        let error = bridge.send(json!({"op":op,"token":"current"})).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{op}");
+    }
+    for op in ["refresh", "new", "arrange"] {
+        assert!(bridge.send(json!({"op":op,"direct":true})).is_err());
+    }
+    assert!(!bridge.unsettled());
+    assert!(!bridge.opening());
+}
+
+#[test]
 fn a_playlist_song_shows_its_tracks_and_clips() {
     let mut d = open();
     let view = &data(&d).view;
@@ -137,10 +167,10 @@ fn a_playlist_song_shows_its_tracks_and_clips() {
     assert_eq!(strip.instrument, None);
     let reference = d.reference();
     d.space();
-    d.wait(|s| s.playing);
+    d.wait(|s| s.playing());
     compare(&d.pull(9600), &reference[..9600]);
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
 }
 
 #[test]
@@ -220,10 +250,10 @@ fn a_new_meter_keeps_playback_running() {
     d.app
         .edit(json!({"op":"arrange","edits":[{"path":["meter"],"value":[6,8]}]}));
     settle(&mut d, &t);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     assert_eq!(d.status()["playing"], true);
     compare(&d.pull(4800), &reference[4800..9600]);
-    assert!(d.app.playing);
+    assert!(d.app.playing());
     d.space();
 }
 
@@ -316,7 +346,7 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
 fn a_new_tempo_plays_on_from_the_same_beat() {
     let mut d = open();
     d.space();
-    d.wait(|s| s.playing && !s.pending());
+    d.wait(|s| s.playing() && !s.pending());
     d.pull(48000);
     d.wait(|s| s.position >= 48000);
     let at = d.app.position;
@@ -329,12 +359,12 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
     d.button(tempo - vec2(0., 40.), false);
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "130");
-    d.wait(|s| s.playing && !s.pending());
+    d.wait(|s| s.playing() && !s.pending());
     let from = d.app.position;
     assert!(from.abs_diff(at * 120 / 130) <= 1, "{at} {from}");
     compare(&d.pull(4800), &d.played(from, 4800));
     d.space();
-    assert!(!d.app.playing);
+    assert!(!d.app.playing());
     assert_eq!(d.app.position, 0);
 }
 
@@ -449,8 +479,9 @@ fn marker_leaves_running_loop_unchanged() {
     let mut d = open();
     let fresh = d.looped([672000, 676096], 8192);
     let before = token(&d);
-    d.app
-        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.app.set_range(Some([672000, 676096]));
+    d.app.set_repeat(true);
+    d.app.play();
     compare(&d.pull(1024), &fresh[..1024]);
     d.app.edit(json!({"op":"arrange","edits":[
         {"path":["playlist","markers","Last"],"value":28 * 960}

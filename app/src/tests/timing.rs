@@ -89,7 +89,7 @@ fn paced_desktop() {
         let mut d = Desktop::open(size, Output::Paced);
         eprintln!("events={size} author + verify + open {:?}", cold.elapsed());
         d.app.set_range(Some([0, 4096]));
-        d.app.repeat = true;
+        d.app.set_repeat(true);
         let play = Instant::now();
         d.space();
         d.until_audio(|a| a[0] > 0.2);
@@ -228,7 +228,7 @@ fn paced_fixture_song() {
         }
         d.let_go("backing", latest);
         d.saved();
-        d.wait(|a| !a.playing);
+        d.wait(|a| !a.playing());
         pcm.extend(d.inspect(|s| s.capture()));
         report("dense frame", &mut cost);
         report("dense capture round trip", &mut drain);
@@ -311,7 +311,7 @@ fn deadline_matrix() {
                 let mut next = start;
                 let mut count = 0;
                 let mut held = false;
-                while d.app.playing {
+                while d.app.playing() {
                     assert!(start.elapsed() < duration + Duration::from_secs(10));
                     let t = Instant::now();
                     let pan = 0.48 + 0.36 * (count as f64 / 12.).sin();
@@ -324,7 +324,7 @@ fn deadline_matrix() {
                         parameter.hold(&mut d.app, pan);
                         d.frame(vec![])
                     } else if held {
-                        d.app.edit(Edit::Control(&parameter, pan));
+                        parameter.finish(&mut d.app, 0., pan);
                         d.button(HOLD, false);
                         held = false
                     } else {

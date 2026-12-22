@@ -1,5 +1,5 @@
 use super::*;
-use philoop_music::playlist::{numbered_name, Kind};
+use philoop_music::playlist::{commit_slots_edits, numbered_name, resolve_slots, Kind};
 use std::path::Path;
 mod saves;
 
@@ -23,6 +23,10 @@ pub(crate) enum Edit<'a> {
         track: &'a str,
         to: &'a str,
     },
+    EffectSwitches {
+        track: &'a str,
+        enabled: &'a [bool],
+    },
     CloneTrack(&'a str),
     DeleteTrack(&'a str),
     Marker {
@@ -30,7 +34,7 @@ pub(crate) enum Edit<'a> {
         tick: u64,
     },
     Tempo(u64),
-    Control(&'a editor::Parameter, f64),
+    Control(editor::Control<'a>),
     Command(Value),
 }
 
@@ -42,7 +46,7 @@ enum EditKind {
     History,
 }
 
-struct PendingEdit {
+pub(crate) struct PendingEdit {
     kind: EditKind,
     command: Value,
 }
@@ -55,7 +59,20 @@ impl PendingEdit {
             op if philoop::PLANNED.contains(&op) => EditKind::Planned,
             op => anyhow::bail!("Unknown Playlist edit {op}"),
         };
+        for field in ["direct", "token", "gesture", "preview"] {
+            anyhow::ensure!(
+                command.get(field).is_none(),
+                "The Playlist editor manages {field}"
+            );
+        }
         Ok(Self { kind, command })
+    }
+
+    pub(crate) fn request(&self, token: &str) -> Value {
+        let mut request = self.command.clone();
+        request["token"] = json!(token);
+        request["direct"] = json!(true);
+        request
     }
 
     fn previewable(&self) -> bool {
@@ -98,22 +115,36 @@ impl Edit<'_> {
                 ));
             }
             Self::Output { track, to } => json!({"op":"track","track":track,"output":to}),
+            Self::EffectSwitches { track, enabled } => {
+                let list = &pages.playlist;
+                let mut slots = resolve_slots(&pages.score, &list.bypassed, &list.fx, track);
+                for (slot, &on) in slots.iter_mut().zip(enabled) {
+                    if let Some((_, active, _)) = slot {
+                        *active = on;
+                    }
+                }
+                let edits = commit_slots_edits(track, &slots, &list.bypassed, &list.fx);
+                json!({"op":"arrange","edits":edits})
+            }
             Self::CloneTrack(track) => json!({"op":"clone_track","track":track}),
             Self::DeleteTrack(track) => json!({"op":"delete_track","track":track}),
             Self::Marker { name, tick } => {
                 json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]})
             }
             Self::Tempo(milli) => json!({"op":"tempo","bpm":philoop::tempo_value(milli)}),
-            Self::Control(parameter, value) => {
+            Self::Control(control) => {
                 return Ok((
                     PendingEdit {
                         kind: EditKind::Control,
-                        command: parameter.edit(value),
+                        command: control.edit(),
                     },
                     None,
                 ));
             }
-            Self::Command(cmd) => cmd,
+            Self::Command(cmd) => {
+                editor::Control::reject_raw(&cmd)?;
+                cmd
+            }
         };
         Ok((PendingEdit::new(cmd)?, None))
     }
