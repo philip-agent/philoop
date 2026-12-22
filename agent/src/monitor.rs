@@ -1,6 +1,3 @@
-//! Manual transport for JSON and MCP. Playback, an active audition and
-//! the lifetime of released writes are independent. Only successful replies
-//! advance the client's cursor. All fallible work precedes delivery.
 use super::*;
 use std::collections::VecDeque;
 
@@ -91,8 +88,6 @@ impl Monitor {
         state["pending"] = json!(self.pending.len());
         state["gesture"] = json!(self.gesture.as_ref().map(|g| &g.0));
         state["stopped"] = json!(self.stopped);
-        // The meters on the track headers and Mixer strips: each side's
-        // loudest sample since the last response, by track and Master.
         state["levels"] = json!(self.session.levels());
         if self.stopped {
             state["playing"] = json!(false);
@@ -141,8 +136,6 @@ impl Desk {
             let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
-            // Play starts at the first visit at once, like a DAW: effects
-            // start fresh and instruments strike the notes sounding there.
             let mut play = json!({"op":"play","epoch":state["epoch"]});
             session.prepare(128, music::Output::Manual, music::Registry::default())?;
             play["visits"] = cmd["visits"].clone();
@@ -181,8 +174,8 @@ impl Desk {
             "Use the token from the last monitor response"
         );
         if op == "stop_monitor" {
-            // Do not drop Session here. The writer may still be waiting on
-            // SQLite. Preserve its operation identities and recovery channel.
+            // SAFETY: Do not drop Session here. The writer may still be waiting on
+            //   SQLite. Preserve its operation identities and recovery channel.
             m.interrupt();
             return Ok(m.response());
         }
@@ -201,8 +194,6 @@ impl Desk {
         );
         let state = m.session.status();
         let version = &state["version"];
-        // Pin a manual request before producing samples or changing a
-        // gesture. No database access in Session::pull or the audio thread.
         let verified = m
             .session
             .monitor_head()

@@ -1,4 +1,3 @@
-//! Offline Batch execution for deterministic PACT `.pact` instrument & effect nodes.
 use super::*;
 use crate::pact as runtime;
 use audio::Signal;
@@ -41,7 +40,6 @@ pub(super) fn process(
         node.get("state"),
         node.get("params"),
     )?;
-    // Like playback, it hears whether it renders offline and its track.
     inst.set_render_mode(match node["render_mode"].as_str() {
         Some("offline") => RENDER_OFFLINE,
         _ => RENDER_REALTIME,
@@ -62,8 +60,6 @@ pub(super) fn process(
     let mut out_r = vec![0.0f32; block_size];
     let mut block_events = Vec::new();
     let mut ev_idx = 0usize;
-    // The song's tempo map and meter where the plugin plays. A block ends
-    // where the tempo changes, as it does in playback.
     let time = runtime::Tempo::read(node.get("tempo"), node.get("meter"))?;
 
     let mut start = 0usize;

@@ -56,8 +56,6 @@ fn relative(v: &Value) -> Result<()> {
     Ok(())
 }
 
-// Opaque payloads may use arbitrary integers. Values consumed as DSP
-// controls must be representable by the engine.
 fn number(v: &Value) -> bool {
     v.as_f64().is_some_and(f64::is_finite)
 }
@@ -491,7 +489,6 @@ pub fn validate_nodes(
     let mut done = BTreeSet::new();
     let mut active = BTreeSet::new();
     let mut order = Vec::new();
-    // Validate unreachable cycles too. Only the first walk contributes to the execution order.
     for (roots, selected) in [
         (targets.iter().collect::<Vec<_>>(), true),
         (nodes.keys().collect(), false),
@@ -637,7 +634,6 @@ pub fn wav_destinations(
     Ok(())
 }
 
-/// The trusted load/save API uses the same decoder and graph contract.
 pub(super) fn dispatch(r: &Value) -> Result<Value> {
     let path = Path::new(text(r, "path"));
     match text(r, "action") {

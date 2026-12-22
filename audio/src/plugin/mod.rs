@@ -419,7 +419,7 @@ pub enum NativeWindow {
 }
 
 // SAFETY: OS window identifiers are opaque numeric/handle values passed across
-// the host boundary; native GUI calls are always dispatched on the UI thread.
+//   the host boundary; native GUI calls are always dispatched on the UI thread.
 unsafe impl Send for NativeWindow {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,7 +533,7 @@ pub fn resolve_module_binary(path: &Path) -> Result<(PluginFormat, PathBuf)> {
             "clap" => Ok((PluginFormat::Clap, abs)),
             "vst3" => Ok((PluginFormat::Vst3, abs)),
             "so" => {
-                // Linux VST3 bundles store `<Name>.so` inside `<Name>.vst3/Contents/<arch>-linux/`.
+                // EXTERNAL: Linux VST3 bundles store `<Name>.so` inside `<Name>.vst3/Contents/<arch>-linux/`.
                 if abs.ancestors().any(|a| {
                     a.extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
@@ -544,7 +544,7 @@ pub fn resolve_module_binary(path: &Path) -> Result<(PluginFormat, PathBuf)> {
                 }
             }
             _ => {
-                // macOS `.clap` / `.vst3` bundles store an extensionless Mach-O inside `Contents/MacOS/`.
+                // EXTERNAL: macOS `.clap` / `.vst3` bundles store an extensionless Mach-O inside `Contents/MacOS/`.
                 if let Some(bundle) = abs.ancestors().find(|a| {
                     a.extension().is_some_and(|e| {
                         e.eq_ignore_ascii_case("clap") || e.eq_ignore_ascii_case("vst3")
@@ -565,7 +565,6 @@ pub fn resolve_module_binary(path: &Path) -> Result<(PluginFormat, PathBuf)> {
         };
     }
 
-    // Directory bundle resolution (`Foo.vst3/` or `Foo.clap/`).
     let ext = abs
         .extension()
         .and_then(|s| s.to_str())
@@ -612,7 +611,6 @@ pub fn resolve_module_binary(path: &Path) -> Result<(PluginFormat, PathBuf)> {
         subdir.display()
     );
 
-    // Prefer exact stem match first, then fall back to the first matching binary file.
     #[cfg(target_os = "windows")]
     let exact = subdir.join(format!("{stem}.{ext}"));
     #[cfg(target_os = "macos")]

@@ -1,30 +1,16 @@
-//! File-only authoring operations shared by the desktop, CLI and MCP. A
-//! song is laid out like a traditional DAW's: every Playlist track is an
-//! instrument, audio or bus track with its own mixer strip, and Master is
-//! always there. An instrument track plays one instrument, a Sampler or a
-//! PACT instrument, from MIDI clips with notes of their own. Audio tracks
-//! hold audio clips, buses sum what plays into them, and each track outputs
-//! to Master or a bus and sends to buses. Each gesture is one edit and one
-//! Undo.
 use super::*;
 use music::playlist::{
     self, EqChange, Instrument, Kind, NewTrack, Note, Playlist, Sampler, Track, TrackChange,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// FL Studio 2026's mixer has 25 fixed effect slots on each strip (10 shown at once).
 pub(crate) const SLOTS: usize = playlist::FX_SLOTS;
-/// The built-in effects a strip can add.
 pub(crate) const EFFECTS: [&str; 2] = ["gain", "lowpass"];
 
-/// The first free ID for a name: its letters and digits in lower case,
-/// words joined by hyphens, then "-2", "-3" and so on.
 pub(crate) fn key(name: &str, fallback: &str, taken: impl Fn(&str) -> bool) -> String {
     playlist::slug_id(name, fallback, taken)
 }
 
-/// FL Studio's empty project in track form: one instrument track named
-/// "Sampler" holding an empty Sampler, into Master, with no clips.
 pub(crate) fn empty(score: &mut Value) -> Result<()> {
     let mut list = Playlist::default();
     list.samplers.insert("sampler".into(), Sampler::empty());
@@ -43,15 +29,12 @@ pub struct ArrangementEdit {
     pub id: Option<String>,
 }
 
-// Graph edits can typecheck as JSON yet still make the song unplayable.
-// Run a proposal that reaches a compiled voice through the real engine first.
 fn custom_voice(score: &Value) -> bool {
     score["instruments"]
         .as_object()
         .is_some_and(|voices| voices.values().any(|v| v["op"] == "processor"))
 }
 
-/// An optional field of a request, checked against its type.
 fn opt<T: serde::de::DeserializeOwned>(cmd: &Value, key: &str) -> Result<Option<T>> {
     cmd.get(key)
         .filter(|v| !v.is_null())
@@ -59,7 +42,6 @@ fn opt<T: serde::de::DeserializeOwned>(cmd: &Value, key: &str) -> Result<Option<
         .transpose()
 }
 
-/// An optional field that may also be explicitly `null` to clear a setting.
 fn opt_nullable<T: serde::de::DeserializeOwned>(
     cmd: &Value,
     key: &str,
@@ -93,8 +75,6 @@ fn wav_peak(path: &Path) -> Result<f64> {
     })
 }
 
-/// A track a request names by its ID, or `master` or `backing` for Master
-/// where an operation takes Master.
 pub(crate) fn track_arg<'a>(cmd: &'a Value, key: &str) -> Result<&'a str> {
     match cmd.get(key) {
         None | Some(Value::Null) => bail!("Missing {key}"),
@@ -114,7 +94,6 @@ fn slot(cmd: &Value, key: &str) -> Result<usize> {
         .with_context(|| format!("Choose a slot from 1 to {SLOTS}"))
 }
 
-/// A track's or Master's playing effects, in order.
 fn chain(score: &Value, track: &str) -> Result<Vec<String>> {
     Ok(score["tracks"][playlist::master_key(track)]
         .get("effects")
@@ -123,8 +102,6 @@ fn chain(score: &Value, track: &str) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
-/// A built-in effect for a strip with one or two channels. "gain" is a
-/// gain stage and "lowpass" a Colour filter.
 pub(crate) fn effect(kind: &str, stereo: bool) -> Result<Value> {
     let sides: &[(&str, u64)] = if stereo {
         &[("left", 0), ("right", 1)]
@@ -160,7 +137,6 @@ impl ArrangementEdit {
         }
     }
 
-    /// An action that made something with this ID.
     fn made((id, edits): (String, Vec<Value>), playable: bool) -> Self {
         Self {
             edits,
@@ -189,7 +165,6 @@ impl ArrangementEdit {
                     true,
                 ))
             }
-            // Bypass or reconnect an effect in place, on a track or Master.
             "route_effect" => {
                 let list = list()?;
                 let track = playlist::master_key(track_arg(cmd, "track")?);
@@ -249,9 +224,6 @@ impl ArrangementEdit {
                     .context("Expected score edits")?
                     .clone();
                 ensure!(!changes.is_empty(), "Nothing to change");
-                // A pointer edits frame positions. Keep each endpoint in the
-                // musical or absolute units its author chose, using the same
-                // revision for retiming and the conditional commit.
                 for edit in &mut changes {
                     if let Some(frames) = edit.get("frames") {
                         let p = &edit["path"];
@@ -280,19 +252,9 @@ impl ArrangementEdit {
                         )
                         && e["path"].as_array().is_some_and(|p| p.len() == 3)
                 });
-                // A meter only regroups bars. It cannot make the song unplayable.
                 let meter = changes.iter().all(|e| e["path"] == json!(["meter"]));
-                // Like every Playlist edit, it checks that the mix builds
-                // without rendering the whole song first. Only a custom
-                // voice needs the song rendered to check it.
                 Ok(Self::edit(changes, !mixer && !meter && sound))
             }
-            // Like FL Studio, a new tempo keeps everything on its bar.
-            // MIDI clips and markers count ticks and follow by themselves.
-            // Audio clips sit at frames, so each moves to its beat at the
-            // new tempo in the same edit. Audio keeps its length in frames,
-            // as FL Studio leaves audio unstretched. A later tempo change in
-            // the map keeps its own BPM and beat.
             "tempo" => {
                 let mut map = score.get("tempo").cloned().unwrap_or(json!([[0, 120]]));
                 *map.get_mut(0)
@@ -304,7 +266,6 @@ impl ArrangementEdit {
                 let mut edits = vec![json!({"path":["tempo"],"value":map})];
                 for (id, clip) in score["clips"].as_object().into_iter().flatten() {
                     let span = &clip["span"];
-                    // A clip over a named section stays with the section.
                     if span.is_string() {
                         continue;
                     }
@@ -321,8 +282,6 @@ impl ArrangementEdit {
                 }
                 Ok(Self::edit(edits, sound))
             }
-            // A track's or Master's name, fader, pan, lights, output, strip
-            // switches, cut groups and swing mix, as one edit.
             "track" => {
                 let list = list()?;
                 let track = track_arg(cmd, "track")?;
@@ -367,8 +326,6 @@ impl ArrangementEdit {
                     routed && sound,
                 ))
             }
-            // Exactly this soloed set. A click on S solos one track alone,
-            // and Ctrl+click adds it to the set or takes it out.
             "solo" => {
                 let tracks: BTreeSet<String> = opt(cmd, "tracks")?
                     .context("Supply tracks, the soloed set ([] clears every solo)")?;
@@ -387,14 +344,11 @@ impl ArrangementEdit {
                     .as_u64()
                     .context("Choose the 0-based row to move it to")?;
                 let to = usize::try_from(to).unwrap_or(usize::MAX);
-                // A move into or out of a bus changes its output.
                 Ok(Self::edit(
                     playlist::move_track_edits(score, track_arg(cmd, "track")?, to)?,
                     sound,
                 ))
             }
-            // Ctrl+G: a new bus at the first selected track, which each
-            // selected track outputs to.
             "group_tracks" => {
                 let tracks: Vec<String> =
                     opt(cmd, "tracks")?.context("Select the tracks to group")?;
@@ -429,7 +383,6 @@ impl ArrangementEdit {
                     false,
                 ))
             }
-            // Logic's pencil: an empty clip a bar long on an instrument track.
             "add_clip" => {
                 let tick = cmd["tick"].as_u64().context("Expected a tick")?;
                 Ok(Self::made(
@@ -444,8 +397,6 @@ impl ArrangementEdit {
                     false,
                 ))
             }
-            // Draw, move, resize and erase notes of a clip as one edit. Its
-            // linked copies play them too.
             "notes" => {
                 let set: BTreeMap<String, Note> = opt(cmd, "set")?.unwrap_or_default();
                 let remove: Vec<String> = opt(cmd, "remove")?.unwrap_or_default();
@@ -473,8 +424,6 @@ impl ArrangementEdit {
                     false,
                 ))
             }
-            // Ctrl+D, Shift+drag and Ctrl+B copy a clip with notes of its
-            // own. Ctrl+Alt+D makes a linked copy that shares them.
             "duplicate_clip" => {
                 let track = opt::<String>(cmd, "track")?;
                 Ok(Self::made(
@@ -555,7 +504,6 @@ impl ArrangementEdit {
                     false,
                 ))
             }
-            // Ctrl+J: one new clip with notes of its own.
             "merge_clips" => {
                 let clips: Vec<String> = opt(cmd, "clips")?.context("Expected clips")?;
                 Ok(Self::made(
@@ -613,8 +561,6 @@ impl ArrangementEdit {
                 };
                 Ok(Self::edit(edits, false))
             }
-            // Take an effect out of its slot and the song, as FL Studio's
-            // Delete does. Undo puts it back.
             "remove_effect" => Ok(Self::edit(
                 list()?.remove_effect_slot_edits(
                     score,
@@ -680,8 +626,6 @@ pub const FILED: &[&str] = &[
     "plugin_view",
 ];
 
-/// The fields each Playlist operation takes, besides op, token and the
-/// desktop's direct flag.
 pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
     Some(match op {
         "add_track" => &[
@@ -796,8 +740,6 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-/// A WAV copied beside the song, checked and pinned. `named` says where it
-/// goes, and drops the copy when the song already holds the sound.
 pub(crate) struct Import {
     pub(crate) file: Option<tempfile::NamedTempFile>,
     pub(crate) name: String,
@@ -807,11 +749,6 @@ pub(crate) struct Import {
 }
 
 impl Import {
-    /// Copy a mono or stereo audio file beside the song at its native sample
-    /// rate, as FL Studio does (playback resamples live through `SampleClock`).
-    /// When `any_rate` is true (Playlist songs), accepts any valid sample rate
-    /// (`1..=384_000` Hz) and also decodes AIFF/AIFF-C losslessly at its native
-    /// rate. Non-playlist songs require a WAV at the song's exact `rate`.
     pub(crate) fn copy(root: &Path, src: &Path, rate: u64, any_rate: bool) -> Result<Self> {
         let mut file = song_file(root)?;
         let before = hash(src)?;
@@ -836,11 +773,6 @@ impl Import {
         Self::check(file, before, rate, any_rate)
     }
 
-    /// Name the sound as FL Studio's project folders keep samples:
-    /// `Samples/<title>.wav`, numbered after `_` only when another sound has
-    /// that name in the song or in `folders`, the first of which holds the
-    /// song. A sound the song already holds keeps its one copy, and this
-    /// copy goes.
     pub(crate) fn named(mut self, files: &Value, folders: &[&Path], title: &str) -> Self {
         let pins = files.as_object();
         let held = pins.into_iter().flatten().find(|(name, pin)| {
@@ -854,7 +786,7 @@ impl Import {
             self.file = None;
             return self;
         }
-        // Windows and macOS don't tell Kick.wav from kick.wav.
+        // EXTERNAL: Windows and macOS don't tell Kick.wav from kick.wav.
         let taken = |name: &str| {
             pins.into_iter()
                 .flatten()
@@ -936,9 +868,6 @@ fn decode_ieee80_rate(b: &[u8]) -> Result<u32> {
     Ok(rate.round() as u32)
 }
 
-/// Losslessly decode an uncompressed AIFF / AIFF-C file (mono or stereo,
-/// PCM 8/16/24/32 big-endian or `sowt` little-endian, or IEEE float `fl32`/`fl64`)
-/// into a native-rate WAV file in `root`, without resampling.
 fn decode_aiff_to_wav(root: &Path, path: &Path) -> Result<(tempfile::NamedTempFile, u64, u32)> {
     use std::io::{BufReader, BufWriter, Seek, SeekFrom};
     let mut f = BufReader::new(fs::File::open(path)?);
@@ -1116,7 +1045,6 @@ fn decode_aiff_to_wav(root: &Path, path: &Path) -> Result<(tempfile::NamedTempFi
     Ok((out, frames as u64, rate))
 }
 
-/// The first free take name for a sample.
 fn take_name(score: &Value, title: &str) -> String {
     (1..)
         .map(|n| match n {
@@ -1127,7 +1055,6 @@ fn take_name(score: &Value, title: &str) -> String {
         .unwrap()
 }
 
-/// The fields that name an instrument track's instrument.
 const INSTRUMENT_FIELDS: [&str; 7] = [
     "file",
     "pact_source",
@@ -1138,28 +1065,15 @@ const INSTRUMENT_FIELDS: [&str; 7] = [
     "state",
 ];
 
-/// The instrument a request names for an instrument track: a Sampler on a
-/// WAV or AIFF, a PACT instrument, or an empty Sampler. It holds the file it
-/// brings into the song's folder until the edit that plays it is saved, and
-/// the copy goes when the edit fails.
 struct Sound {
     instrument: Instrument,
-    /// The name a new track takes: the file's, the plugin's, or "Sampler".
     name: String,
-    /// The Sampler's take, which comes in the same edit.
     take: Option<Value>,
-    /// The copy beside the song (none when the song already holds it), its
-    /// name there and its pin.
     file: Option<(Option<tempfile::NamedTempFile>, String, String)>,
-    /// A PACT instrument's manifest, which the reply carries.
     manifest: Option<Value>,
 }
 
 impl Sound {
-    /// Save `edits` with this instrument's file pinned. Like every Playlist
-    /// edit it checks that the mix builds. A PACT instrument is also checked
-    /// by rendering the song, as `render` asks for a song with a custom
-    /// voice.
     fn commit(
         self,
         path: &Path,
@@ -1182,9 +1096,6 @@ impl Sound {
     }
 }
 
-/// Save `edits` with a staged PACT bundle pinned, checking that the mix
-/// builds (and with `render`, for a song with a custom voice, that the song
-/// renders), and report what the edit made.
 fn staged_commit(
     path: &Path,
     staged: crate::pact::StagedBundle,
@@ -1204,8 +1115,6 @@ fn staged_commit(
 }
 
 impl Desk {
-    /// The instrument `file` or `pact_source`/`pact_file` names, or an
-    /// empty Sampler.
     fn sound(&self, view: &Value, cmd: &Value, root: &Path, rate: u64) -> Result<Sound> {
         let score = &view["score"];
         let file = opt::<PathBuf>(cmd, "file")?;
@@ -1265,7 +1174,6 @@ impl Desk {
                 file: Some((import.file, import.name, import.pin)),
             });
         }
-        // FL Studio's empty Sampler.
         Ok(Sound {
             instrument: Instrument::empty_sampler(),
             name: "Sampler".into(),
@@ -1275,8 +1183,6 @@ impl Desk {
         })
     }
 
-    /// A PACT effect `pact_source` or `pact_file` brings in, staged beside
-    /// the song, with its declaration. None for a built-in kind.
     fn pact_effect(
         &self,
         view: &Value,
@@ -1307,10 +1213,6 @@ impl Desk {
         Ok(Some((staged, spec)))
     }
 
-    /// A built-in effect fits the signal entering `slot` on `track`. Every
-    /// Playlist track sums in stereo (mono clips play dual mono), so built-in
-    /// effects are stereo unless an earlier active effect narrows the chain to
-    /// one channel.
     fn stereo_at(
         &self,
         view: &Value,
@@ -1391,7 +1293,6 @@ impl Desk {
             }
             music::project(path, request)
         };
-        // An action that changes nothing saves nothing.
         let unchanged = || {
             let mut same = view.clone();
             same["changed"] = json!(false);
@@ -1414,7 +1315,6 @@ impl Desk {
         }
         let list = || Playlist::read(score);
         let root = path.parent().context("Missing song folder")?;
-        // A new effect's ID, from its kind or the plugin's name.
         let fx_id = |list: &Playlist, name: &str| {
             key(name, "effect", |k| {
                 score["effects"].get(k).is_some() || list.fx.contains_key(k)
@@ -1426,8 +1326,6 @@ impl Desk {
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
                 run(json!({"op":"revert","target":target,"checked":proposal["digest"]}))
             }
-            // A track at `at` or the end of the Playlist, at 0 dB and
-            // centred, into Master or `output`, as the ADD menu makes one.
             "add_track" => {
                 let list = list()?;
                 let named = opt::<String>(cmd, "name")?;
@@ -1462,8 +1360,6 @@ impl Desk {
                 result["id"] = json!(id);
                 Ok(result)
             }
-            // Replace an instrument track's instrument, as a drop on its
-            // header does. Its clips, mixer and effects stay.
             "instrument" => {
                 let list = list()?;
                 let track = track_arg(cmd, "track")?;
@@ -1474,8 +1370,6 @@ impl Desk {
                 }
                 sound.commit(path, edits, run, custom_voice(score))
             }
-            // Put a WAV or AIFF into a Sampler track at its native sample
-            // rate. Its notes play it from C5.
             "load_sample" => {
                 let list = list()?;
                 let track = track_arg(cmd, "track")?;
@@ -1518,7 +1412,6 @@ impl Desk {
                     run(json!({"op":"edit","edits":edits,"files":{file.clone():pin}}))
                 })
             }
-            // A Sampler's trim, pitch, reverse, normalize, swap and polarity.
             "sampler" => {
                 let list = list()?;
                 let track = track_arg(cmd, "track")?;
@@ -1571,8 +1464,6 @@ impl Desk {
                 }
                 run(json!({"op":"edit","edits":edits,"playable":false}))
             }
-            // A built-in or PACT effect in an exact fixed slot (1..=25) or
-            // the next free slot of a track or Master.
             "add_effect" => {
                 let list = list()?;
                 let track = playlist::master_key(track_arg(cmd, "track")?);
@@ -1600,7 +1491,6 @@ impl Desk {
                 result["id"] = json!(id);
                 Ok(result)
             }
-            // Replace an effect in fixed slot 1..=25 in one undoable gesture.
             "replace_effect" => {
                 let list = list()?;
                 let track = playlist::master_key(track_arg(cmd, "track")?);
@@ -1623,8 +1513,6 @@ impl Desk {
                 result["id"] = json!(id);
                 Ok(result)
             }
-            // A PACT instrument's (by its track) or effect's parameters,
-            // state, tools and agent view.
             "plugin_set" => {
                 let edits = crate::pact::set_edits(root, view, cmd)?;
                 if edits.is_empty() {
@@ -1652,10 +1540,6 @@ impl Desk {
     }
 }
 
-/// A recording as an audio clip, the way a drop on the Playlist makes one:
-/// on audio track `track`, or on a new audio track named after the file at
-/// the end of the Playlist. The take and the clip are named after the file.
-/// Returns the clip's ID, its track's ID and the edits.
 pub(crate) fn audio_clip(
     score: &Value,
     track: Option<&str>,
@@ -1670,7 +1554,6 @@ pub(crate) fn audio_clip(
         Some(track) => (track.to_owned(), vec![]),
         None => list.add_track_edits(score, None, title, NewTrack::Audio, None, None)?,
     };
-    // The clip goes on the track the same edit makes.
     let next = music::project_edits(score, &added)?;
     let mut edits = vec![json!({"path":["takes",take],"value":file})];
     edits.extend(added);
@@ -1710,7 +1593,6 @@ fn every_playlist_operation_is_planned_or_filed_once_with_its_fields() {
         let free = matches!(*op, "edit_patch" | "arrange" | "tempo" | "reverse_edit");
         assert_eq!(fields(op).is_some(), !free, "{op}");
     }
-    // An instrument track takes exactly the instrument fields.
     for k in INSTRUMENT_FIELDS {
         assert!(fields("add_track").unwrap().contains(&k), "{k}");
         assert!(fields("instrument").unwrap().contains(&k), "{k}");

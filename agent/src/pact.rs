@@ -1,11 +1,3 @@
-//! Headless PACT & OAC authoring operations shared by CLI, MCP, and Desktop:
-//! - `pact_compile`: zero-install pure-Rust DSP compilation with structured diagnostics
-//! - `stage_bundle`: compile or load a `.pact` bundle and stage it under `Plugins/`
-//! - `plugin_inspect`: unified OAC manifest, params, state & View inspection across PACT/CLAP/VST3
-//! - `plugin_set`: validated parameter & structured JSON state edits (atomic Undo/Redo)
-//! - `plugin_tool`: execute a semantic OAC/PACT tool and persist state (atomic Undo/Redo)
-//! - `plugin_view`: pin/switch an OAC modular `ViewSpec` or revert to host Stock UI
-//! - `save_plugin`: save a PACT instrument/effect to the User Library or export a `.pact` file
 use crate::{arrangement::key, field, hash, song_file};
 use anyhow::{bail, ensure, Context, Result};
 use philoop_engine::{
@@ -70,7 +62,6 @@ pub fn compile_op(cmd: &Value) -> Result<Value> {
                 cmd.get("pact_ui").or_else(|| cmd.get("ui")),
                 cmd.get("pact_theme").or_else(|| cmd.get("theme")),
             )?;
-            // Also verify the Cranelift JIT engine accepts the compiled binary.
             let _ = pact::shared_engine()?.compile_bundle(&out.bundle)?;
             Ok(json!({
                 "ok": true,
@@ -125,7 +116,6 @@ pub fn stage_bundle(
     };
     attach_presentation(&mut bundle, pact_ui, pact_theme)?;
 
-    // Verify the bundle compiles cleanly in Cranelift JIT before committing to a song.
     pact::shared_engine()?.compile_bundle(&bundle)?;
 
     let bytes = serde_json::to_vec(&bundle)?;
@@ -198,8 +188,6 @@ pub fn node_spec(
     }))
 }
 
-/// Resolve `(collection, id, spec)` for either `track` (an instrument track,
-/// whose instrument has the track's ID) or `effect` in `cmd`.
 fn resolve_target<'a>(score: &'a Value, cmd: &Value) -> Result<(&'static str, String, &'a Value)> {
     let track = cmd.get("track").and_then(Value::as_str);
     let effect = cmd.get("effect").and_then(Value::as_str);
@@ -295,7 +283,6 @@ pub fn set_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
         "Provide params and/or state to update"
     );
 
-    // Validate parameter keys up front so typos fail loudly instead of silently ignoring.
     if let Some(map) = new_params.and_then(Value::as_object) {
         for (k, value) in map {
             ensure!(
@@ -491,13 +478,10 @@ pub fn save_op(root: &Path, view: &Value, cmd: &Value, songs: &[&Path]) -> Resul
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    // A replacement must never break a retained undo or redo checkpoint.
     if overwrite && dest.try_exists()? {
         let resolved = dest.canonicalize()?;
         philoop_engine::batch::project::editable(&resolved)?;
         for (index, song) in songs.iter().enumerate() {
-            // The working copy is mandatory. A saved copy may have moved
-            // away. An unreadable file or dangling link still blocks export.
             if index != 0
                 && matches!(song.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
             {

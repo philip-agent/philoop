@@ -1,4 +1,3 @@
-//! Render and batch lifecycle shared by CLI and library.
 use super::*;
 use std::sync::Mutex;
 
@@ -81,7 +80,6 @@ pub fn batch(mut req: Value, inputs: Vec<Value>, jobs: usize) -> Result<Vec<Valu
         }
         prepared.push(prepare_render(&task)?);
     }
-    // Consume the exact preflight definitions even if a score file changes.
     let next = Mutex::new(prepared.into_iter().enumerate());
     std::thread::scope(|scope| {
         let mut pool = Vec::new();

@@ -1,6 +1,3 @@
-//! Mixer (F9). Master and Current stay visible as Playlist tracks scroll.
-//! A strip's output and sends are independent. The inspector shows what
-//! feeds it, its effect slots and EQ, and its outgoing routes.
 use super::*;
 use crate::controls::{self, Fader, Knob, Light, Meter, Toggle, GREEN, ORANGE, RED};
 use philoop::{FxSlotView, Strip, TrackView};
@@ -10,62 +7,36 @@ use philoop_music::playlist::{
 };
 use std::f32::consts::FRAC_PI_2;
 
-/// The track inspector's width.
 const INSPECTOR: f32 = 212.;
-/// The `C` (Current) tall meter column's width.
 const CURRENT: f32 = 54.;
-/// A strip's width in compact and wide layouts.
 const STRIP_COMPACT: f32 = 48.;
 const STRIP_WIDE: f32 = 62.;
-/// Visual separator gap bar before a track with `separator == true`.
 const SEP_BAR: f32 = 8.;
-/// The scroll bar under the tracks.
 const BAR: f32 = 9.;
-/// A strip's number header height.
 const HEAD: f32 = 18.;
-/// Each group gets a guide above its strips. Bound the total for deep trees.
 const GROUP_STEP: f32 = 7.;
 const GROUP_SPACE: f32 = 42.;
-/// Output selector at the foot of each strip.
 const FOOT: f32 = 27.;
-/// Number of FX slots with keyboard shortcuts.
 const VISIBLE_SLOTS: usize = 10;
-/// Built-in effects an FX slot can hold.
 pub(super) const EFFECTS: [(&str, &str); 2] = [("gain", "Gain"), ("lowpass", "Lowpass")];
-/// FL Studio's exact 3 dB scale ticks on the Current (`C`) column meter.
 const DB_TICKS: [i32; 18] = [
     3, 0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33, -36, -39, -42, -45, -48,
 ];
 const EQ_BAND_NAMES: [&str; 3] = ["Low", "Mid", "High"];
 const EQ_BAND_SHORT: [&str; 3] = ["L", "M", "H"];
 
-/// What the Mixer keeps between frames.
 #[derive(Default)]
 pub(crate) struct State {
-    /// The song the rest is for.
     song: PathBuf,
-    /// How far the tracks are scrolled, in points.
     scroll: f32,
-    /// The scroll bar's thumb while dragged: pointer x and start scroll.
     thumb: Option<(f32, f32)>,
-    /// Whether the track inspector is hidden (`Ctrl+Enter`).
     inspector_hidden: bool,
-    /// Whether the track inspector sits on the right side instead of the left.
     inspector_right: bool,
-    /// Compact (`false`) vs wide/tall meter layout (`true`, `Shift+Enter`).
     wide: bool,
-    /// Active drag of a filled FX slot `(track ID, 0-based slot index)`.
     slot_drag: Option<(String, usize)>,
-    /// Custom track delay samples popup `(track ID, text, needs_focus)`.
     delay_dialog: Option<(String, String, bool)>,
-    /// Scroll to the selection when it changes place, including after a
-    /// reroute. Scrolling away by hand then stays put.
     selected_offset: Option<f32>,
-    /// Where an effect dragged from the browser can land, as last drawn:
-    /// each strip's visible rect with its track, and each FX slot's with
-    /// its track and 0-based slot.
     pub(super) drops: Vec<(Rect, String, Option<usize>)>,
-    /// The unused area after the last strip takes instrument drops.
     pub(super) empty: Option<Rect>,
 }
 
@@ -75,15 +46,12 @@ enum Route {
     Send,
 }
 
-/// Only a dragged strip header can set Output by landing on a bus header.
 struct StripDrag(String);
 
 fn track<'a>(d: &'a Pages, key: &str) -> Option<&'a TrackView> {
     d.view.tracks.iter().find(|t| t.id == key)
 }
 
-/// The model supplies preorder, including folded descendants. Keep model
-/// indices for edits and strip numbers, but skip entire closed subtrees here.
 fn visible_tracks(d: &Pages) -> impl Iterator<Item = &TrackView> {
     let mut folded_depth = None;
     d.view.tracks.iter().filter(move |t| {
@@ -99,7 +67,6 @@ fn strip_number(t: Option<&TrackView>) -> String {
     t.map_or_else(|| "M".into(), |t| (t.index + 1).to_string())
 }
 
-/// What a slot's `▸` or right-click menu asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SlotAct {
     Add(&'static str),
@@ -112,7 +79,6 @@ enum SlotAct {
     Down,
 }
 
-/// Active drag state for a vertical 3-band EQ dB slider.
 #[derive(Clone, Copy, Debug)]
 struct EqHold {
     start: f64,
@@ -122,7 +88,6 @@ struct EqHold {
     cancelled: bool,
 }
 
-/// Active drag state directly on the 3-band EQ frequency-response curve.
 #[derive(Clone, Copy, Debug)]
 struct EqCurveHold {
     band: usize,
@@ -132,7 +97,6 @@ struct EqCurveHold {
     cancelled: bool,
 }
 
-/// Combined magnitude response (in dB) of the 3 RBJ biquad bands at frequency `hz`.
 fn eq_response_db(bands: &[EqBand; 3], hz: f64, sr: f64) -> f64 {
     if sr <= 0.0 || hz <= 0.0 || hz >= sr * 0.499 {
         return 0.0;
@@ -200,7 +164,6 @@ fn eq_response_db(bands: &[EqBand; 3], hz: f64, sr: f64) -> f64 {
     total_db
 }
 
-/// A slot's `▸` / right-click menu. Returns the chosen action and item probes.
 fn slot_menu(
     ui: &mut Ui,
     filled: bool,
@@ -271,7 +234,6 @@ fn slot_menu(
     (act, probes)
 }
 
-/// Text in italics, as FL Studio writes an empty slot.
 fn italic(ui: &Ui, text: &str, size: f32, color: Color32) -> Arc<Galley> {
     let job = text::LayoutJob::single_section(
         text.into(),
@@ -285,7 +247,6 @@ fn italic(ui: &Ui, text: &str, size: f32, color: Color32) -> Arc<Galley> {
     ui.fonts(|f| f.layout_job(job))
 }
 
-/// A field of the inspector (Input / Output): an icon, then text in a dark box.
 fn field(p: &Painter, r: Rect, glyph: &str, text: &str, quiet: bool) {
     p.label(
         pos2(r.left() + 9., r.center().y),
@@ -306,7 +267,6 @@ fn field(p: &Painter, r: Rect, glyph: &str, text: &str, quiet: bool) {
     );
 }
 
-/// Paints a crisp visual separator gap bar before a strip.
 fn paint_separator(p: &Painter, r: Rect) {
     p.block(r, 0, rgb(0x0d0e11));
     let x = r.center().x.round() + 0.5;
@@ -317,12 +277,10 @@ fn paint_separator(p: &Painter, r: Rect) {
     );
 }
 
-/// Whether the primary button went down on a control this frame.
 fn pressed(ui: &Ui, response: &Response) -> bool {
     response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())
 }
 
-/// Draws a single vertical 3-band EQ dB slider (`-18..=+18 dB`, reset `0 dB`).
 fn eq_slider(
     ui: &mut Ui,
     id: Id,
@@ -431,7 +389,6 @@ fn eq_slider(
         None => d.remove::<EqHold>(id),
     });
 
-    // Paint groove, 0 dB tick, fill from 0 dB, and cap.
     let p = ui.painter();
     let cx = r.center().x;
     let top = r.top() + 5.;
@@ -543,7 +500,6 @@ impl Studio {
                 ui.close_menu();
             }
         });
-        // Keyboard shortcuts when Mixer has focus and no text field is active.
         if bar.focused() {
             self.mixer_keys(ui, d);
         }
@@ -591,7 +547,6 @@ impl Studio {
         self.show_delay_dialog(ui.ctx(), d);
     }
 
-    /// Small windows scroll instead of overlapping the controls.
     fn mixer_panel(
         ui: &mut Ui,
         area: Rect,
@@ -652,8 +607,6 @@ impl Studio {
         self.fl_edit(json!({"op":"solo","tracks":tracks}));
     }
 
-    /// A fold, undo or output change can put the inspected track inside a
-    /// closed group. Point Current and the inspector at the visible bus.
     fn mixer_follow_folds(&mut self, d: &Pages) {
         for bus in visible_tracks(d).filter(|t| t.folded && t.members > 0) {
             for hidden in d.view.tracks[bus.index + 1..]
@@ -672,7 +625,6 @@ impl Studio {
         }
     }
 
-    /// A strip click updates the same selection that the Playlist uses.
     fn mixer_select(&mut self, d: &Pages, key: &str, mods: Modifiers) {
         if mods.shift {
             let position = |id| track(d, id).map_or(0, |t| t.index + 1);
@@ -742,7 +694,6 @@ impl Studio {
             let shift = modifiers.shift;
             let alt = modifiers.alt;
 
-            // Layout & inspector toggles.
             if key == Key::Enter && !repeat {
                 if ctrl && !shift && !alt {
                     self.fl.mixer.inspector_hidden = !self.fl.mixer.inspector_hidden;
@@ -757,8 +708,6 @@ impl Studio {
             let current = track(d, &self.fl.track);
             if alt && !ctrl && !shift && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
                 if let Some(t) = current {
-                    // The landing row counts hidden tracks and excludes the
-                    // moved block. A last member can still move out to Master.
                     let to = if key == Key::ArrowLeft {
                         t.index.checked_sub(1)
                     } else if t.parent.is_some()
@@ -823,7 +772,6 @@ impl Studio {
                     continue;
                 }
             }
-            // FX slot quick keys: 1..=0 toggle, Ctrl+1..=0 solo slot, Ctrl+` enable all 10.
             if !repeat && !alt && !shift {
                 if key == Key::Backtick && ctrl {
                     self.enable_all_fx_slots(d);
@@ -862,7 +810,6 @@ impl Studio {
         }
     }
 
-    /// Solos occupied FX slot `idx` (`0..10`) on the selected track in one undoable edit.
     fn solo_fx_slot(&mut self, d: &Pages, idx: usize) {
         let key = self.fl.track.clone();
         let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
@@ -886,7 +833,6 @@ impl Studio {
         }
     }
 
-    /// Enables all occupied FX slots in `1..=10` on the selected track (`Ctrl+\``).
     fn enable_all_fx_slots(&mut self, d: &Pages) {
         let key = self.fl.track.clone();
         let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
@@ -905,7 +851,6 @@ impl Studio {
         }
     }
 
-    /// A return to the saved value cancels the temporary ride.
     #[allow(clippy::too_many_arguments)]
     fn mixer_control_menu(
         &mut self,
@@ -926,7 +871,6 @@ impl Studio {
         self.fl_control_menu(ui, path, label, &live, default, min, max, percent);
     }
 
-    /// The strip, track menu and inspector share the same route choices.
     fn route_menu(&mut self, ui: &mut Ui, d: &Pages, t: &TrackView, route: Route) {
         ui.set_min_width(146.);
         ui.spacing_mut().interact_size.y = 22.;
@@ -959,12 +903,8 @@ impl Studio {
         self.pages.probe("mixer-route-new", new.rect.center());
         if new.clicked() {
             if route == Route::Output {
-                // Grouping one track inserts the new bus in its existing path
-                // and gives the musician a single Undo.
                 self.fl_edit(json!({"op":"group_tracks","tracks":[t.id]}));
             } else {
-                // Creating a send return and connecting it are separate edits.
-                // Reserve the same ID for both and wait for the filed track.
                 let name = numbered_name(&d.score, "Bus");
                 let bus = d.playlist.track_id(&d.score, &name);
                 self.fl_edit_later(json!({"op":"add_track","kind":"bus","id":bus,"name":name}));
@@ -1122,7 +1062,6 @@ impl Studio {
             });
     }
 
-    /// Input, 25 fixed FX slots, 3-band EQ, sends and main output.
     fn inspector(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
         let key = self.fl.track.clone();
         let selected = track(d, &key);
@@ -1199,7 +1138,6 @@ impl Studio {
         let slots_rect =
             Rect::from_min_size(pos2(inner.left(), mid_top), vec2(inner.width(), slots_h));
 
-        // All 25 slots remain reachable even in a compact Mixer.
         let slot_gap = 2.;
         let slot_h = ((slots_rect.height() - (VISIBLE_SLOTS as f32 - 1.) * slot_gap)
             / VISIBLE_SLOTS as f32)
@@ -1212,7 +1150,6 @@ impl Studio {
                 .layout(Layout::top_down(Align::Min)),
         );
         child.set_clip_rect(ui.clip_rect().intersect(slots_rect));
-        // Reserve a non-floating scrollbar strip so it never covers slot lights.
         child.spacing_mut().scroll.floating = false;
         child.spacing_mut().scroll.bar_width = 6.;
         child.spacing_mut().scroll.bar_inner_margin = 3.;
@@ -1238,7 +1175,6 @@ impl Studio {
                 }
             });
 
-        // Finish any FX slot drag-and-drop gesture.
         if let Some((drag_key, from)) = self.fl.mixer.slot_drag.clone() {
             if drag_key != key || ui.input(|i| i.key_pressed(Key::Escape)) {
                 self.fl.mixer.slot_drag = None;
@@ -1266,8 +1202,6 @@ impl Studio {
         self.track_eq_panel(ui, s, &key, &track.eq, eq_rect);
     }
 
-    /// One fixed FX slot (`0..25`): `▸` menu, effect name or italic `"Slot N"`,
-    /// per-slot wet/dry mix knob, enable light, drag-and-drop & `Shift+wheel`.
     fn slot(
         &mut self,
         ui: &mut Ui,
@@ -1329,7 +1263,6 @@ impl Studio {
         p.block(r, 2, fill);
         p.outline(r, 2, if dragging_here { GREEN } else { rgb(0x18191c) });
 
-        // `▸` opener triangle.
         let c = opener.center();
         p.add(Shape::convex_polygon(
             vec![c + vec2(-2., -3.5), c + vec2(3., 0.), c + vec2(-2., 3.5)],
@@ -1337,7 +1270,6 @@ impl Studio {
             Stroke::NONE,
         ));
 
-        // Slot name or italic "Slot N".
         let ink = p.with_clip_rect(name_rect.intersect(ui.clip_rect()));
         match slot {
             Some(fx) => ink.label(
@@ -1361,7 +1293,6 @@ impl Studio {
         self.pages
             .probe(&format!("mixer-slot-menu-{n}"), opener.center());
 
-        // Per-slot wet/dry mix knob.
         let mix_probe = format!("mixer-slot-mix-{n}");
         match slot {
             Some(fx) => {
@@ -1390,7 +1321,6 @@ impl Studio {
             }
         }
 
-        // Enable light: empty slots show FL Studio's lit green light; filled slots toggle bypass.
         let light_probe = format!("mixer-slot-light-{n}");
         let on = slot.is_none_or(|fx| fx.enabled);
         let lit = Light::new(on)
@@ -1412,7 +1342,6 @@ impl Studio {
             }));
         }
 
-        // Shift+wheel over a filled slot reorders it up/down without scrolling the list.
         if slot.is_some() && ui.rect_contains_pointer(r) && !ui.rect_contains_pointer(mix_rect) {
             let (shift, wheel) = ui.input(|inp| {
                 (
@@ -1441,7 +1370,6 @@ impl Studio {
             }
         }
 
-        // Drag-and-drop reorder start on a filled slot, or primary click on its name to open its window.
         if let Some(fx) = slot {
             if row.drag_started() {
                 self.fl.mixer.slot_drag = Some((key.to_owned(), i));
@@ -1456,7 +1384,6 @@ impl Studio {
             }
         }
 
-        // Slot `▸` or right-click menu.
         let popup = id.with("popup");
         if open.clicked() || row.secondary_clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
@@ -1574,8 +1501,6 @@ impl Studio {
         }
     }
 
-    /// 3-band Track EQ panel: frequency-response curve, 3 dB sliders, 3 Hz knobs,
-    /// 3 bandwidth knobs, and right-click `Reset EQ`.
     fn track_eq_panel(&mut self, ui: &mut Ui, s: &Song, key: &str, bands: &[EqBand; 3], r: Rect) {
         let p = ui.painter().clone();
         p.block(r, 3, rgb(0x1b1c20));
@@ -1586,7 +1511,6 @@ impl Studio {
         let curve_rect = Rect::from_min_size(inner.min, vec2(inner.width(), curve_h));
         let ctrl_rect = Rect::from_min_max(pos2(inner.left(), curve_rect.bottom() + 4.), inner.max);
 
-        // Run sliders and knobs first so the curve reflects live dragged values immediately.
         let mut live_bands = *bands;
         let band_colors = [rgb(0x5bb2e6), GREEN, ORANGE];
         let col_w = ctrl_rect.width() / 3.;
@@ -1599,7 +1523,6 @@ impl Studio {
             let idx_str = i.to_string();
             let b_name = EQ_BAND_NAMES[i];
 
-            // Vertical dB slider on the left of each band column.
             let slider_w = (band_r.width() * 0.30).clamp(14., 18.);
             let slider_r = Rect::from_min_max(
                 pos2(band_r.left() + 1., band_r.top()),
@@ -1635,7 +1558,6 @@ impl Studio {
                 QUIET,
             );
 
-            // Frequency knob (top) and Width knob (bottom) on the right of each band column.
             let right_cx = (slider_r.right() + band_r.right()) * 0.5 + 1.;
             let half_h = band_r.height() * 0.5;
             let knob_sz = (half_h - 4.)
@@ -1687,7 +1609,6 @@ impl Studio {
             );
         }
 
-        // Interactive frequency-response curve preview (log 20 Hz..20 kHz, -18..+18 dB).
         let curve_id = Id::new(("mixer-eq-curve", key));
         let curve_resp = ui.interact(curve_rect, curve_id, Sense::click_and_drag());
         self.pages.probe("mixer-eq-curve", curve_rect.center());
@@ -1701,7 +1622,6 @@ impl Studio {
             plot.left() + t * plot.width()
         };
 
-        // Direct drag on the curve edits the nearest band's gain live; double-click resets EQ.
         let ctx = ui.ctx().clone();
         let (ptr_pos, primary_pressed, primary_down, esc) = ctx.input(|i| {
             (
@@ -1810,7 +1730,6 @@ impl Studio {
             clipped.circle_filled(pt, 2.5, band_colors[i]);
         }
 
-        // Right-click EQ area or curve -> Reset EQ; double-click curve also resets EQ.
         let mut reset = curve_resp.double_clicked();
         let show_eq_menu = |ui: &mut Ui, pages: &mut pages::Editor, do_reset: &mut bool| {
             let sp = ui.spacing_mut();
@@ -1830,7 +1749,6 @@ impl Studio {
         }
     }
 
-    /// Current and Master stay pinned. Only Playlist tracks scroll sideways.
     fn strips(&mut self, ui: &mut Ui, s: &Song, d: &Pages, area: Rect, step: f32) {
         let strip_w = if self.fl.mixer.wide {
             STRIP_WIDE
@@ -1838,18 +1756,15 @@ impl Studio {
             STRIP_COMPACT
         };
         let height = area.height() - BAR;
-        // Nest the headers, keeping pan, mute and fader scales aligned.
         let meter_fraction = if self.fl.mixer.wide { 0.38 } else { 0.27 };
         let meter_bottom =
             area.top() + HEAD + 4. + ((height - HEAD - FOOT) * meter_fraction).clamp(40., 200.);
         let p = ui.painter().clone();
-        // 1. `C` (Current) column.
         let mut x = area.left();
         let current_rect = Rect::from_min_size(pos2(x, area.top()), vec2(CURRENT, height));
         self.current_column(ui, d, current_rect);
         x = current_rect.right() + 2.;
 
-        // 2. Master (`M`) strip.
         let master_rect = Rect::from_min_size(pos2(x, area.top()), vec2(strip_w, height));
         self.strip(ui, s, d, None, master_rect, meter_bottom);
         let lane = Rect::from_min_max(pos2(master_rect.right(), area.top()), area.max);
@@ -1883,8 +1798,6 @@ impl Studio {
 
         let mut inner = ui.new_child(UiBuilder::new().max_rect(lane));
         inner.set_clip_rect(ui.clip_rect().intersect(lane));
-        // End each bracket at its last visible descendant. Track the left
-        // end even when the bus itself has scrolled out of the viewport.
         let mut groups = Vec::new();
         for (i, &(t, off)) in offsets.iter().enumerate() {
             let sx = lane.left() + off - scroll;
@@ -1929,7 +1842,6 @@ impl Studio {
             self.pages.probe("mixer-empty", empty.center());
         }
 
-        // Horizontal scroll bar under the tracks.
         if max_scroll > 0. {
             let track = Rect::from_min_max(
                 pos2(lane.left() + 2., lane.bottom() - BAR + 2.),
@@ -1964,7 +1876,6 @@ impl Studio {
             }
         }
 
-        // Wheel over the track area scrolls horizontally.
         if max_scroll > 0. && ui.rect_contains_pointer(lane) {
             let delta = ui.input(|i| i.raw_scroll_delta);
             if delta != Vec2::ZERO {
@@ -1978,8 +1889,6 @@ impl Studio {
         }
     }
 
-    /// The `C` (Current) column: live tall stereo meter of the selected track
-    /// beside FL Studio's exact 3 dB scale ticks (`3, 0, 3, 6, ..., 48`).
     fn current_column(&mut self, ui: &mut Ui, d: &Pages, r: Rect) {
         let p = ui.painter().clone();
         p.block(r, 2, rgb(0x1f2024));
@@ -2009,7 +1918,6 @@ impl Studio {
             ));
         }
 
-        // Exact 3 dB scale ticks along the left of the tall meter.
         let inner = meter_rect.shrink(1.);
         for &tick_db in &DB_TICKS {
             let y = inner.bottom()
@@ -2182,7 +2090,6 @@ impl Studio {
             p.outline(b, 2, GREEN.gamma_multiply(0.6));
         }
 
-        // Layout regions inside strip.
         let wide = self.fl.mixer.wide;
         let foot = Rect::from_min_max(pos2(b.left(), b.bottom() - FOOT), b.max);
         let meter_h = meter_bottom - head.bottom() - 4.;
@@ -2191,7 +2098,6 @@ impl Studio {
             vec2(if wide { 14. } else { 12. }, meter_h),
         );
 
-        // Upward track name beside the peak meter.
         let mut column = Rect::from_min_max(
             pos2(b.left() + 2., meter.top()),
             pos2(meter.left() - 1., meter.bottom()),
@@ -2269,7 +2175,6 @@ impl Studio {
                 self.mixer_solo(d, t, additive);
             }
         }
-        // Pan knob & Stereo separation knob.
         let (pan_rect, sep_rect, knobs_bottom) = if wide {
             let cy = light.bottom() + 15.;
             let pan_r = Rect::from_center_size(pos2(b.center().x - 14., cy), vec2(24., 24.));
@@ -2324,7 +2229,6 @@ impl Studio {
             true,
         );
 
-        // Strip DSP mini-toggles: Reverse polarity, Swap L/R, Master FX enable, Delay clock.
         let toggles_top = knobs_bottom + 3.;
         let toggles_h = if wide { 15. } else { 30. };
         let show_toggles = foot.top() - (toggles_top + toggles_h) >= 62.;
@@ -2339,7 +2243,6 @@ impl Studio {
             knobs_bottom + 4.
         };
 
-        // Volume fader with exact FL Studio +5.6 dB / 0.0 dB @ 80% curve.
         let fader_rect = Rect::from_min_max(
             pos2(b.center().x - 10., fader_top),
             pos2(b.center().x + 10., (foot.top() - 2.).max(fader_top + 36.)),
@@ -2472,8 +2375,6 @@ impl Studio {
             }
         }
     }
-    /// Draws the 4 strip DSP mini-toggles: Reverse polarity, Swap stereo,
-    /// Master FX enable lightbulb, and Track delay clock menu.
     #[allow(clippy::too_many_arguments)]
     fn strip_dsp_toggles(
         &mut self,
@@ -2543,7 +2444,6 @@ impl Studio {
             resp
         };
 
-        // 0: Reverse polarity (↕).
         let inv = draw_mini(
             ui,
             cells[0],
@@ -2565,7 +2465,6 @@ impl Studio {
             self.fl_edit(json!({"op":"track","track":key,"invert_phase":!row.invert_phase}));
         }
 
-        // 1: Swap stereo L/R.
         let swp = draw_mini(
             ui,
             cells[1],
@@ -2587,7 +2486,6 @@ impl Studio {
             self.fl_edit(json!({"op":"track","track":key,"swap_stereo":!row.swap_stereo}));
         }
 
-        // 2: Master FX enable lightbulb.
         let has_fx = row.slots.iter().any(Option::is_some);
         let fx_tint = if has_fx { ORANGE } else { GREEN };
         let fx_btn = draw_mini(
@@ -2611,7 +2509,6 @@ impl Studio {
             self.fl_edit(json!({"op":"track","track":key,"fx_enabled":!row.fx_enabled}));
         }
 
-        // 3: Track delay clock popup.
         let delay_on = row.delay_samples > 0;
         let dly = draw_mini(
             ui,
@@ -2680,7 +2577,6 @@ impl Studio {
         }
     }
 
-    /// Popup window for typing an exact manual track delay (`0..=96_000` samples).
     fn show_delay_dialog(&mut self, ctx: &Context, d: &Pages) {
         let Some((key, mut text, mut focus)) = self.fl.mixer.delay_dialog.take() else {
             return;
@@ -2727,8 +2623,6 @@ impl Studio {
         }
     }
 
-    /// Target determines whether the shared editor should expect an instrument
-    /// or an effect. The bundle category is checked before queueing an edit.
     pub(super) fn mixer_drop(&mut self, d: &Pages, files: Vec<PathBuf>, at: Option<Pos2>) {
         let Some(point) = at else {
             return;
@@ -2760,7 +2654,6 @@ impl Studio {
         else {
             return;
         };
-        // Subsequent files take the next empty slot *after* the previous save.
         let mut loaded = false;
         for item in items {
             if let fx @ browser::Item::PactEffect(_) = item {

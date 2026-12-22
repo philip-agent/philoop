@@ -1,6 +1,3 @@
-//! PACT faceplates and temporary Agent Views share the bundle's OAC theme.
-//! The host paints the window background. Here the plugin's faceplate lays
-//! out its header, controls, displays and live meters on that canvas.
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout,
     Margin, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
@@ -90,7 +87,6 @@ fn paint_vertical_gradient(
     bottom: Color32,
     radius: u8,
 ) {
-    // Crisp rounded base fill + vertical gradient mesh clipped inside.
     p.rect_filled(rect, CornerRadius::same(radius), top);
     let inner = rect.shrink(1.0);
     if inner.is_positive() {
@@ -106,9 +102,6 @@ fn paint_vertical_gradient(
     }
 }
 
-/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly onto
-/// the host's flush full-bleed themed canvas, styled by the bundle's
-/// single-source-of-truth modular OAC [`ResolvedTheme`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_faceplate(
     ui: &mut Ui,
@@ -186,7 +179,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
 
     fn header(&mut self, ui: &mut Ui, h: &FaceplateHeader) {
         ui.horizontal(|ui| {
-            // Accent vertical bar beside plugin wordmark.
             let (bar, _) = ui.allocate_exact_size(vec2(3.5, 24.0), Sense::hover());
             let p = ui.painter();
             if self.pal.glow {
@@ -316,7 +308,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
                         });
                     })
                     .response;
-                // Sleek top colored accent trim along the section bay.
                 let top_bar = Rect::from_min_max(
                     pos2(resp.rect.left() + radius as f32, resp.rect.top() + 0.5),
                     pos2(resp.rect.right() - radius as f32, resp.rect.top() + 2.5),
@@ -455,7 +446,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let p = ui.painter();
 
-        // Recessed dark glossy screen + subtle calibration grid.
         paint_vertical_gradient(
             p,
             rect,
@@ -503,7 +493,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
 
         match kind {
             DisplayKind::Envelope => {
-                // Works for both 4-param ADSR and 2-3 param 808 Punch/Decay/Release!
                 let (a, d, s, r) = match param_keys.len() {
                     0 => (0.08, 0.45, 0.5, 0.25),
                     1 => (0.04, norm_at(0, 0.5), 0.12, 0.2),
@@ -540,7 +529,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
                 paint_glow_curve(p, &pts, plot.bottom(), accent, self.pal.glow);
             }
             DisplayKind::Waveshaper => {
-                // Nonlinear transfer curve y = tanh(x * drive_lin + grit * x^2).
                 let drive_n = norm_at(0, 0.4);
                 let grit_n = if param_keys.len() > 1 {
                     norm_at(1, 0.0)
@@ -548,7 +536,6 @@ impl<F: FnMut(&str, Pos2)> Ctx<'_, F> {
                     0.0
                 };
                 let gain = 1.0 + drive_n * 11.0;
-                // Subtle linear reference diagonal.
                 p.line_segment(
                     [plot.left_bottom(), plot.right_top()],
                     Stroke::new(1.0_f32, alpha(self.pal.muted, 55)),
@@ -1070,7 +1057,6 @@ fn paint_glow_curve(p: &egui::Painter, pts: &[Pos2], baseline_y: f32, accent: Co
     if pts.len() < 2 {
         return;
     }
-    // Translucent area shading under curve.
     let mut mesh = Mesh::default();
     let top_c = alpha(accent, 44);
     let bot_c = alpha(accent, 6);
@@ -1131,7 +1117,6 @@ fn paint_monolithic_knob(
         }
     }
 
-    // Track arc + active value arc (unipolar or bipolar center-zero).
     let arc_r = radius - 1.5;
     paint_arc(
         p,
@@ -1220,7 +1205,6 @@ fn paint_monolithic_knob(
         }
     }
 
-    // Indicator pointer line / dot.
     let dir = Vec2::angled(cur);
     p.line_segment(
         [center + dir * (cap_r * 0.25), center + dir * (cap_r * 0.88)],

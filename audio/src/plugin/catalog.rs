@@ -135,7 +135,6 @@ impl PluginCatalog {
         let live: BTreeSet<PathBuf> = paths.iter().cloned().collect();
         let before = self.plugins.len() + self.failed.len();
 
-        // Keep existing cached entries grouped by binary path if still present on disk.
         let mut cached_ok: BTreeMap<PathBuf, Vec<CatalogEntry>> = BTreeMap::new();
         for entry in std::mem::take(&mut self.plugins) {
             if live.contains(&entry.path) {
@@ -360,7 +359,6 @@ pub fn inspect_worker() -> Result<()> {
         .to_string_lossy()
         .parse()?;
     let output = PathBuf::from(args.next().context("missing output")?);
-    // Wait for the supervisor to install limits and close stdin.
     std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
     let reply = match super::probe(&path, index) {
         Ok(desc) => serde_json::json!({"ok":desc}),

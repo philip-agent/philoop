@@ -1,6 +1,3 @@
-//! Measure trim and Stop through observed PCM at the independent sink.
-//! The moved hit stays outside the route. Its timer covers submission only.
-//! cargo run --release --locked --example session_latency
 use anyhow::{ensure, Result};
 use philoop_engine::session::*;
 use std::{

@@ -17,8 +17,6 @@ fn default(body: &mut Value, key: &str, value: Value) {
     }
 }
 
-// Resolve host-only options before sending a strict plan. Never use a path
-// from the graph or a monitor node to select the worker.
 fn prepare(request: &Value) -> Result<Value> {
     let mut body = request.clone();
     let map = body.as_object_mut().context("expected a session request")?;
@@ -202,8 +200,8 @@ type Shared = Arc<(Mutex<State>, Condvar)>;
 
 struct Session {
     state: Shared,
-    // The wire has no sequence numbers. Serialize commands through receipt
-    // and permanently close the command path if a reply could arrive late.
+    // SAFETY: The wire has no sequence numbers. Serialize commands through receipt
+    //   and permanently close the command path if a reply could arrive late.
     commands: Option<Mutex<mpsc::Receiver<Response>>>,
 }
 
@@ -235,7 +233,6 @@ fn read_output(output: impl Read, replies: &mpsc::Sender<Response>) -> Result<Va
         if let Err(e) = result {
             let error = format!("invalid audio process response: {e:#}");
             let _ = replies.send(Response::Failed(error.clone()));
-            // Let a process finishing a large report or a take flush stdout.
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
             bail!("{error}");
         }
@@ -264,8 +261,6 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(diagnostic.try_clone()?)
             .spawn()?;
-        // If a helper thread cannot be created, reap the waiting process.
-        // The initial message is sent only after both threads have started.
         let mut child = scopeguard::guard(process, |mut child| {
             let _ = child.kill();
             let _ = child.wait();
@@ -332,8 +327,6 @@ impl Session {
     }
 
     fn stop(&self) {
-        // Closing the input after enqueuing stop preserves ordering, including
-        // a replacement larger than pipe capacity, and makes stop idempotent.
         let mut state = self.state.0.lock().unwrap();
         state.disconnected = true;
         if let Some(input) = state.input.take() {
@@ -394,8 +387,6 @@ impl Session {
             Ok(Response::Failed(error)) => bail!("{error}"),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             _ => {
-                // A startup failure can close stdin before the reader sees
-                // the child's diagnostic. Keep a successfully finalized report.
                 self.wait(Some(Duration::from_secs(1)))?;
                 bail!("Live graph ended before replying")
             }
@@ -405,14 +396,12 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // EOF on its own lets a bounded take finish. The reader continues to
-        // drain and reap the child even if the host drops its session object.
+        // EXTERNAL: EOF on its own lets a bounded take finish. The reader continues to
+        //   drain and reap the child even if the host drops its session object.
         self.state.0.lock().unwrap().input.take();
     }
 }
 
-// A token is scoped to this installation and process. No host pointer crosses
-// the JSON boundary. In-flight operations keep their own Arc during cleanup.
 type Registry = BTreeMap<String, Option<Arc<Session>>>;
 static ACTIVE: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
@@ -431,8 +420,6 @@ pub fn run(request: &Value) -> Result<Value> {
                 .context("missing report");
         }
         ensure!(!token.is_empty(), "missing session token");
-        // Reserve a token before starting any process. Other sessions must
-        // remain controllable while the new one validates monitor binaries.
         {
             let mut active = ACTIVE.lock().unwrap();
             ensure!(!active.contains_key(token), "duplicate session token");

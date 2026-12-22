@@ -1,11 +1,6 @@
-//! The Mixer's rehearsals through the real Studio frame: FL Studio's
-//! strips and track inspector, live rides that save one edit on release,
-//! effect slots and their bypass, each heard sample for sample against
-//! fresh renders.
 use super::pages::{self, at, click, motion::Film, saved, settle, token};
 use super::*;
 
-/// The fixture song with the browser collapsed and the Mixer focused.
 fn open() -> Desktop {
     let mut d = pages::open();
     d.app.fl.browser.collapsed = true;
@@ -24,7 +19,6 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-/// The score as the desktop shows it, saved or not.
 fn score(d: &Desktop) -> &Value {
     &data(d).score
 }
@@ -37,14 +31,12 @@ fn shows(d: &mut Desktop, text: &str) -> bool {
     texts(d).iter().any(|t| t == text)
 }
 
-/// Holds SQLite's writer lock, so saves wait.
 fn lock_writer(d: &Desktop) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     db
 }
 
-/// Drags a knob or fader by `delta` and lets go.
 fn drag(d: &mut Desktop, key: &str, delta: Vec2) {
     let a = at(d, key);
     d.motion(a);
@@ -55,7 +47,6 @@ fn drag(d: &mut Desktop, key: &str, delta: Vec2) {
     d.check();
 }
 
-/// Frames enough that the next click is not a double click.
 fn pause(d: &mut Desktop) {
     for _ in 0..24 {
         d.frame(vec![]);
@@ -125,18 +116,14 @@ fn shift_wheel(d: &mut Desktop, key: &str, lines: f32) {
     d.check();
 }
 
-/// Opens a slot's ▸ menu and picks an item: an effect, `delete`, `up` or
-/// `down`.
 fn slot_menu(d: &mut Desktop, slot: usize, item: &str) {
     pause(d);
     click(d, &format!("mixer-slot-menu-{slot}"));
-    // Egui places a new menu in the frame after it opens.
     d.frame(vec![]);
     d.frame(vec![]);
     click(d, &format!("mixer-item-{item}"));
 }
 
-/// A click that saves one edit.
 fn clicks(d: &mut Desktop, key: &str) {
     let t = token(d);
     click(d, key);
@@ -155,12 +142,10 @@ fn redo(d: &mut Desktop) {
     settle(d, &t);
 }
 
-/// Plays enough passes of a loop that the echoes of earlier passes settle.
 fn settle_loop(d: &mut Desktop, len: usize) {
     d.pull(len * 40);
 }
 
-/// Listen to the same passage through the desktop and a fresh reader.
 pub(super) fn hear(d: &mut Desktop) -> Vec<[f32; 2]> {
     let expected = d.render(8192);
     play_probe(d);
@@ -235,7 +220,6 @@ fn nested_strips_fold_selection_and_inspector_follow_and_undo_after_reopen() {
     assert_eq!(at(&d, "mixer-keys").y, top);
     assert_eq!(at(&d, "mixer-pan-kick").y, at(&d, "mixer-pan-keys").y);
     assert!(!d.app.pages.probes.contains_key("mixer-fold-kick"));
-    // Dragging an outer bus into its own member would make a loop.
     let old = token(&d);
     let to = at(&d, "mixer-bus-1") - at(&d, "mixer-bus-2");
     drag(&mut d, "mixer-bus-2", to);
@@ -256,7 +240,7 @@ fn nested_strips_fold_selection_and_inspector_follow_and_undo_after_reopen() {
     assert!(!d.app.pages.probes.contains_key("track-kick"));
     assert_eq!(d.app.fl.track, "bus-2");
     assert!(shows(&mut d, "Bus 1, Snare"));
-    assert!(shows(&mut d, "+2")); // Direct members, not all four descendants.
+    assert!(shows(&mut d, "+2"));
     assert!(!d.app.pages.probes.contains_key("mixer-fold-bus-1"));
     d.key(Key::ArrowRight, Modifiers::NONE);
     assert_eq!(d.app.fl.track, "keys");
@@ -284,7 +268,6 @@ fn nested_strips_fold_selection_and_inspector_follow_and_undo_after_reopen() {
     strip_order(&mut d, &inner_folded);
     undo(&mut d);
     strip_order(&mut d, &all);
-    // The same fold belongs to the song in both panes.
     clicks(&mut d, "track-fold-bus-2");
     strip_order(&mut d, &folded);
     clicks(&mut d, "mixer-fold-bus-2");
@@ -302,7 +285,6 @@ fn nested_outputs_from_strip_header_drop_and_menu_move_with_the_audio() {
     choose(&mut d, "mixer-item-add", "mixer-add-bus");
     assert!(!d.app.pages.probes.contains_key("mixer-fold-bus-1"));
     clicks(&mut d, "mixer-mute-bus-1");
-    // Drop the strip number onto an empty bus, then add another member via Output.
     let to = at(&d, "mixer-bus-1") - at(&d, "mixer-kick");
     let old = token(&d);
     drag(&mut d, "mixer-kick", to);
@@ -316,7 +298,6 @@ fn nested_outputs_from_strip_header_drop_and_menu_move_with_the_audio() {
     );
     let no_kick = hear(&mut d);
     assert_ne!(no_kick, dry);
-    // The final row can still move out of a muted parent and back via Undo.
     let old = token(&d);
     d.key(Key::ArrowRight, Modifiers::ALT);
     settle(&mut d, &old);
@@ -364,7 +345,6 @@ fn nested_keyboard_moves_count_hidden_rows_and_deleting_a_bus_promotes_its_membe
     group(&mut d, "bus-1", "hat");
     let grouped = score(&d).clone();
     clicks(&mut d, "mixer-fold-bus-1");
-    // Hat's preceding model row is Snare, even though Snare is hidden.
     click(&mut d, "mixer-hat");
     let old = token(&d);
     d.key(Key::ArrowLeft, Modifiers::ALT);
@@ -380,7 +360,6 @@ fn nested_keyboard_moves_count_hidden_rows_and_deleting_a_bus_promotes_its_membe
             "bus-2", "bus-1", "kick", "hat", "snare", "keys", "pad", "bass", "pluck",
         ],
     );
-    // Move the whole inner bus out. Its members keep their order.
     let old = token(&d);
     d.key(Key::ArrowRight, Modifiers::ALT);
     settle(&mut d, &old);
@@ -532,7 +511,6 @@ fn group_selected_tracks_and_route_buses_without_feedback() {
     assert_eq!(track(&d, "bus-1").strip.inputs, ["kick", "hat", "snare"]);
     compare(&hear(&mut d), &sound);
     click(&mut d, "mixer-bus-2");
-    // Both the output and send selectors disable self and upstream targets.
     let t = token(&d);
     for menu in ["mixer-output", "mixer-add-send"] {
         click(&mut d, menu);
@@ -593,8 +571,6 @@ fn post_and_pre_sends_follow_mute_solo_and_undo() {
     d.button(b, false);
     settle(&mut d, &t);
     assert!((0.01..1.).contains(&track(&d, "kick").sends[0].gain));
-    // Beyond the real-time smoothing ramp the held level already sounds
-    // like the saved send, and releasing it keeps playback in sync.
     let committed = d.render(4096);
     compare(&held[128..], &committed[256..2176]);
     compare(&d.pull(1920), &committed[2176..]);
@@ -612,8 +588,6 @@ fn post_and_pre_sends_follow_mute_solo_and_undo() {
     assert!(!track(&d, "hat").heard);
     let solo = hear(&mut d);
     assert!(solo != pre && solo.iter().flatten().any(|s| s.abs() > 0.01));
-    // The extra post-fader copy at unity isolated the dry kick. With
-    // only Kick soloed we hear that path plus the return before its fader.
     let kick = track(&d, "kick");
     let factor = (1. + kick.sends[0].gain / kick.strip.gain) as f32;
     let paths: Vec<_> = doubled
@@ -686,12 +660,10 @@ fn a_strip_mutes_pans_and_renames_with_one_edit_each() {
     clicks(&mut d, "mixer-mute-snare");
     assert!(track(&d, "snare").strip.mute);
 
-    // The pan knob turns right as it is dragged up: one edit on release.
     let t = token(&d);
     drag(&mut d, "mixer-pan-kick", vec2(0., -40.));
     settle(&mut d, &t);
     assert!(score(&d)["tracks"]["kick"]["pan"].as_f64().unwrap() > 0.3);
-    // Rename from the strip's right-click menu. Enter keeps the name.
     right_click(&mut d, "mixer-pad");
     d.frame(vec![]);
     let t = token(&d);
@@ -703,7 +675,6 @@ fn a_strip_mutes_pans_and_renames_with_one_edit_each() {
     settle(&mut d, &t);
     assert_eq!(score(&d)["tracks"]["pad"]["name"], "Pads");
     assert!(shows(&mut d, "Pads"));
-    // Esc keeps the old one.
     pause(&mut d);
     let t = token(&d);
     right_click(&mut d, "mixer-pad");
@@ -716,7 +687,6 @@ fn a_strip_mutes_pans_and_renames_with_one_edit_each() {
     pause(&mut d);
     assert_eq!(token(&d), t);
     assert_eq!(score(&d)["tracks"]["pad"]["name"], "Pads");
-    // Each gesture was one edit.
     for _ in 0..3 {
         undo(&mut d);
     }
@@ -732,7 +702,6 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
     let before = saved_score();
     let original = d.reference();
     click(&mut d, "mixer-keys");
-    // An empty slot's ▸ chooses an effect, which goes in the next slot.
     for (slot, kind) in [(2, "gain"), (3, "lowpass")] {
         let t = token(&d);
         slot_menu(&mut d, slot, kind);
@@ -740,7 +709,6 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
     }
     assert_eq!(effects(&d, "keys"), json!(["colour", "gain", "lowpass"]));
     assert!(shows(&mut d, "lowpass"));
-    // The light bypasses Colour, which keeps its slot.
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-1");
     assert_eq!(effects(&d, "keys"), json!(["gain", "lowpass"]));
@@ -749,7 +717,6 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
         json!({"colour":["keys",0]})
     );
     assert!(shows(&mut d, "colour"));
-    // Move up and Move down step past a bypassed effect too.
     let t = token(&d);
     slot_menu(&mut d, 3, "up");
     settle(&mut d, &t);
@@ -762,12 +729,10 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
         score(&d)["playlist"]["bypassed"],
         json!({"colour":["keys",1]})
     );
-    // Lit again, Colour plays from slot 2.
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-2");
     assert_eq!(effects(&d, "keys"), json!(["lowpass", "colour", "gain"]));
     assert!(score(&d)["playlist"].get("bypassed").is_none());
-    // Delete takes an effect out of its slot and the song, bypassed too.
     let t = token(&d);
     slot_menu(&mut d, 3, "delete");
     settle(&mut d, &t);
@@ -781,7 +746,6 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
     assert_eq!(effects(&d, "keys"), json!(["colour"]));
     assert!(score(&d)["effects"].get("lowpass").is_none());
     assert!(score(&d)["playlist"].get("bypassed").is_none());
-    // Each was one edit: as many Ctrl+Z bring back the song as it was.
     for _ in 0..9 {
         undo(&mut d);
     }
@@ -813,8 +777,6 @@ fn cancelled_fader_drag_or_return_to_origin_does_not_commit() {
         assert_eq!(token(&d), t);
         assert_eq!(score(&d)["tracks"]["keys"]["gain"], fixture::fader(0.9));
     }
-    // A drag let go away from where it began saves once, and the cap
-    // stays where the pointer left it.
     d.motion(a);
     d.button(a, true);
     d.motion(b);
@@ -832,8 +794,6 @@ fn late_ride_under_writer_lock() {
     let before = token(&d);
     let a = at(&d, "mixer-fader-kick");
     let start = 672000;
-    // Like a DAW, the range starts at once at its left edge, as a fresh
-    // session plays it.
     let fresh = d.looped([start, start + 8192], 8192);
     d.app
         .send(json!({"op":"play","visits":[[start,start+8192]],"repeat":true}));
@@ -882,7 +842,6 @@ fn late_ride_under_writer_lock() {
     assert_eq!(token(&d).rsplit('.').next(), Some("1"));
     let after = d.reference();
     assert!(original != after);
-    // Its one edit undoes and redoes across a reopen after saving.
     d.save_song();
     for (op, expected) in [("undo", &original), ("redo", &after)] {
         let current = token(&d);
@@ -917,7 +876,6 @@ fn pending_rides_hold_across_confirmations() {
         assert!(held[128..] != prior[128..]);
         drop(lock);
         saved(&mut d);
-        // The held fader outlives the confirmation of the one before.
         assert!(d.app.gesture.is_some());
         let confirmed = d.pull(4096);
         compare(&confirmed[128..], &held[128..]);
@@ -966,7 +924,6 @@ fn escape_cancels_ride_in_actual_selected_loop() {
             philoop_music::Registry::default(),
         )
         .unwrap();
-        // The Kick's track before its fader.
         let kick: Vec<[f32; 2]> =
             serde_json::from_value(v["targets"]["score/stem/kick"].clone()).unwrap();
         let range = Some([672000, 676096]);
@@ -974,8 +931,6 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         d.app.repeat = true;
         d.space();
         d.wait(|a| a.playing);
-        // The kick sounds the same in every pass. Once the Colour filter
-        // on Keys' track settles, the rest of the mix repeats as well.
         settle_loop(&mut d, 4096);
         let settled = d.pull(4096);
         let gain = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap() as f32;
@@ -1026,7 +981,6 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     let mut d = open();
     click(&mut d, "mixer-keys");
     let lock = lock_writer(&d);
-    // Each click and drag shows at once while its save waits.
     click(&mut d, "mixer-mute-backing");
     assert_eq!(score(&d)["tracks"]["backing"]["mute"], true);
     click(&mut d, "mixer-mute-backing");
@@ -1034,7 +988,6 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     drag(&mut d, "mixer-fader-backing", vec2(0., 16.));
     let gain = score(&d)["tracks"]["backing"]["gain"].clone();
     assert!(gain.as_f64().unwrap() < 1.);
-    // Keys' pan turns live, and stays held while the saves land.
     let a = at(&d, "mixer-pan-keys");
     d.motion(a);
     d.button(a, true);
@@ -1057,7 +1010,6 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     d.frame(vec![]);
     let pan = score(&d)["tracks"]["keys"]["pan"].clone();
     assert!(pan.as_f64().unwrap() > 0.5);
-    // The slots: bypass and reconnect Colour, then two gain stages.
     pause(&mut d);
     click(&mut d, "mixer-slot-light-1");
     assert_eq!(effects(&d, "keys"), json!([]));
@@ -1108,7 +1060,6 @@ fn data_of(a: &Studio) -> &bridge::Pages {
 #[test]
 fn gain_stage_matches_the_track_width() {
     let mut d = open();
-    // A mono recording alone on a new audio track.
     let path = d.dir.path().join("Mono.wav");
     let mut wav = hound::WavWriter::create(
         &path,
@@ -1129,8 +1080,6 @@ fn gain_stage_matches_the_track_width() {
         .fl_edit_later(json!({"op":"import","path":path,"start":0}));
     settle(&mut d, &t);
     let original = d.reference();
-    // Playlist tracks sum in stereo before effects. Even the mono recording
-    // enters both sides of the first gain stage and stays stereo at the next.
     for (track, slot) in [("keys", 2), ("mono", 1), ("mono", 2)] {
         click(&mut d, &format!("mixer-{track}"));
         assert!(shows(&mut d, if track == "mono" { "Mono" } else { "Keys" }));
@@ -1157,7 +1106,6 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     let epoch = d.status()["epoch"].clone();
     let first = d.reference();
     compare(&d.pull(256), &first[..256]);
-    // A gain stage at unity joins Keys' chain while it plays.
     let previous = token(&d);
     slot_menu(&mut d, 2, "gain");
     settle(&mut d, &previous);
@@ -1165,7 +1113,6 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     compare(&d.pull(1024), &first[256..1280]);
     let chain = effects(&d, "keys");
     assert_eq!(chain[0], "colour");
-    // Colour's light, off and on twice while the writer waits.
     let prior = token(&d);
     let db = lock_writer(&d);
     for _ in 0..2 {
@@ -1181,14 +1128,12 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     eprintln!("Rapid reroute state {}", d.status());
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[1280..2304]);
-    // A change to Colour's automation plays on without a restart.
     let t = token(&d);
     d.app.fl_edit(json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","events"],"value":[{"frame":4096,"value":240,"ramp":256}]}]}));
     settle(&mut d, &t);
     let after = d.reference();
     assert!(first[4096..12288] != after[4096..12288]);
     compare(&d.pull(12288 - 2304), &after[2304..12288]);
-    // A patch that cannot play is refused and the mix runs on.
     let old = token(&d);
     d.app
         .fl_edit(json!({"op":"edit_patch","id":"colour","graph":{}}));
@@ -1197,8 +1142,6 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(8192), &after[12288..20480]);
 }
-/// A recording imported onto its own audio track. A pulse at frames 64 to
-/// 96, or a steady tone, through Probe's strip.
 fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = philoop::Desk::default();
@@ -1244,7 +1187,6 @@ fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     (d, x)
 }
 
-/// An echo, 512 frames with feedback 0.5, then a gain of 0.5 in Probe's slots 1 and 2.
 fn rack(d: &mut Desktop) {
     let delay = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Left":{"op":"delay","input":"L","frames":512,"feedback":0.5},"Right":{"op":"delay","input":"R","frames":512,"feedback":0.5}},"outputs":["Left","Right"]}});
     let amp = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Gain":{"op":"control","value":0.5},"Left":{"op":"mul","a":"L","b":"Gain"},"Right":{"op":"mul","a":"R","b":"Gain"}},"outputs":["Left","Right"]}});
@@ -1281,9 +1223,6 @@ fn lab_clock(d: &Desktop, e: &Value, n: usize) {
     assert_eq!(state["gaps"], 0)
 }
 
-/// The rack's echo and amp over input that runs on from pass to pass, as
-/// Repeat plays it. A bypassed echo passes the dry signal and rings on
-/// with silence as its input.
 fn racked(input: impl IntoIterator<Item = ([f32; 2], bool)>) -> Vec<[f32; 2]> {
     let mut ring = [[0f32; 2]; 512];
     let (mut cursor, mut filled) = (0, 0);
@@ -1319,7 +1258,6 @@ fn lab_echo() {
     rack(&mut d);
     let e = play_probe(&mut d);
     let mut actual = d.pull(256);
-    // Slot 1's Move down puts the echo after the amp while it rings.
     let t = token(&d);
     slot_menu(&mut d, 1, "down");
     settle(&mut d, &t);
@@ -1348,7 +1286,6 @@ fn lab_bypass() {
         &mut d,
         "One pulse at frame 64   |   Now at frame 256   |   512-frame delay",
     );
-    // Slot 1's light bypasses the echo.
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-1");
     movie.snap(
@@ -1398,8 +1335,6 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
     lab_clock(&d, &epoch, 152);
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-1");
-    // The echo of the first pass rings on through the loop point, but the
-    // hit played while the echo was bypassed never reaches it.
     let x = &x;
     let pass = |from: usize, to: usize, connected: bool| (from..to).map(move |i| (x[i], connected));
     let expected = racked(
@@ -1432,9 +1367,6 @@ fn private_loop_bypass_cancel_and_commit() {
     let wet = d.reference();
     assert!(wet[4096..8192].iter().flatten().any(|x| x.abs() > 0.00001));
     compare(&racked((0..8192).map(|i| (x[i], true))), &wet[..8192]);
-    // Like a DAW, the first pass starts at once at frame 4096 with a fresh
-    // echo. Each pass continues the echo of the one before. A cancelled
-    // audition leaves the echo and its history in place.
     let x = &x;
     let pass = || (4096..8192).map(move |i| (x[i], true));
     let looped = racked(pass().chain(pass()).chain(pass()).chain(pass()));
@@ -1453,7 +1385,6 @@ fn private_loop_bypass_cancel_and_commit() {
     compare(&pull(&mut desk, token, 4096), &looped[..4096]);
     compare(&pull(&mut desk, token, 2791), &looped[4096..6887]);
     for action in ["cancel", "commit"] {
-        // The agent auditions Probe without its echo, privately.
         desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks","probe","effects"],"value":["amp"]}]}),false).unwrap();
         assert_eq!(philoop::snapshot(&path, None).unwrap()["token"], *token);
         let result = desk
@@ -1477,8 +1408,6 @@ fn private_loop_bypass_cancel_and_commit() {
             assert_ne!(dry, wet[4096..8192]);
             compare(&pull(&mut desk, saved, 1305), &dry[2791..]);
             compare(&pull(&mut desk, saved, 4096), &dry);
-            // The musician's Mixer follows: the echo is bypassed in its
-            // slot, and its light brings it back there.
             d.wait(|a| a.song.as_ref().unwrap().token == *saved && !a.reloading);
             d.frame(vec![]);
             assert_eq!(effects(&d, "probe"), json!(["amp"]));
@@ -1512,8 +1441,6 @@ fn late_selection_refreshes_after_bypass() {
         let epoch = play_probe(&mut d);
         let full = d.reference();
         compare(&racked((0..8192).map(|i| (x[i], true))), &full[..8192]);
-        // Like a DAW, the first pass starts at once at frame 4096 with a
-        // fresh echo, and each pass continues the echo of the one before.
         let x = &x;
         let pass = || (4096..8192).map(move |i| (x[i], true));
         let looped = racked(pass().chain(pass()).chain(pass()));
@@ -1545,8 +1472,6 @@ fn late_selection_refreshes_after_bypass() {
             },
         );
         lab_clock(&d, &epoch, 4096);
-        // A bypassed echo stays out of the next pass. A reconnected one
-        // kept its history and rings on.
         compare(
             &d.pull(4096),
             if reconnect {
@@ -1589,7 +1514,6 @@ fn lab_automate() {
     settle(&mut d, &t);
     a.extend(d.pull(1024));
     lab_clock(&d, &e, 2048);
-    // Slot 2's light, off and on twice while the writer waits.
     let lock = lock_writer(&d);
     for _ in 0..2 {
         pause(&mut d);
@@ -1620,8 +1544,6 @@ fn reviewer_double() {
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
     d.pull(128);
-    // Two rides of the Kick's fader, the second held while the first
-    // waits for the writer.
     let lock = lock_writer(&d);
     drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
     let first = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap();
@@ -1648,7 +1570,6 @@ fn reviewer_double() {
     let second = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap();
     assert!(second > first);
     assert!(token(&d).ends_with(".2"));
-    // Each is its own edit, undone in turn after saving and reopening.
     d.save_song();
     for expected in [first, fixture::fader(0.76)] {
         let old = token(&d);
@@ -1666,8 +1587,6 @@ fn reviewer_double() {
 
 #[test]
 fn film_the_mixer() {
-    // A still of the Mixer in front with the fixture song playing, its
-    // meters up, for review with PHILOOP_TRACE_DIR.
     let mut d = open();
     click(&mut d, "mixer-keys");
     d.space();
@@ -1684,7 +1603,6 @@ fn film_the_mixer() {
 fn current_column_shows_3db_scale_and_follows_selected_track() {
     let mut d = open();
     let shown = texts(&mut d);
-    // C (Current) header and FL Studio's exact 3 dB scale ticks.
     for tick in ["C", "3", "0", "6", "12", "18", "24", "36", "48"] {
         assert!(
             shown.iter().any(|t| t == tick),
@@ -1693,7 +1611,6 @@ fn current_column_shows_3db_scale_and_follows_selected_track() {
     }
     let _ = at(&d, "mixer-current");
     let _ = at(&d, "mixer-meter-current");
-    // Hovering the C meter names whichever track is selected.
     click(&mut d, "mixer-kick");
     d.motion(at(&d, "mixer-meter-current"));
     let shown = texts(&mut d);
@@ -1702,7 +1619,6 @@ fn current_column_shows_3db_scale_and_follows_selected_track() {
     d.motion(at(&d, "mixer-meter-current"));
     let shown = texts(&mut d);
     assert!(shown.iter().any(|t| t.starts_with("Current (Keys) - ")));
-    // Live audio drives the currently selected track's meter.
     d.space();
     d.wait(|s| s.playing);
     d.pull(4800);
@@ -1715,7 +1631,6 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     let mut d = open();
     let before = score(&d).clone();
     click(&mut d, "mixer-keys");
-    // Place Gain into exact fixed Slot 5, leaving Slots 2..4 empty.
     let t = token(&d);
     slot_menu(&mut d, 5, "gain");
     settle(&mut d, &t);
@@ -1725,7 +1640,6 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     for empty in ["Slot 2", "Slot 3", "Slot 4"] {
         assert!(shown.iter().any(|s| s == empty), "missing {empty}");
     }
-    // Single-undo Replace in Slot 5 (gain -> lowpass).
     pause(&mut d);
     click(&mut d, "mixer-slot-menu-5");
     d.frame(vec![]);
@@ -1739,12 +1653,10 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
     assert_eq!(score(&d)["playlist"]["fx"]["lowpass"]["slot"], 4);
     assert!(score(&d)["effects"].get("gain").is_none());
-    // One undo puts Gain back in Slot 5; redo puts Lowpass back.
     undo(&mut d);
     assert_eq!(effects(&d, "keys"), json!(["colour", "gain"]));
     redo(&mut d);
     assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
-    // Per-slot wet/dry mix knob on Slot 5.
     let t = token(&d);
     drag(&mut d, "mixer-slot-mix-5", vec2(0., 80.));
     settle(&mut d, &t);
@@ -1752,12 +1664,10 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
         .as_f64()
         .unwrap();
     assert!((0.0..0.8).contains(&mix), "mix={mix}");
-    // Shift+wheel up over Slot 5 moves Lowpass to Slot 4.
     let t = token(&d);
     shift_wheel(&mut d, "mixer-slot-5", 1.0);
     settle(&mut d, &t);
     assert_eq!(score(&d)["playlist"]["fx"]["lowpass"]["slot"], 3);
-    // Number key `1` toggles Slot 1 bypass off and back on.
     let t = token(&d);
     d.key(Key::Num1, Modifiers::NONE);
     settle(&mut d, &t);
@@ -1766,13 +1676,11 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     d.key(Key::Num1, Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
-    // `Ctrl+1` solos Slot 1 (bypasses Slot 4).
     let t = token(&d);
     d.key(Key::Num1, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(effects(&d, "keys"), json!(["colour"]));
     assert_eq!(score(&d)["playlist"]["bypassed"]["lowpass"][0], "keys");
-    // `Ctrl+\`` enables all occupied slots 1..10 in one edit.
     let t = token(&d);
     d.key(Key::Backtick, Modifiers::COMMAND);
     settle(&mut d, &t);
@@ -1790,7 +1698,6 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     let before = score(&d).clone();
     let original = d.reference();
     click(&mut d, "mixer-keys");
-    // 3-band Track EQ: boost Low dB, sweep Mid Hz, adjust High width.
     let t = token(&d);
     drag(&mut d, "mixer-eq-db-0", vec2(0., -18.));
     settle(&mut d, &t);
@@ -1810,15 +1717,12 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
             > philoop_music::playlist::DEFAULT_EQ_WIDTH + 0.05
     );
     assert!(d.reference() != original);
-    // Right-click EQ curve -> Reset EQ.
     right_click(&mut d, "mixer-eq-curve");
     d.frame(vec![]);
     let t = token(&d);
     click(&mut d, "mixer-item-reset-eq");
     settle(&mut d, &t);
     assert!(score(&d)["tracks"]["keys"].get("eq").is_none());
-    // Strip DSP controls: stereo separation, reverse polarity, swap L/R,
-    // master FX enable lightbulb, and track delay samples.
     let t = token(&d);
     drag(&mut d, "mixer-sep-keys", vec2(0., -45.));
     settle(&mut d, &t);
@@ -1829,7 +1733,6 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     assert_eq!(score(&d)["tracks"]["keys"]["swap_stereo"], true);
     clicks(&mut d, "mixer-fx-enable-keys");
     assert_eq!(score(&d)["tracks"]["keys"]["fx_enabled"], false);
-    // Delay menu: 10 ms = 480 samples at 48 kHz.
     click(&mut d, "mixer-delay-keys");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1837,14 +1740,12 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     click(&mut d, "mixer-delay-10ms");
     settle(&mut d, &t);
     assert_eq!(score(&d)["tracks"]["keys"]["delay_samples"], 480);
-    // Live monitor output matches a fresh reference render sample for sample.
     let reference = d.reference();
     assert!(reference != original);
     d.space();
     d.wait(|s| s.playing);
     compare(&d.pull(4800), &reference[..4800]);
     d.space();
-    // Reset track to default from strip right-click menu.
     right_click(&mut d, "mixer-keys");
     d.frame(vec![]);
     let t = token(&d);
@@ -1868,7 +1769,6 @@ fn exclusive_solo_toggles_off_from_button_right_click_and_key() {
     let mut d = open();
     let original = d.reference();
 
-    // 1. Exclusive click on S solos Snare; clicking S again turns solo off.
     let t = token(&d);
     click(&mut d, "mixer-solo-snare");
     settle(&mut d, &t);
@@ -1882,7 +1782,6 @@ fn exclusive_solo_toggles_off_from_button_right_click_and_key() {
     );
     compare(&hear(&mut d), &original[..8192]);
 
-    // 2. Right-click on mute light solos exclusively; second right-click unsolos.
     let t = token(&d);
     right_click(&mut d, "mixer-mute-snare");
     settle(&mut d, &t);
@@ -1895,7 +1794,6 @@ fn exclusive_solo_toggles_off_from_button_right_click_and_key() {
         "second right-click on Mixer mute light should unsolo"
     );
 
-    // 3. Pressing S key on selected track solos exclusively; pressing S again unsolos.
     click(&mut d, "mixer-snare");
     let t = token(&d);
     d.key(Key::S, Modifiers::NONE);
@@ -1909,8 +1807,6 @@ fn exclusive_solo_toggles_off_from_button_right_click_and_key() {
         "second S keypress in Mixer should unsolo"
     );
 
-    // 4. With two tracks soloed via Ctrl+click, exclusive click narrows to one,
-    // then a second exclusive click unsolos all.
     let t = token(&d);
     click(&mut d, "mixer-solo-snare");
     settle(&mut d, &t);
@@ -1951,7 +1847,6 @@ fn delay_dialog_closes_when_target_track_is_deleted() {
         shows(&mut d, "Track delay (samples)"),
         "custom delay dialog should open"
     );
-    // Delete snare while the delay dialog is open.
     let t = token(&d);
     d.app.fl_edit(json!({"op":"delete_track","track":"snare"}));
     settle(&mut d, &t);
@@ -1960,7 +1855,6 @@ fn delay_dialog_closes_when_target_track_is_deleted() {
         !shows(&mut d, "Track delay (samples)"),
         "delay dialog must close when its track is deleted"
     );
-    // Pressing Enter afterwards must not send a failing edit for deleted snare.
     d.key(Key::Enter, Modifiers::NONE);
     saved(&mut d);
     assert!(d.app.unconfirmed.is_empty());
@@ -1970,7 +1864,6 @@ fn delay_dialog_closes_when_target_track_is_deleted() {
 #[test]
 fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
     let mut d = open();
-    // Create a bus and send Keys to it so send, EQ and FX-mix controls are all live on Keys.
     let t = token(&d);
     d.app
         .fl_edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
@@ -1986,7 +1879,6 @@ fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
         ("track_eq", "mixer-eq-db-0", vec2(0., -18.)),
         ("effect_mix", "mixer-slot-mix-1", vec2(0., 70.)),
     ] {
-        // Hold SQLite writer lock so the ride's save stays in flight when Space is pressed.
         let lock = lock_writer(&d);
         drag(&mut d, probe, delta);
         assert!(

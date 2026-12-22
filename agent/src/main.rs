@@ -1,4 +1,3 @@
-//! One trusted local caller per invocation. No TCP server and no audio device.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {

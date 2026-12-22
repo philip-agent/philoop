@@ -3,8 +3,6 @@
 use super::*;
 use std::{io::ErrorKind, path::Component, time::SystemTime};
 
-// Remove manifests before their contents. Unknown top-level files and incomplete
-// publication directories are outside the managed namespace.
 const KINDS: [&str; 5] = ["runs", "objects", "chunks", "projects", "assets"];
 const FORMAT: &[u8] = b"philoop.store/1";
 pub(super) const MARKER: &str = ".philoop.lock";
@@ -37,8 +35,8 @@ pub(super) fn plain(path: &Path, directory: bool) -> Result<Option<fs::Metadata>
     Ok(Some(meta))
 }
 
-// Inspect raw prefixes before eliminating '..'. A missing prefix must never
-// conceal a symlink that becomes reachable only after normalization.
+// SAFETY: Inspect raw prefixes before eliminating '..'. A missing prefix must never
+//   conceal a symlink that becomes reachable only after normalization.
 pub(super) fn directory(path: &Path) -> Result<PathBuf> {
     let absolute = std::env::current_dir()?.join(path);
     ensure!(absolute.is_absolute(), "expected absolute store path");
@@ -55,9 +53,9 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf> {
             }
             Component::Normal(_) => {
                 result.push(part);
-                // macOS hands out /var/folders/... for temporary work. Only
-                // translate the two system links, checking every real prefix
-                // and still refusing links inside the selected project.
+                // EXTERNAL: macOS hands out /var/folders/... for temporary work. Only
+                //   translate the two system links, checking every real prefix
+                //   and still refusing links inside the selected project.
                 #[cfg(target_os = "macos")]
                 if (result == Path::new("/var") || result == Path::new("/tmp"))
                     && result.is_symlink()
@@ -82,7 +80,7 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf> {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Identity {
     File(u64, u128),
-    // Some filesystems report zero when no stable index is available.
+    // EXTERNAL: Some filesystems report zero when no stable index is available.
     Path(PathBuf),
 }
 
@@ -110,14 +108,14 @@ pub(super) fn identity(file: &fs::File) -> Result<(u64, u128, u64)> {
     let handle = file.as_raw_handle();
     let mut data = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the borrowed file keeps this handle valid, and each output
-    // points to a writable structure of the requested Windows type.
+    //   points to a writable structure of the requested Windows type.
     if unsafe { GetFileInformationByHandle(handle, &mut data) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     let links = u64::from(data.nNumberOfLinks);
     let mut id = FILE_ID_INFO::default();
-    // Prefer 128-bit identifiers on ReFS. Older filesystems have only the
-    // index returned by GetFileInformationByHandle.
+    // EXTERNAL: Prefer 128-bit identifiers on ReFS. Older filesystems have only the
+    //   index returned by GetFileInformationByHandle.
     let ok = unsafe {
         GetFileInformationByHandleEx(
             handle,
@@ -214,7 +212,6 @@ impl std::ops::Deref for Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // If this fails, closing still releases the lock once the last copy goes.
         let _ = self.0.unlock();
     }
 }
@@ -678,8 +675,6 @@ impl<'a> Scan<'a> {
     }
 
     fn remove(&self, guard: &fs::File) -> Result<()> {
-        // Revalidate all managed names and file identities before the first
-        // removal. Never use a recursive delete or remove an unscanned path.
         directory(self.root)?;
         ensure!(
             discover(self.root)? == self.entries,
@@ -782,9 +777,9 @@ mod tests {
         Ok(())
     }
 
-    // On macOS and Linux a process that another thread starts holds a copy of
-    // every open descriptor until its program loads. The copy must not keep
-    // the store locked once the job that locked it lets go.
+    // EXTERNAL: On macOS and Linux a process that another thread starts holds a copy of
+    //   every open descriptor until its program loads. The copy must not keep
+    //   the store locked once the job that locked it lets go.
     #[test]
     fn a_released_store_is_free_while_a_copy_of_its_lock_lives_on() -> Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -23,14 +23,10 @@ struct Shared {
     read: AtomicU64,
     write: AtomicU64,
     size: AtomicU64,
-    // Total device frames replaced by silence after arming.
     underrun: AtomicU64,
-    // Nonzero once the OS refused real-time scheduling for the device thread.
     denied: AtomicU64,
-    // Where the latest start begins, once a request's worth of it is
-    // queued. The device skips the audio queued before it.
     skip: AtomicU64,
-    // The latest start the device skipped to, stored before its read head.
+    // SAFETY: The latest start the device skipped to, stored before its read head.
     jumped: AtomicU64,
     samples: [[AtomicU64; 2]; CAP],
 }
@@ -39,9 +35,7 @@ pub(super) struct Link {
     name: String,
     ptr: *mut Shared,
     busy: AtomicBool,
-    // Frames queued while playing. Zero until a producer starts.
     lead: AtomicUsize,
-    // The read and write heads where the producer last chose to wait.
     #[cfg(test)]
     settled: [AtomicU64; 2],
     #[cfg(unix)]
@@ -50,8 +44,8 @@ pub(super) struct Link {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 // SAFETY: naturally aligned shared pages contain only atomic words. All
-// bit patterns including zero are valid and the address stays mapped until
-// the final local Arc drops. Neither process ever stores a pointer there.
+//   bit patterns including zero are valid and the address stays mapped until
+//   the final local Arc drops. Neither process ever stores a pointer there.
 unsafe impl Send for Link {}
 unsafe impl Sync for Link {}
 impl Link {
@@ -61,8 +55,6 @@ impl Link {
     pub(super) fn fence(&self, next: u64) {
         self.data().epoch.fetch_max(next, SeqCst);
     }
-    /// Queued frames the producer maintains: the largest request plus two
-    /// blocks, and at least the lead while a route plays.
     fn target(&self, size: usize, block: usize, playing: bool) -> usize {
         let lead = if playing { self.lead.load(SeqCst) } else { 0 };
         (size + 2 * block).max(lead)
@@ -70,13 +62,11 @@ impl Link {
     pub(super) fn burst(&self, block: usize) -> usize {
         let size = self.data().size.load(SeqCst).min(CAP as u64) as usize;
         if self.data().read.load(SeqCst) == 0 {
-            // An accepted Start can precede the first device request.
-            // Allow any initial fill that fits in this ring.
             CAP / block * block
         } else {
-            // Pin the playing lead. The final block can straddle the ring
-            // boundary. Its tail stays in the producer's buffer but needs
-            // source pages now.
+            // SAFETY: Pin the playing lead. The final block can straddle the ring
+            //   boundary. Its tail stays in the producer's buffer but needs
+            //   source pages now.
             self.target(size, block, true)
                 .min(CAP)
                 .next_multiple_of(block)
@@ -97,7 +87,7 @@ impl Link {
         use windows_sys::Win32::{Foundation::*, System::Memory::*};
         let key: Vec<u16> = name.encode_utf16().chain([0]).collect();
         // SAFETY: NUL-terminated key, paging-file backed region. Keep a
-        // named handle open so a subsequently launched child can attach.
+        //   named handle open so a subsequently launched child can attach.
         unsafe {
             let handle = if create {
                 CreateFileMappingW(
@@ -142,7 +132,7 @@ impl Link {
     fn map(name: String, create: bool) -> Result<Self> {
         let key = std::ffi::CString::new(format!("/{name}"))?;
         // SAFETY: the owner creates an exclusive zero-filled mapping. The
-        // child checks its length before mapping, never resizes it.
+        //   child checks its length before mapping, never resizes it.
         unsafe {
             let flags = libc::O_RDWR
                 | if create {
@@ -162,9 +152,9 @@ impl Link {
                     libc::shm_unlink(key.as_ptr());
                 }
             });
-            // Darwin reports a POSIX shared memory object's length rounded
-            // up to the host page size. Keep the exact length check on both
-            // ends, without assuming the same page size on Intel and Arm.
+            // EXTERNAL: Darwin reports a POSIX shared memory object's length rounded
+            //   up to the host page size. Keep the exact length check on both
+            //   ends, without assuming the same page size on Intel and Arm.
             let extent = SIZE;
             #[cfg(target_os = "macos")]
             let extent = {
@@ -274,12 +264,9 @@ impl Receiver {
         let epoch = d.epoch.load(SeqCst);
         let read = d.read.load(SeqCst);
         let frames = (out.len() / 2) as u64;
-        // The integer converter may split a single request. Budget for
-        // the entire callback, not only its final conversion fragment.
+        // SAFETY: The integer converter may split a single request. Budget for
+        //   the entire callback, not only its final conversion fragment.
         if starts {
-            // Learn one complete request before consuming the ring. Keep
-            // every fragment of a startup callback silent, outside the
-            // stream clock. Once armed, a shortage is always counted.
             if self.priming && self.request > 0 && d.write.load(SeqCst) >= self.request {
                 self.priming = false;
             }
@@ -294,9 +281,6 @@ impl Receiver {
             }
             return;
         }
-        // Play, a seek or a preview renders after the audio already queued.
-        // Skip to it at a request's first fragment once it covers the
-        // largest request, so it is heard at once.
         let skip = d.skip.load(SeqCst);
         let read = if starts
             && skip > read
@@ -308,8 +292,6 @@ impl Receiver {
             read
         };
         if d.write.load(SeqCst).saturating_sub(read) < frames {
-            // Play silence and keep the queued audio for the next request,
-            // as a DAW does after an overload.
             d.underrun.fetch_add(frames, SeqCst);
             return;
         }
@@ -323,7 +305,6 @@ impl Receiver {
     }
 }
 
-/// Frames whose peaks share a slot in `Heard`.
 const GROUP: u64 = 512;
 
 /// The peaks of rendered blocks, held until the device has played their
@@ -342,9 +323,6 @@ struct Slot {
 }
 impl Heard {
     fn new() -> Self {
-        // Filled slots for the ring and the rest of a block retained across
-        // its boundary, the one filling, and spares for starts among them.
-        // Preallocate every peak array so rendering never allocates.
         let cap = CAP / GROUP as usize + 8;
         let free = (0..cap)
             .map(|_| vec![[0.; 2]; MAX_BUSES].into_boxed_slice())
@@ -380,8 +358,6 @@ impl Heard {
             *p = [p[0].max(l), p[1].max(r)];
         });
     }
-    /// The device has consumed every frame before `read`. Hand their
-    /// peaks to the meters, unless Stop has since silenced them.
     fn consume(&mut self, read: u64, epoch: u64, meters: &driver::Peaks) {
         while let Some(slot) = self.queue.front().filter(|s| s.span[1] <= read) {
             if slot.epoch == Some(epoch) {
@@ -394,8 +370,6 @@ impl Heard {
             }
         }
     }
-    /// The device skipped to a start at `to`. What it skipped never
-    /// reaches the meters.
     fn skip(&mut self, to: u64) {
         while self.queue.front().is_some_and(|s| s.span[1] <= to) {
             if let Some(slot) = self.queue.pop_front() {
@@ -517,22 +491,15 @@ fn start_with(
         .name("philoop-output".into())
         .spawn(move || {
             let _guard = scopeguard::guard((), |_| feedback.failed.store(true, SeqCst));
-            // Render with real-time priority, like a DAW's audio thread. A
-            // refusal keeps normal scheduling and shows in status.
             let promoted = promote(block, rate);
             let d = lease.data();
             let mut last = 0;
             let mut progress = Instant::now();
             let mut applied = feedback.read();
             let mut tail = block;
-            // Device frames replaced by silence and the shortages behind them.
             let (mut silent, mut dropouts) = (0, 0);
             let mut realtime = None;
-            // Where the latest start begins, until the device may skip to
-            // it, and then until it has.
             let (mut cut, mut skipped) = (None, None);
-            // Each consumed block replaces the applied snapshot. Overlay what
-            // only this thread observes.
             let publish = |applied: &(Status, u64), silent: u64, dropouts: u64, realtime: bool| {
                 let mut s = applied.0;
                 s.gaps += silent;
@@ -549,9 +516,6 @@ fn start_with(
                     let current = d.epoch.load(SeqCst);
                     while replies.front().is_some_and(|(s, _, _)| s.clock <= read) {
                         let (mut state, started, played_epoch) = replies.pop_front().unwrap();
-                        // A stopped renderer can still carry a speculative
-                        // position from before the fence. Only an accepted
-                        // start in this epoch can move the consumed head.
                         if played_epoch != Some(current) {
                             state.playing = false;
                             state.position = applied.0.position;
@@ -566,27 +530,22 @@ fn start_with(
                         applied.0.epoch = current;
                         applied.0.playing = false;
                     }
-                    // What the device skipped to reach a start never
-                    // reaches the meters.
                     if let Some(at) = skipped.filter(|&at| read >= at) {
                         if d.jumped.load(SeqCst) == at {
                             heard.skip(at);
                         }
                         skipped = None;
                     }
-                    // Before the status, so a reader that sees this clock
-                    // finds its peaks.
+                    // SAFETY: Before the status, so a reader that sees this clock
+                    //   finds its peaks.
                     heard.consume(read, current, &feedback.peaks);
                     changed = true;
                 }
-                // Load the shortage total before the request size. The
-                // receiver stores them in the opposite order.
+                // SAFETY: Load the shortage total before the request size. The
+                //   receiver stores them in the opposite order.
                 let underrun = d.underrun.load(SeqCst);
                 let size = d.size.load(SeqCst);
                 let now = promoted.is_some() && d.denied.load(SeqCst) == 0;
-                // The initial fill can contain only whole render blocks and
-                // no refill can exceed the ring. Fail such a request instead
-                // of leaving the device silent.
                 let limit = if read == 0 { CAP / block * block } else { CAP };
                 if size > limit as u64 {
                     applied.0.gaps += size;
@@ -597,8 +556,6 @@ fn start_with(
                     publish(&applied, silent, dropouts, now);
                     break;
                 }
-                // A shortage played silence and kept the queued audio. Count
-                // it and keep playing. The callbacks show the helper is alive.
                 if underrun != silent {
                     silent = underrun;
                     dropouts += 1;
@@ -617,10 +574,6 @@ fn start_with(
                 {
                     break;
                 }
-                // Take commands as they arrive. A start renders at once,
-                // after the audio already queued, and once a request's
-                // worth of it is ready the device skips to it. So Play, a
-                // seek or a preview is heard at the next request.
                 if e.horizon.pending() {
                     e.accept();
                 }
@@ -640,13 +593,10 @@ fn start_with(
                         (cut, skipped) = (None, Some(at));
                     }
                 }
-                // Keep the lead after the start the device skips to.
                 let head = cut.or(skipped).map_or(read, |at: u64| at.max(read));
                 let ahead = write.saturating_sub(head);
                 let target = lease.target(size as usize, block, e.state.playing) as u64;
                 if tail < block && available > 0 {
-                    // Retain the rest of a rendered block across a ring
-                    // boundary. Its status is consumed only at block end.
                     let end = (tail + available).min(block);
                     enqueue(d, e.state.epoch, &buf[tail..end]);
                     tail = end;
@@ -654,9 +604,6 @@ fn start_with(
                 {
                     let begin = Instant::now();
                     if !e.device_block(&mut buf, lease.burst(block)) {
-                        // No PCM was committed. Poll the independent page
-                        // service alongside Stop, new commands, and genuine
-                        // receiver underruns, exactly as for a full ring.
                         thread::sleep(Duration::from_micros(250));
                         continue;
                     }
@@ -722,7 +669,6 @@ fn shortage_inserts_silence_and_resumes_with_the_queued_audio() {
     assert_eq!(block, [0.; 6]);
     assert_eq!(parent.data().read.load(SeqCst), 0);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);
-    // A refill arrives late. Nothing queued before the gap is lost.
     enqueue(parent.data(), 0, &[[0.25; 2]]);
     child.consume(&mut block, true);
     assert_eq!(block, [0.5, 0.5, 0.75, 0.75, 0.25, 0.25]);
@@ -764,7 +710,6 @@ fn held_peaks_cover_the_ring_at_any_block_size_without_growing() -> Result<()> {
         let mut heard = Heard::new();
         let capacity = heard.queue.capacity();
         let mut buf = vec![[0.; 2]; block];
-        // A full ring and a block kept back, all ahead of the device.
         while e.state.clock < (CAP + block) as u64 {
             e.process(&mut buf);
             heard.render(&mut e, block);
@@ -780,9 +725,6 @@ fn held_peaks_cover_the_ring_at_any_block_size_without_growing() -> Result<()> {
     Ok(())
 }
 
-// Spawn the real test executable as a sink, without opening a device. In
-// particular, a view still live in the parent is not proof that the child
-// can open the same named mapping after startup.
 #[test]
 fn cross_process_cutoff() -> Result<()> {
     const KEY: &str = "PHILOOP_TEST_OUTPUT_LINK";

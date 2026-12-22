@@ -1,14 +1,8 @@
-//! The browser through the real frame: agent sessions under Agents, sounds
-//! and effects under Categories loaded by a double-click or a drag onto a
-//! window, folders added to Places with their samples, the current
-//! project, search, files dropped on it and what it keeps for the next
-//! launch.
 use super::pages::{at, click, double_click, menu, saved};
 use super::*;
 use crate::fl::Label;
 use crate::windows::Win;
 
-/// Every text the next frame paints.
 fn texts(d: &mut Desktop) -> Vec<String> {
     d.frame_output(vec![], false)
         .shapes
@@ -24,8 +18,6 @@ fn shows(d: &mut Desktop, text: &str) -> bool {
     texts(d).iter().any(|t| t == text)
 }
 
-/// Whether the browser paints the text, as other windows show the same
-/// names.
 fn lists(d: &mut Desktop, text: &str) -> bool {
     let browser = d.app.fl.browser.rect;
     d.frame_output(vec![], false).shapes.iter().any(|s| {
@@ -41,7 +33,6 @@ fn data_of(a: &Studio) -> &bridge::Pages {
     a.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-/// A short stereo WAV at the song's rate.
 fn wav(path: &std::path::Path) {
     std::fs::write(
         path,
@@ -83,7 +74,6 @@ fn right_click(d: &mut Desktop, key: &str) {
     d.check();
 }
 
-/// A reply that ran, as the harness would report it.
 fn answered(d: &mut Desktop, request: &str, reply: &str) {
     d.app
         .agent
@@ -97,8 +87,6 @@ fn answered(d: &mut Desktop, request: &str, reply: &str) {
     });
 }
 
-/// Synthetic harness catalog for exercising the New session modal without
-/// relying on local installations.
 fn sample_catalog() -> bridge::Catalog {
     bridge::Catalog {
         items: vec![
@@ -158,7 +146,6 @@ fn sample_catalog() -> bridge::Catalog {
 #[test]
 fn agent_sessions_live_under_agents_with_their_own_drafts() {
     let mut d = super::untitled::launch();
-    // Launch starts on Instruments with zero sessions and no empty chat UI.
     assert_eq!(d.app.fl.browser.label, Label::Instruments);
     assert!(d.app.agent.sessions().is_empty());
     assert!(d.app.agent.shown().is_none());
@@ -172,16 +159,12 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
         .count();
     assert_eq!(sidebar_new, 1, "expected one New session row in sidebar");
 
-    // Clicking New session opens the configuration modal without creating a
-    // session. Clicking outside on the backdrop dismisses it cleanly (and
-    // closes any open inner popover first without dismissing the modal).
     click(&mut d, "browser-new-session");
     assert!(d.app.dialog == Dialog::NewSession);
     assert!(d.app.agent.sessions().is_empty());
     assert_eq!(d.app.fl.browser.label, Label::Instruments);
     d.wait(|a| !a.bridge.unsettled());
     d.frame(vec![]);
-    // Click outside dismisses the modal.
     let outside = pos2(40., 40.);
     d.motion(outside);
     d.button(outside, true);
@@ -190,8 +173,6 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert!(d.app.dialog == Dialog::None);
     assert!(d.app.agent.sessions().is_empty());
 
-    // Opening the inner Harness popover and clicking outside closes ONLY the
-    // popover first; a second click outside dismisses the modal.
     click(&mut d, "browser-new-session");
     d.frame(vec![]);
     click(&mut d, "new-session-harness");
@@ -214,14 +195,10 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert!(d.app.agent.sessions().is_empty());
     assert_eq!(d.app.fl.browser.label, Label::Instruments);
 
-    // Creating a session from the modal picks harness, model and reasoning
-    // effort inside the unified Harness popover, lists it under Agents and
-    // opens its chat UI.
     d.wait(|a| !a.bridge.unsettled());
     d.app.agent.detected(sample_catalog());
     click(&mut d, "browser-new-session");
     d.frame(vec![]);
-    // Closed trigger shows only the harness name, not the model/effort summary.
     assert!(!shows(&mut d, "·  Gemini Helium  ·  High"));
     click(&mut d, "new-session-harness");
     d.frame(vec![]);
@@ -233,8 +210,6 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     click(&mut d, "new-session-effort-xhigh");
     d.frame(vec![]);
     assert!(shows(&mut d, "·  Gemini Neon  ·  XHigh"));
-    // Esc closes the unified popover first without dismissing the modal,
-    // hiding the model/effort summary again.
     d.key(Key::Escape, Modifiers::NONE);
     d.frame(vec![]);
     assert!(d.app.dialog == Dialog::NewSession);
@@ -255,14 +230,10 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
         "Tighten the kick\nand the snare",
         "The kick is tighter.",
     );
-    // Once a message is sent, the session goes by its first message.
     assert!(shows(&mut d, "Tighten the kick"));
     assert!(shows(&mut d, "The kick is tighter."));
     d.app.agent.write("And brighter");
 
-    // Creating a second session via search inside the unified popover, a
-    // different effort and a custom name leaves the first session's provider,
-    // conversation and draft intact.
     click(&mut d, "browser-new-session");
     d.frame(vec![]);
     click(&mut d, "new-session-harness");
@@ -292,7 +263,6 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert_eq!(second_provider.effort, "low");
     d.app.agent.write("Round the bass");
 
-    // Switching back shows the first session with its own provider and draft.
     click(&mut d, &format!("browser-session-{first}"));
     assert_eq!(d.app.agent.draft(), ("And brighter", 2));
     assert_eq!(
@@ -300,16 +270,12 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
         "agy"
     );
     assert!(shows(&mut d, "The kick is tighter."));
-    // Choosing a category leaves the session; clicking its row brings it back.
     click(&mut d, "browser-audio effects");
     assert!(!shows(&mut d, "Send"));
     click(&mut d, &format!("browser-session-{second}"));
     assert_eq!(d.app.agent.shown().unwrap().id, second);
     assert_eq!(d.app.agent.draft(), ("Round the bass", 0));
 
-    // Offline (file-only) sessions can be created even without a harness,
-    // including via Ctrl+Enter without focusing a text field (windows behind
-    // the modal must not steal Ctrl+Enter).
     click(&mut d, "browser-new-session");
     d.frame(vec![]);
     click(&mut d, "new-session-harness");
@@ -324,7 +290,6 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert!(d.app.agent.shown().unwrap().provider.is_none());
     assert!(shows(&mut d, "Offline session"));
 
-    // Deleting sessions removes them; deleting the last returns to Instruments.
     for id in [third, second] {
         right_click(&mut d, &format!("browser-session-{id}"));
         click(&mut d, &format!("browser-delete-session-{id}"));
@@ -339,7 +304,6 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert_eq!(d.app.fl.browser.label, Label::Instruments);
     assert!(!shows(&mut d, "Send"));
 
-    // Another song starts with no sessions on Instruments.
     d.app.create_session("Temp".into(), None);
     d.frame(vec![]);
     assert_eq!(d.app.fl.browser.label, Label::Session);
@@ -511,8 +475,6 @@ fn pact_and_sampler_drops_replace_only_the_instrument_and_respect_track_kind() {
     }
 }
 
-/// Stop after the worker's last epoch check, before the engine admits the
-/// start. Inspection runs on the same queue, after the worker sends replies.
 fn interrupt_start(
     d: &mut Desktop,
     start: impl FnOnce(&mut Desktop),
@@ -604,25 +566,19 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    // Add folder… asks for a folder, here the probe, and shows it.
     d.app.probes.folder_path = Some(library.path().to_owned());
     click(&mut d, "browser-add-folder");
     assert_eq!(
         d.app.fl.browser.label,
         Label::Folder(library.path().to_owned())
     );
-    // Its folders, then its audio files, without their extensions. Files
-    // Philoop can't load stay out, as FL Studio's browser hides them.
     assert!(shows(&mut d, "Loops") && shows(&mut d, "Kick 808"));
     assert!(!shows(&mut d, "Notes") && !shows(&mut d, "Beat"));
     click(&mut d, "browser-item-Loops");
     assert!(shows(&mut d, "Beat"));
-    // A click previews a sample while the song is stopped.
     click(&mut d, "browser-item-Kick 808.wav");
     assert!(d.app.playing && d.app.playing_file);
     d.app.stop();
-    // Finish the preview click before starting a separate double-click.
-    // A preview can still be settling when the file edit is queued.
     let ctx = d.app.ctx.clone();
     let next_click =
         ctx.input(|i| i.time) + ctx.options(|o| o.input_options.max_double_click_delay);
@@ -686,7 +642,6 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
     undo(&mut d);
     undo(&mut d);
 
-    // Remove from sidebar forgets the folder and leaves it as it was.
     right_click(&mut d, "browser-folder-0");
     click(&mut d, "browser-remove-folder-0");
     assert!(d.app.fl.browser.folders.is_empty());
@@ -696,7 +651,6 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(after, before);
-    // A missing folder stays listed and says so.
     let gone = library.path().join("Gone");
     d.app.add_place(gone.clone());
     assert!(shows(&mut d, "This folder is missing"));
@@ -714,14 +668,12 @@ fn the_current_project_lists_tracks_and_changes() {
     assert_eq!(d.app.fl.track, "pad");
     double_click(&mut d, "browser-track-pad");
     assert!(d.app.fl.windows.is_visible(&Win::Instrument("pad".into())));
-    // Changes lists this session's edits, newest first.
     assert!(shows(&mut d, "Edits to this song will appear here."));
     let t = super::pages::token(&d);
     d.app
         .fl_edit(json!({"op":"track","track":"pad","gain":0.5}));
     super::pages::settle(&mut d, &t);
     assert!(shows(&mut d, "Local edit"));
-    // A group folds.
     click(&mut d, "browser-item-Tracks");
     assert!(!lists(&mut d, "Kick"));
 }
@@ -737,8 +689,6 @@ fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
     answered(&mut d, "Make the sampler punchier", "Done.");
-    // Ctrl+F puts the keys in the search field, even with the browser
-    // hidden.
     d.key(Key::F8, Modifiers::ALT);
     assert!(!d.app.fl.browser.visible());
     d.key(Key::F, Modifiers::COMMAND);
@@ -746,9 +696,6 @@ fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
     assert!(d.app.fl.browser.visible());
     d.frame(vec![Input::Text("sampler".into())]);
     assert_eq!(d.app.fl.browser.search, "sampler");
-    // It finds the session, the Sampler category, the song's Sampler track
-    // and, once the folders are read, the sample deep in Places, each with
-    // where it is from.
     d.wait(|a| a.fl.browser.search == "sampler" && !a.opening());
     let start = Instant::now();
     while !shows(&mut d, "Sampler Room") {
@@ -766,16 +713,13 @@ fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
         assert!(shows(&mut d, text), "{text}");
     }
     assert!(!shows(&mut d, "Lowpass"));
-    // A found item loads as it would from its label.
     double_click(&mut d, "browser-item-Sampler");
     d.wait(|a| !a.pending() && data_of(a).view.tracks.len() == 2);
-    // Esc in the field clears the search, and the label shows again.
     click(&mut d, "browser-search");
     d.key(Key::Escape, Modifiers::NONE);
     d.frame(vec![]);
     assert!(d.app.fl.browser.search.is_empty());
     assert!(!shows(&mut d, "Sampler Room"));
-    // A found session shows when clicked.
     let session = d.app.agent.shown().unwrap().id;
     d.app.create_session("Other".into(), None);
     d.frame(vec![]);
@@ -797,12 +741,9 @@ fn files_dropped_on_the_browser_join_the_session_or_places() {
     let folder = tempfile::tempdir().unwrap();
     let browser = d.app.fl.browser.rect;
     let inside = pos2(browser.right() - 60., browser.center().y);
-    // Audio dropped on the shown session joins its message.
     d.files(Some(inside), std::slice::from_ref(&take), true);
     d.frame(vec![]);
     assert_eq!(d.app.agent.notes().len(), 1);
-    // A folder dropped on the browser joins Places, as in FL Studio and
-    // Ableton, and shows.
     d.files(Some(inside), &[folder.path().to_owned()], true);
     d.frame(vec![]);
     assert_eq!(d.app.fl.browser.folders, [folder.path().to_owned()]);
@@ -810,12 +751,10 @@ fn files_dropped_on_the_browser_join_the_session_or_places() {
         d.app.fl.browser.label,
         Label::Folder(folder.path().to_owned())
     );
-    // With a folder shown, audio dropped there attaches nothing.
     d.files(Some(inside), std::slice::from_ref(&take), true);
     d.frame(vec![]);
     click(&mut d, &format!("browser-session-{session}"));
     assert_eq!(d.app.agent.notes().len(), 1);
-    // A drop the system gave no position joins the shown session.
     d.files(None, std::slice::from_ref(&take), true);
     d.frame(vec![]);
     assert_eq!(d.app.agent.notes().len(), 2);
@@ -845,8 +784,6 @@ fn the_browser_keeps_its_places_width_and_label_across_launches() {
     let mut d = start(home.path());
     d.app.probes.folder_path = Some(library.path().to_owned());
     click(&mut d, "browser-add-folder");
-    // Dragging the browser's right edge widens it, and the line between its
-    // panes widens the sidebar.
     let width = d.app.fl.browser.rect.width();
     let edge = at(&d, "browser-edge");
     drag(&mut d, edge, edge + vec2(60., 0.));
@@ -864,7 +801,6 @@ fn the_browser_keeps_its_places_width_and_label_across_launches() {
         at(&again, "browser-split").x - again.app.fl.browser.rect.left(),
         sidebar
     );
-    // VIEW › Default layout puts the browser back as it first was.
     menu(&mut again, "VIEW", "default-layout");
     again.frame(vec![]);
     assert_eq!(again.app.fl.browser.rect.width(), width);
@@ -896,21 +832,16 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     let edge = at(&d, "browser-edge");
     let y = edge.y;
 
-    // Drag left past minimum width (300): it snaps and holds at 300 until
-    // crossing half of minimum width (150), where it collapses to the left
-    // rail and widens the workspace.
     d.motion(edge);
     d.button(edge, true);
     d.motion(pos2(360., y));
     d.frame(vec![]);
     assert!(!d.app.fl.browser.collapsed);
     assert_eq!(d.app.fl.browser.rect.width(), 360.);
-    // Past minimum width (300) but above half (150): snapped at 300.
     d.motion(pos2(220., y));
     d.frame(vec![]);
     assert!(!d.app.fl.browser.collapsed);
     assert_eq!(d.app.fl.browser.rect.width(), 300.);
-    // Past half of minimum width (150): collapses to the thin left rail.
     d.motion(pos2(120., y));
     d.frame(vec![]);
     assert!(d.app.fl.browser.collapsed);
@@ -919,8 +850,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     assert!(!shows(&mut d, "Audio effects"));
     let expanded = d.app.fl.playlist_rect;
     assert!(expanded.left() < beside.left() && expanded.width() > beside.width());
-    // Reversing right within the same drag snaps back open at 300, then
-    // grows smoothly past 300.
     d.motion(pos2(200., y));
     d.frame(vec![]);
     assert!(!d.app.fl.browser.collapsed);
@@ -932,7 +861,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     d.frame(vec![]);
     assert!(d.app.fl.browser.collapsed);
 
-    // A WAV dropped on the thin collapsed rail is ignored.
     let take = d.dir.path().join("Rail.wav");
     wav(&take);
     d.files(
@@ -943,15 +871,11 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     d.frame(vec![]);
     assert!(d.app.agent.notes().is_empty());
 
-    // Collapsed state survives a restart.
     drop(d);
     let mut again = start(home.path());
     assert!(again.app.fl.browser.collapsed);
     assert!(again.app.fl.browser.rect.width() <= 36.);
 
-    // Right-clicking the collapsed rail toggles back to the pre-collapse
-    // width, and right-clicking again collapses it back, as FL Studio's
-    // "Right-click: Alternate size" does.
     right_click(&mut again, "browser-edge");
     assert!(!again.app.fl.browser.collapsed);
     assert_eq!(again.app.fl.browser.rect.width(), initial);
@@ -959,8 +883,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
 
-    // Dragging right from the collapsed rail stays collapsed below 150,
-    // snaps open at 300 past 150, and resizes smoothly past 300.
     let rail = at(&again, "browser-edge");
     again.motion(rail);
     again.button(rail, true);
@@ -978,8 +900,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     again.frame(vec![]);
     assert_eq!(again.app.fl.browser.rect.width(), 380.);
 
-    // Right-clicking after dragging out from collapsed collapses it again;
-    // then Alt+F8 and Ctrl+F both bring a collapsed browser back open.
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
     again.key(Key::F8, Modifiers::ALT);
@@ -992,7 +912,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     again.frame(vec![]);
     assert!(again.app.fl.browser.visible());
     assert_eq!(again.app.fl.browser.rect.width(), 380.);
-    // VIEW › Default layout resets collapsed and width.
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
     menu(&mut again, "VIEW", "default-layout");
@@ -1003,9 +922,6 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
 
 #[test]
 fn film_the_browser() {
-    // Stills of the browser for review, with PHILOOP_TRACE_DIR: a session
-    // with a reply, Audio effects, the fixture song's current project, a
-    // Places folder and a search.
     let mut d = super::pages::open();
     d.app.create_session(String::new(), None);
     d.frame(vec![]);

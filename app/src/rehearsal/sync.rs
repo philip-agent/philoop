@@ -1,4 +1,3 @@
-//! A peer's committed score remains authoritative even if playback rejects it.
 use super::*;
 
 impl Desktop {
@@ -28,14 +27,11 @@ impl Desktop {
         self.wait(|app| !app.reloading && app.song.as_ref().unwrap().token.ends_with(&suffix));
     }
 
-    /// Like FL Studio, the song plays on through the peer's change, from
-    /// `from` where it was, as the repaired song.
     fn plays_on_repaired(&mut self, from: usize, mono_end: usize) {
         assert!(self.app.playing && self.inspect(|s| s.prepared()));
         let heard = self.pull(512 - from);
         for (i, [left, right]) in heard.into_iter().enumerate() {
             let frame = from + i;
-            // Swap the mixed channels, then apply the externally saved gain.
             let expected = if frame < mono_end {
                 [0.3, 0.225]
             } else {
@@ -55,8 +51,6 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
     let first = d.dir.path().join("test.phlp");
     let second = d.dir.path().join("other.phlp");
     let moved = d.dir.path().join("unavailable.phlp");
-    // Philoop blocks the disconnected writer. Recovery is an explicit
-    // verified reopen, never a silent retry of an uncertain write.
     for (i, path) in [&first, &first, &second].into_iter().enumerate() {
         if i > 0 {
             let cmd = if i == 1 {
@@ -134,8 +128,6 @@ fn invalid_peer_layout_cannot_partially_commit_gain() {
     let gain = json!({"path":["tracks","tape","gain"],"value":0.3});
     let path = d.workspace();
     let before = philoop::snapshot(&path, None).unwrap();
-    // A mono clip plays on both channels of a stereo track, so an output
-    // to a track that isn't a bus is the invalid layout here.
     let error = fixtures::edit(
         &path,
         json!([gain,{"path":["tracks","tape","output"],"value":"reference"}]),
@@ -157,8 +149,6 @@ fn desk_refresh_never_fails_with_stale_token_during_concurrent_writes() {
     };
 
     let mut d = pages::open();
-    // Make one musician edit first so the undo stack is non-empty and must
-    // stay consistent across every concurrent agent edit.
     d.grab();
     d.ride("backing", 0.5);
     d.let_go("backing", 0.5);
@@ -223,8 +213,6 @@ fn external_refresh_requests_coalesce_and_follow_a_burst_without_errors() {
     };
 
     let mut d = Desktop::open("basic", Output::Manual);
-    // Repeated refresh triggers while one is already in flight must coalesce
-    // instead of piling up redundant refresh jobs in the authoring queue.
     for _ in 0..10 {
         d.app.refresh_projection();
     }
@@ -247,7 +235,6 @@ fn external_refresh_requests_coalesce_and_follow_a_burst_without_errors() {
         "expected coalesced refreshes to send 1 job, got {refresh_events}"
     );
 
-    // Now drive a real burst of external agent edits while the desktop ticks.
     let ws = d.workspace();
     let done = Arc::new(AtomicBool::new(false));
     let writer_ws = ws.clone();
@@ -310,7 +297,6 @@ fn failed_refresh_banner_clears_on_recovery_while_preserving_unconfirmed_edits()
     assert!(matches!(d.app.dialog, Dialog::Error(_)));
     d.app.dialog = Dialog::None;
 
-    // A successful refresh clears both the stale flag and the refresh banner.
     d.app.refresh_projection();
     d.wait(|a| !a.reloading && !a.bridge.unsettled());
     d.check();
@@ -320,8 +306,6 @@ fn failed_refresh_banner_clears_on_recovery_while_preserving_unconfirmed_edits()
     compare(&d.pull(128), &d.reference()[..128]);
     d.space();
 
-    // If unconfirmed edits exist, recovering from a failed refresh must not
-    // erase the reminder to review them.
     d.app.unconfirmed.push(json!({"edit": {"op": "tempo"}}));
     let mut failed = bridge::Event::default();
     failed.refresh = true;
@@ -350,7 +334,6 @@ fn closing_defers_queued_refreshes_until_close_is_cancelled() {
         !d.app.bridge.unsettled(),
         "closing must not dispatch new refresh jobs"
     );
-    // Once close is no longer pending, the deferred refresh runs and settles.
     d.app.closing = false;
     d.frame(vec![]);
     d.wait(|a| !a.reloading && !a.bridge.unsettled());

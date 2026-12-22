@@ -1,8 +1,5 @@
-//! Planning, ephemeral workers and verified audition sessions.
 use super::*;
 
-/// Validate before launching a worker and at the direct Batch entry point.
-/// No bounds means a full render or a plan for one.
 pub(super) fn windows(req: &Value, frames: usize) -> Result<Vec<Span>> {
     let endpoints = !req["start"].is_null() || !req["stop"].is_null();
     let bounds = "expected 0 <= start < stop <= project frames (integer, stop exclusive)";
@@ -21,7 +18,6 @@ pub(super) fn windows(req: &Value, frames: usize) -> Result<Vec<Span>> {
     Ok(ranges)
 }
 
-/// Shared entry point for trusted project files and graphs supplied in memory.
 pub(super) fn project_request(req: &Value) -> Result<Value> {
     let mut r = req.clone();
     if let Some(path) = req["path"].as_str() {
@@ -91,8 +87,8 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     Ok(r)
 }
 
-// Keep the publication guard through the final manifest rename. A base
-// must pass full verification before a new destination can be marked.
+// SAFETY: Keep the publication guard through the final manifest rename. A base
+//   must pass full verification before a new destination can be marked.
 pub fn locks(
     req: &Value,
     create: bool,
@@ -126,9 +122,6 @@ fn native(request: Value) -> Result<Value> {
     })
 }
 
-// A pinned session can read existing objects or render native samples and mixes.
-// External plugins always need a new digest. If changed dependencies require
-// arbitrary code, the planner declines before executing or emitting any clip.
 fn audition(r: &mut Value, directory: &Path) -> Result<(Option<Value>, Value)> {
     r["action"] = json!("pinned_inputs");
     let mut inputs = archive::dispatch(r)?;
@@ -155,8 +148,6 @@ fn audition(r: &mut Value, directory: &Path) -> Result<(Option<Value>, Value)> {
             return Ok((Some(result), updates));
         }
     }
-    // Fallback gets the same two bounds as an ordinary preview. Supplying
-    // just one of them must not disable the other.
     if r["_host"]["timeout"].is_null() {
         r["_host"]["timeout"] = json!(120);
     }

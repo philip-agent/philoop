@@ -1,7 +1,3 @@
-//! Display each release in the next frame. Persist one gesture per conditional
-//! Philoop transaction, always based on the preceding receipt, never a newly
-//! observed peer token. The playback follower and receipts can arrive in
-//! either order, including one follower update for many transactions.
 use super::*;
 use anyhow::Result;
 use std::collections::VecDeque;
@@ -10,7 +6,6 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Saves {
     commands: VecDeque<Value>,
-    // Last followed revision and its confirmed local successors.
     lineage: VecDeque<String>,
     started: Option<Instant>,
     pub play: Option<Value>,
@@ -19,7 +14,6 @@ pub(crate) struct Saves {
 }
 
 impl Saves {
-    /// Only knob and fader levels wait to save, so playback can go on.
     pub(crate) fn mixer_only(&self) -> bool {
         self.riding
             && self.commands.iter().all(|cmd| match cmd["op"].as_str() {
@@ -71,7 +65,6 @@ impl Saves {
                 _ => false,
             })
     }
-    /// How many edits wait to save.
     pub(crate) fn count(&self) -> usize {
         self.commands.len()
     }
@@ -89,7 +82,6 @@ impl Saves {
     }
 }
 
-// An edit planned from the score alone shows before its save is confirmed.
 fn immediate(cmd: &Value) -> bool {
     cmd["op"]
         .as_str()
@@ -128,8 +120,6 @@ impl Studio {
         self.enqueue(cmd, false);
     }
 
-    /// A file edit may follow another file edit. Keep both in the receipt
-    /// chain, so a refresh cannot retarget the tail to a peer revision.
     pub(crate) fn queue_file_edit(&mut self, cmd: Value) {
         self.enqueue(cmd, true);
     }
@@ -223,7 +213,6 @@ impl Studio {
         self.refresh_projection();
     }
 
-    // Acknowledge a gesture without replacing a newer visible draft.
     pub(crate) fn page_reply(&mut self, ev: &mut Event) -> bool {
         let song = self.song.as_ref().unwrap();
         let displayed = song.token.clone();
@@ -262,8 +251,6 @@ impl Studio {
             self.dispatch_page();
             return false;
         }
-        // The native owner advances song.token. Until it catches up all
-        // writes must still go through the receipt chain.
         let Some(next) = &mut ev.song else {
             self.reject_pages("Saved, but the score was missing from the reply.".into());
             return false;
@@ -299,7 +286,6 @@ impl Studio {
                 }
             }
         } else if saves.commands.is_empty() {
-            // A peer followed our last commit before the next poll.
             *saves = Saves::default();
             self.native(json!({"op":"ride","phase":"reject"}));
             self.stop();
@@ -309,20 +295,14 @@ impl Studio {
     }
 }
 
-// In-memory display data only. Never send this partial projection back to
-// Philoop. The authoring worker checks the original command on the full score.
 fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
     let meter = philoop_music::Meter::read(&next)?;
-    // An edit can change the tempo. Every boundary follows the new one.
     let clock = philoop_music::Clock::new(data.clock.rate(), u64::MAX, &next)?;
-    // Resolve all boundaries before replacing any of the visible draft.
     let list = philoop_music::playlist::Playlist::read(&next)?;
     let mut view = philoop::PlaylistView::new(&clock, &next)?;
-    // A draft cannot open media or plugin files. Reuse the resolved metadata
-    // for unchanged sources, including a new copy of an instrument track.
     for row in &mut view.tracks {
         let Some(instrument) = &mut row.instrument else {
             continue;
@@ -361,8 +341,6 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
             clip.source_rate = rate;
         }
     }
-    // Track additions, moves and deletions also change the timeline rows.
-    // Associate existing waveforms by clip ID so moves keep their media.
     let mut waves: std::collections::HashMap<_, _> = song
         .tracks
         .iter_mut()

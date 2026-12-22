@@ -160,8 +160,6 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
             "fresh render differs at {id}"
         );
     }
-    // Work on a private copy. Only publish an editable checkout after
-    // the complete edit, its fresh comparison and WAV export succeed.
     let work = tempfile::tempdir_in(out)?;
     let writable = batch::checkout(&out.join("store"), &run, &work.path().join("candidate"))?;
     let mut revised = p.clone();
@@ -177,8 +175,6 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
                 json!(x(&p["nodes"]["sum"]["params"]["h"]) * 1.18);
         }
         revised["metadata"]["bass_fraction"] = json!(fraction);
-        // Measure after rebalancing. Keep the editable print envelope and
-        // apply the correction on its own bus so reversing it is trivial.
         let (measured, _) = local::run(
             &json!({"action":"render","project":revised,"root":writable.parent(),
                 "store":out.join("store"),"base":m}),

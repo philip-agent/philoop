@@ -1,4 +1,3 @@
-//! File-only overdub, replay and MIDI grain experiments.
 use super::*;
 use std::time::Instant;
 pub fn live(out: &Path, audio: &Path, seconds: usize) -> Result<()> {
@@ -78,7 +77,6 @@ pub fn live(out: &Path, audio: &Path, seconds: usize) -> Result<()> {
             "monitor replay mismatch"
         );
     }
-    // Place a second synthetic part without shifting its dry recording.
     let mut part = Signal::new(1, frames - 137)?;
     for (i, y) in part.data.iter_mut().enumerate() {
         let t = i as f64 / 48000.;

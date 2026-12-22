@@ -1,6 +1,3 @@
-//! The PACT bundle's mandatory OAC theme styles both its faceplate and
-//! temporary Agent Views. A plugin without a faceplate uses the stock UI.
-//! Dismissing the Agent View returns to the plugin's normal controls.
 use super::*;
 use crate::controls::{Knob, Light, GREEN, ORANGE};
 use oac_spec::{LayoutKind, Manifest, ParamKind, ParamSpec, ViewNode, ViewSpec};
@@ -12,7 +9,6 @@ use philoop_engine::pact::{
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-// Philoop track/mixer surface tones.
 const BACK: Color32 = rgb(0x272d31);
 const HEAD: Color32 = rgb(0x21272b);
 const CARD: Color32 = rgb(0x2f3539);
@@ -43,7 +39,6 @@ fn push_quad(
     mesh.add_triangle(base, base + 2, base + 3);
 }
 
-/// Paint a full-bleed edge-to-edge plugin chassis backdrop from `theme`.
 fn paint_plugin_backdrop(p: &Painter, rect: Rect, theme: &ResolvedTheme, is_agent_view: bool) {
     let top = theme.background_top.unwrap_or(theme.background);
     let bottom = theme.background;
@@ -85,9 +80,6 @@ fn paint_plugin_backdrop(p: &Painter, rect: Rect, theme: &ResolvedTheme, is_agen
     );
 }
 
-/// Whether an OAC View root already organizes its top-level controls into
-/// `Group` card(s) or `Tabs`, or needs a sleek module bay container on the
-/// full-bleed Agent View canvas.
 fn view_has_card_structure(node: &ViewNode) -> bool {
     match node {
         ViewNode::Layout {
@@ -107,8 +99,6 @@ fn view_has_card_structure(node: &ViewNode) -> bool {
     }
 }
 
-/// Look up the slot on its owning strip, independently of Mixer selection.
-/// Bypassed slots still belong to the strip. Slot numbers in edits start at 1.
 fn effect_slot<'a>(
     d: &'a Pages,
     effect: &str,
@@ -124,7 +114,6 @@ fn effect_slot<'a>(
         })
 }
 
-/// Which score collection a PACT surface belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target<'a> {
     Track(&'a str),
@@ -153,21 +142,16 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Cached manifest, mandatory modular OAC theme, and optional monolithic
-/// faceplate parsed from a verified `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
     theme: ResolvedTheme,
     ui: Option<FaceplateSpec>,
 }
 
-/// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
 #[derive(Default)]
 pub(crate) struct State {
     bundles: HashMap<(PathBuf, String, String), CachedBundle>,
-    /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
     graph_search: HashMap<String, String>,
-    /// The gear belongs to one floating window, even if a track and FX share an ID.
     settings_open: HashSet<Win>,
 }
 
@@ -178,8 +162,6 @@ impl State {
         self.settings_open.clear();
     }
 
-    /// Load & cache a `.pact` bundle's manifest, modular OAC theme, and optional
-    /// faceplate by song, relative path and admitted file pin.
     fn load(&mut self, root: &Path, rel: &str, pin: &str) -> Result<&CachedBundle, String> {
         let key = (root.to_path_buf(), rel.to_owned(), pin.to_owned());
         if !self.bundles.contains_key(&key) {
@@ -212,8 +194,6 @@ impl State {
     }
 }
 
-/// Read the active parameter map from a score node's `params` object, falling
-/// back to manifest defaults for any missing key.
 fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for p in &manifest.params {
@@ -242,7 +222,6 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     out
 }
 
-/// Which controls to draw in a PACT instrument or effect window.
 enum SurfaceMode {
     Monolithic(Box<FaceplateSpec>),
     Stock,
@@ -263,8 +242,6 @@ fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
 }
 
 impl Studio {
-    /// FL Studio Fruity Wrapper gear toggle placed immediately right of the
-    /// window's `▸` menu arrow. Lit bright green when wrapper settings are open.
     fn wrapper_gear_tool(
         &mut self,
         bar: &mut TitleBar,
@@ -316,8 +293,6 @@ impl Studio {
         clicked
     }
 
-    /// Compact FL wrapper action button (used for `"Save to Library…"` inside
-    /// the expanded gear panel of PACT instrument and effect windows).
     fn wrapper_save_button(&mut self, ui: &mut Ui, rect: Rect, probe_key: &str, tip: &str) -> bool {
         let resp = target(ui, rect, ("wrapper-save", probe_key)).on_hover_text(tip);
         self.pages.probe(probe_key, rect.center());
@@ -350,8 +325,6 @@ impl Studio {
         resp.clicked()
     }
 
-    /// Common title-bar tools and Library action. The plugin fills the window
-    /// unless the musician has expanded the settings for this particular window.
     pub(super) fn wrapper_header(
         &mut self,
         ui: &mut Ui,
@@ -409,7 +382,6 @@ impl Studio {
             let head = Rect::from_min_size(body.min, vec2(body.width(), height));
             let p = ui.painter();
             p.block(head, 0, HEAD);
-            // Give the mix and bypass controls room at the minimum window width.
             let mut left = head.left() + 8.;
             if head.width() >= 282. || matches!(target, Target::Track(_)) {
                 let badge = Rect::from_min_size(pos2(left, head.center().y - 17.), vec2(34., 34.));
@@ -436,11 +408,6 @@ impl Studio {
         head
     }
 
-    /// Render a PACT instrument or effect surface flush edge-to-edge inside
-    /// `canvas_rect`:
-    /// - Monolithic faceplate: full-bleed plugin chassis gradient + bespoke layout
-    /// - Agent OAC View: full-bleed plugin-themed canvas + integrated top bar + balanced module bay
-    /// - Stock UI: Philoop's FL-styled Stock UI for headless plugins (no `bundle.ui`)
     pub(super) fn pact_surface(
         &mut self,
         ui: &mut Ui,
@@ -489,7 +456,6 @@ impl Studio {
         let id = target.id();
         let field = target.cmd_field();
 
-        // Telemetry snapshot (stereo live level fed into any Meter telemetry key).
         let mut telemetry: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         let levels = match target {
             Target::Track(id) => self.fl_level_track(id),
@@ -546,7 +512,6 @@ impl Studio {
                 let p = ui.painter().with_clip_rect(clip);
                 paint_plugin_backdrop(&p, canvas_rect, &plugin_theme, true);
 
-                // Flush integrated Agent View header strip at the top of the plugin canvas.
                 const AGENT_BAR_H: f32 = 36.0;
                 let bar_rect = Rect::from_min_size(
                     canvas_rect.min,
@@ -567,7 +532,6 @@ impl Studio {
                 bar_ui.set_clip_rect(bar_rect.intersect(clip));
                 bar_ui.spacing_mut().item_spacing.x = 8.0;
 
-                // Glowing sparkle icon.
                 let (spark_r, _) = bar_ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 if plugin_theme.glow {
                     bar_ui.painter().circle_filled(
@@ -637,7 +601,6 @@ impl Studio {
                     }
                 });
 
-                // Centered, poised module bay below the integrated top bar.
                 let body_rect = Rect::from_min_max(
                     pos2(canvas_rect.left(), bar_rect.bottom()),
                     canvas_rect.max,
@@ -777,7 +740,6 @@ impl Studio {
             self.fl_edit_later(cmd);
         }
 
-        // Dispatch pure OAC surface actions through Philoop's atomic edit service.
         for act in actions {
             match act {
                 SurfaceAction::SetParam {
@@ -791,9 +753,7 @@ impl Studio {
                         "params": { key: value }
                     }));
                 }
-                SurfaceAction::SetParam { commit: false, .. } => {
-                    // Live knob drag tracks smoothly via egui memory; atomic commit fires on release.
-                }
+                SurfaceAction::SetParam { commit: false, .. } => {}
                 SurfaceAction::InvokeTool { tool, args } => {
                     self.fl_edit_later(json!({
                         "op": "plugin_tool",
@@ -806,9 +766,6 @@ impl Studio {
         }
     }
 
-    /// Philoop's separate FL-styled Stock UI: used whenever a plugin ships no
-    /// custom interface. Uses native Philoop `Knob`s and
-    /// grouped parameter cards, completely decoupled from OAC/PACT specs.
     fn render_stock_ui(
         &mut self,
         ui: &mut Ui,
@@ -826,7 +783,6 @@ impl Studio {
             return actions;
         }
 
-        // Preserve manifest group declaration order.
         let mut group_order: Vec<String> = Vec::new();
         let mut grouped: BTreeMap<String, Vec<&ParamSpec>> = BTreeMap::new();
         for p in &manifest.params {
@@ -872,7 +828,6 @@ impl Studio {
             }
         });
 
-        // Semantic OAC tools strip (if the core declares any tools).
         if !manifest.tools.is_empty() {
             ui.add_space(8.0);
             Frame::NONE
@@ -1013,9 +968,6 @@ impl Studio {
         }
     }
 
-    /// Floating Mixer FX plugin window (`Win::Effect(id)`): FL Studio-style
-    /// flush wrapper for PACT effects (with title-bar gear toggle revealing
-    /// bypass/mix/Save to Library), or native Gain/Lowpass/Graph controls.
     pub(super) fn effect_window(
         &mut self,
         ui: &mut Ui,
@@ -1186,7 +1138,6 @@ impl Studio {
             });
     }
 
-    /// Direct node editor for raw `graph` (`edit_patch`) Mixer effects inside `Win::Effect`.
     fn effect_graph_nodes(
         &mut self,
         ui: &mut Ui,

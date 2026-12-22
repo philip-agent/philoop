@@ -1,9 +1,3 @@
-//! A song ends on the first bar line of its meter after the last thing in
-//! it: a note, audio clip, MIDI clip, section, marker or automation
-//! point. A MIDI clip is as long as its notes reach, or its own length.
-//! Releases, echoes and the rest of a sample after its MIDI clip are not
-//! part of the song. Playback keeps sounding after the end, and Export
-//! renders them until they fade out.
 use crate::{
     arrange::rows,
     playlist::{beat, generated, Playlist},
@@ -81,7 +75,6 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
     for (_, region) in rows(score, "regions")? {
         reach(clock.span(score, region)?[1]);
     }
-    // A control reaches each automation point on the last frame of its ramp.
     for kind in ["instruments", "effects"] {
         for (_, node) in rows(score, kind)? {
             for (_, control) in node["graph"]["nodes"].as_object().into_iter().flatten() {
@@ -98,7 +91,6 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
     if score.get("playlist").is_some() {
         let list = Playlist::read(score)?;
         let at = |tick: u64| clock.position(&json!({"beat":beat(tick)}));
-        // Muted or not, every MIDI clip and marker is part of the song.
         for (key, place) in &list.placements {
             let p = list
                 .patterns
@@ -113,7 +105,6 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
             reach(at(marker)?);
         }
     }
-    // Like FL Studio, bars follow the time signature.
     let end = clock.bar_line(last, bar)?;
     ensure!(
         end <= MAX_SECONDS * u64::from(rate),
@@ -123,10 +114,6 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
     Ok(end)
 }
 
-/// The original project under a song: its output, which becomes the
-/// backing, and its own length. From the first arrangement on, the
-/// project's frames follow the score, so the arrangement keeps that length
-/// as `backing_frames`.
 pub(crate) fn backing(project: &Value) -> Result<(&str, u64)> {
     let arrangement = &project["metadata"]["arrangement"];
     let (id, frames) = if arrangement.is_null() {
@@ -148,8 +135,6 @@ pub(crate) fn backing(project: &Value) -> Result<(&str, u64)> {
     ))
 }
 
-/// A new song starts from silence and can shrink to one bar. A song made
-/// on top of an original project that makes sound keeps at least its length.
 pub(crate) fn floor(project: &Value) -> Result<u64> {
     let (id, frames) = backing(project)?;
     let node = &project["nodes"][id];

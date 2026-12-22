@@ -1,10 +1,7 @@
-//! Validate and schedule the delayed networks hosted by Rust kernel processors.
 use super::*;
 
 type Node = (String, usize, Vec<(String, String, Value)>);
 
-// Larger-than-addressable delays never reach the start of any input array.
-// A positive block that large simply means one block for the whole signal.
 fn duration(v: &Value) -> Option<usize> {
     if let Some(i) = v.as_u64() {
         return Some(i.try_into().unwrap_or(usize::MAX));
@@ -36,9 +33,9 @@ pub(super) fn plan(req: &Value) -> Result<Value> {
         );
     }
 
-    // v1 callbacks observe the insertion order of each ready group. A source
-    // first mentioned by an immediate port enters before later declarations.
-    // Delayed ports never cause an early insertion.
+    // EXTERNAL: v1 callbacks observe the insertion order of each ready group. A source
+    //   first mentioned by an immediate port enters before later declarations.
+    //   Delayed ports never cause an early insertion.
     let mut inserted = vec![false; n];
     let mut first_seen = Vec::with_capacity(n);
     let mut insert = |i: usize| {
@@ -79,8 +76,6 @@ pub(super) fn plan(req: &Value) -> Result<Value> {
         }
     }
     if order.len() != n {
-        // Follow unresolved predecessor edges until one repeats. Reverse
-        // that loop so the diagnostic lists the actual signal direction.
         let mut path = Vec::new();
         let mut positions = vec![None; n];
         let mut i = pending.iter().position(|&p| p > 0).unwrap();

@@ -1,13 +1,9 @@
-//! What a running harness has said so far. Readers add its output line by
-//! line as it arrives, so the desktop can show a reply while it grows.
 use super::*;
 
-/// Bytes kept from the end of the reply and of the log.
 const KEEP: usize = 32000;
 /// A longer line is skipped. A Codex tool result can carry listening audio.
 const LONGEST: usize = 64 << 20;
 
-/// How a harness reports on standard output.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Events {
     /// Plain text, all of it the reply.
@@ -23,17 +19,12 @@ pub(super) enum Events {
 pub(super) struct Transcript {
     events: Events,
     pub(super) reply: String,
-    // Activity from the event stream and standard error, oldest first.
     pub(super) log: String,
-    // What the agent is doing now, when its harness says.
     step: String,
-    // The next reply text starts a paragraph.
     apart: bool,
-    // Whether the desktop has yet to see the reply, log and step.
     unseen: [bool; 3],
 }
 
-/// Read both pipes into a new transcript until they close.
 pub(super) fn follow(
     events: Events,
     stdout: impl Read + Send + 'static,
@@ -52,7 +43,6 @@ pub(super) fn follow(
     (transcript, readers)
 }
 
-// Hand over each line, without its line break, as soon as it ends.
 fn lines(mut pipe: impl Read, mut each: impl FnMut(&str)) {
     let mut line = vec![];
     let mut skipping = false;
@@ -81,7 +71,6 @@ fn lines(mut pipe: impl Read, mut each: impl FnMut(&str)) {
 }
 
 impl Transcript {
-    /// The parts that changed since the last update, each whole.
     pub(super) fn update(&mut self) -> serde_json::Map<String, Value> {
         let parts = [
             ("reply", &self.reply),
@@ -110,7 +99,6 @@ impl Transcript {
         match event {
             Some(e) if self.events == Events::Codex => self.codex(&e),
             Some(e) => self.antigravity(&e),
-            // Anything else on an event stream is a diagnostic.
             None if !line.trim().is_empty() => self.logged(line),
             None => {}
         }
@@ -126,7 +114,7 @@ impl Transcript {
                 "web_search" => "Searching the web".into(),
                 _ => return,
             }),
-            // Codex sends each message whole, never in pieces.
+            // EXTERNAL: Codex sends each message whole, never in pieces.
             "item.completed" if kind == "agent_message" => {
                 self.apart = true;
                 self.said(plain(&item["text"]));
@@ -225,7 +213,6 @@ impl Transcript {
     }
 }
 
-// What the agent is doing, in the musician's words for Philoop's own tools.
 fn step(tool: &str, args: &Value) -> String {
     if tool == "call_mcp_tool" {
         let inner = plain(&args["ToolName"]);
@@ -282,7 +269,6 @@ fn antigravity_tool(name: &str, info: &Value) -> String {
     }
 }
 
-// A log entry for a finished Codex item. Messages are the reply instead.
 fn activity(kind: &str, item: &Value) -> Option<String> {
     let list = |key: &str, each: &dyn Fn(&Value) -> String| -> Option<String> {
         let lines: Vec<String> = item[key].as_array()?.iter().map(each).collect();
@@ -330,7 +316,6 @@ fn plain(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-// Drop the start of a long text at a character boundary.
 fn keep(text: &mut String) {
     if text.len() > KEEP {
         let mut cut = text.len() - KEEP;
@@ -341,7 +326,6 @@ fn keep(text: &mut String) {
     }
 }
 
-// At most `chars` characters from the start, marking a cut.
 fn first(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
         Some((i, _)) => format!("{}…", &text[..i]),
@@ -349,7 +333,6 @@ fn first(text: &str, chars: usize) -> String {
     }
 }
 
-// At most `chars` characters from the end, marking a cut.
 fn last(text: &str, chars: usize) -> String {
     let n = text.chars().count();
     match text.char_indices().nth(n.saturating_sub(chars)) {
@@ -404,7 +387,6 @@ mod tests {
             seen["reply"],
             "I'll hear the chorus first.\n\nThe chorus is **wider**."
         );
-        // The tool finished, so no step remains. Audio never enters the log.
         assert_eq!(seen["step"], "");
         assert_eq!(
             seen["log"],
@@ -458,7 +440,6 @@ mod tests {
         let mut seen = vec![];
         lines(&b"one\r\ntwo\n\nthree"[..], |l| seen.push(l.to_owned()));
         assert_eq!(seen, ["one", "two", "", "three"]);
-        // The cut would split the first character it keeps.
         let mut long = "é".repeat(KEEP) + "a";
         keep(&mut long);
         assert!(long.len() == KEEP - 1 && long.starts_with('é'));

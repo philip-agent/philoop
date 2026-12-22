@@ -1,4 +1,3 @@
-//! Gesture boundaries and delivery of applied state to the desktop.
 use super::*;
 use session::Control;
 use uuid::Uuid;
@@ -31,8 +30,6 @@ impl Studio {
         self.pages.saves.active() || self.control.as_ref().is_some_and(Control::busy)
     }
 
-    /// Playback begins, of the song or a WAV. Each playback counts
-    /// only the dropouts heard during it, however the one before it ended.
     pub(crate) fn start_transport(&mut self, file: bool) {
         self.playing = true;
         self.playing_file = file;
@@ -44,8 +41,6 @@ impl Studio {
         if let Some(control) = &self.control {
             control.stop()
         }
-        // Like FL Studio, Stop returns to where playback started, even in a
-        // selection. A WAV preview leaves the playhead alone.
         if let Some(s) = self
             .song
             .as_ref()
@@ -64,8 +59,6 @@ impl Studio {
         self.status = "Stopped".into();
     }
 
-    /// FL Studio's Ctrl+Space: pause in place without snapping back to where
-    /// playback started.
     pub(crate) fn pause_transport(&mut self) {
         if !self.playing {
             return;
@@ -77,15 +70,12 @@ impl Studio {
         self.status = "Paused".into();
     }
 
-    /// FL Studio's Ctrl+H: stop all sound immediately (panic).
     pub(crate) fn panic_stop(&mut self) {
         self.abort();
         self.stop();
         self.status = "Sound stopped".into();
     }
 
-    // Close still fences queued starts when idle. It must not replace a
-    // result that just arrived (including in this very input frame).
     pub fn stop_for_close(&mut self) {
         if self.playing {
             self.stop();
@@ -102,8 +92,6 @@ impl Studio {
             self.status = "Opening song…".into();
             return;
         }
-        // A jump only moves the playing song, so it never waits for the
-        // refreshed arrangement.
         if (self.reloading || self.pages.needs_refresh)
             && !matches!(cmd["op"].as_str(), Some("ride" | "cancel"))
             && cmd["jump"] != true
@@ -157,8 +145,6 @@ impl Studio {
         self.suppressed = true;
     }
 
-    /// Whether another song cannot open yet: an edit is still saving, a
-    /// gesture or playback is in progress, or a request is on its way.
     pub(crate) fn switch_blocked(&self) -> bool {
         self.pending()
             || self.saving
@@ -167,8 +153,6 @@ impl Studio {
             || (self.bridge.blocks_switch() && !self.bridge.opening())
     }
 
-    /// Before another song replaces a song with unsaved changes, ask whether
-    /// to save it, as FL Studio does.
     pub fn send(&mut self, cmd: Value) {
         if !self.ask_to_save(&cmd) {
             self.dispatch(cmd);
@@ -231,7 +215,6 @@ impl Studio {
                     }
                     let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
-                        // Never sent. The message returns to the composer.
                         self.agent.finished(agent::Finished {
                             error: Some(message.into()),
                             ..Default::default()
@@ -319,8 +302,6 @@ impl Studio {
             if !self.bridge.opening() {
                 self.save_label = "Saved".into();
                 self.status = "Song opened".into();
-                // Once, like FL Studio's reminders in the hint bar: where
-                // the last session's unsaved work went.
                 let kept = std::mem::take(&mut self.kept);
                 if !kept.is_empty() {
                     let open = self.song.as_ref().map_or("", |s| s.title.as_str());
@@ -346,12 +327,8 @@ impl Studio {
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
-        // Sent before the worker took the last move, the status still
-        // shows where the song was.
         let moved = update.serial >= control.moved;
         if generation_changed {
-            // A Philoop reset can retire the audio route independently of
-            // whether the displayed draft already includes this revision.
             if !following || update.error.is_some() {
                 self.abort();
             }
@@ -360,11 +337,9 @@ impl Studio {
             }
         }
         if current && self.playing && self.pages.saves.play.is_none() {
-            // Dropouts keep playing. Count those heard since this play began.
             let missed = state["missed"].as_u64().unwrap_or_default();
             let before = *self.dropouts_before.get_or_insert(missed);
             if state["starting"] == true {
-                // A move of the playing song goes on playing as it starts.
                 if state["playing"] != true {
                     self.status = "Starting…".into();
                 }
@@ -382,8 +357,6 @@ impl Studio {
                 self.stop()
             }
         }
-        // A peer can update just the mixer without a structural reset.
-        // Refresh both the classic track and its matching page declaration.
         let mut refresh = !following
             && (update.reset
                 || (update.external && self.song.as_ref().is_some_and(|s| s.pages.is_some())));
@@ -407,9 +380,6 @@ impl Studio {
                 song.redo = state["can_redo"] == true;
             }
         }
-        // The desktop edits a Playlist song through the edit queue, never
-        // the session, so a change the session reports comes from elsewhere.
-        // Show the whole song again.
         for change in update.changes.into_iter().filter(|_| !following) {
             let what = if change.object.is_null() {
                 "Removed"
@@ -419,7 +389,6 @@ impl Studio {
             changes.push(format!("{what} {} {}", change.kind, change.id));
             refresh = true;
         }
-        // A saved live edit can change the song length for Repeat and Export.
         if !following
             && self.gesture.is_none()
             && state["pending"] == 0
@@ -435,8 +404,6 @@ impl Studio {
             };
             self.agent.change(format!("{who}\n{}", changes.join("\n")));
         }
-        // A blocked writer has lost its workspace. Only a verified reopen
-        // recovers it, so a fresh projection would fail the same way.
         if (refresh || (update.external && self.reloading && self.projection_token != song.token))
             && state["blocked"] != true
         {
@@ -466,9 +433,6 @@ impl Studio {
         }
     }
 
-    // Settle every reply, including a source panel requested during export.
-    // An error stays in front until explicitly dismissed. Later failures
-    // are shown in order, then we resume the latest underlying dialog.
     fn apply_reply(&mut self, apply: impl FnOnce(&mut Self)) {
         let visible = if matches!(self.dialog, Dialog::Error(_)) {
             let behind = self.failures.resume.take().unwrap_or(Dialog::None);
@@ -488,7 +452,6 @@ impl Studio {
     }
 
     pub fn receive(&mut self) {
-        // Bound work before the next input frame even if a producer races us.
         for index in 0..32 {
             if index == 31 {
                 self.ctx.request_repaint()
@@ -522,21 +485,15 @@ impl Studio {
         self.settle_pages();
     }
 
-    /// A note you click plays on its own, as in FL Studio, but only while
-    /// stopped, because hearing it takes the output from the song.
     pub fn note_epoch(&self) -> Option<u64> {
         self.reference_epoch
             .filter(|_| !self.playing && !self.agent.running)
     }
 
-    /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
-        // Handle Close all before egui. A dialog or text field keeps its keys.
         self.fl.windows.paused = self.editing_paused();
         self.fl.windows.keys(ctx, input);
-        // A Stop in this batch, or a reply processed before layout, must
-        // never turn an edit made during playback into standalone listening.
         self.reference_epoch =
             if input.focused && !self.playing && !self.agent.running && !self.opening() {
                 self.control.as_ref().map(Control::epoch)
@@ -546,8 +503,8 @@ impl Studio {
         if input.viewport().close_requested() {
             self.stop_for_close();
         }
-        // We consume a Stop before egui can record the physical keydown.
-        // Keep that edge ourselves. Some backends omit the repeat bit.
+        // EXTERNAL: We consume a Stop before egui can record the physical keydown.
+        //   Keep that edge ourselves. Some backends omit the repeat bit.
         let typing = ctx.wants_keyboard_input();
         let mut focused = input.focused;
         if !focused {
@@ -650,8 +607,6 @@ impl Studio {
         if press {
             self.suppressed = self.opening() || self.closing;
         }
-        // Esc during a tempo drag keeps the tempo, before anything else
-        // hears the key.
         if (lost || escape || self.dialog != Dialog::None) && self.tempo.dragging() {
             self.tempo.cancel();
             self.suppressed = true;
@@ -673,7 +628,6 @@ impl Studio {
     }
 }
 
-/// The playing status line. Dropouts are counted since this playback began.
 fn playing_status(queued: bool, dropouts: u64, realtime: bool) -> String {
     let mut status = String::from(if queued {
         "Playing · change queued"

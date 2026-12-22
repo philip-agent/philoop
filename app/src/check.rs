@@ -1,5 +1,3 @@
-//! Explicit device-free desktop check. No batch fallback. Inject a real
-//! Space key into the editor, then collect that session's stereo output.
 use super::*;
 use anyhow::{bail, ensure, Result};
 use sha2::{Digest, Sha256};
@@ -60,14 +58,12 @@ pub fn desktop() -> Result<()> {
         bail!("No song")
     };
     let status = control.inspect(|s| s.status());
-    // Like a DAW, the output is open and the song loaded. Nothing plays.
     let heard = control.inspect(|s| s.pull(128).unwrap_or_default());
     ensure!(
         status["playing"] == false && heard.iter().flatten().all(|&x| x == 0.),
         "Unexpected playback on open"
     );
     let mut result = json!({"silent_open":true,"token":status["token"],"frames":status["frames"]});
-    // Report which helpers the desktop can find beside it, without starting any.
     let helpers = philoop_engine::HELPERS.map(|name| {
         let found = philoop_engine::bundled(name).is_ok_and(|p| p.is_file());
         (name.to_owned(), json!(found))

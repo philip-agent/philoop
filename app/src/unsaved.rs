@@ -1,19 +1,13 @@
-//! Explicit Save / Save as… and unsaved-change prompts, like FL Studio.
-//! Every open desktop song edits an isolated working copy so the saved song
-//! on disk stays untouched until the musician saves.
 use super::*;
 #[cfg(not(test))]
 use philoop::untitled;
 use std::path::Path;
 
-// Save As may deliberately reuse a vacant former name. Only an existing
-// destination can be a request to replace the verified original.
 fn same_path(saved: &Path, dest: &Path) -> bool {
     dest.canonicalize().is_ok_and(|path| path == saved)
 }
 
 impl Studio {
-    /// Whether the open song has changes that have not been saved to disk.
     pub fn dirty(&self) -> bool {
         let Some(song) = &self.song else {
             return false;
@@ -21,8 +15,6 @@ impl Studio {
         self.pages.saves.active() || self.saved_digest.as_deref() != Some(song.digest.as_str())
     }
 
-    /// Like FL Studio's New: a new untitled song at once. Any song with
-    /// unsaved changes asks to be saved first.
     pub fn new_song(&mut self) {
         if self.dirty() {
             self.dialog = Dialog::Unsaved(Next::New);
@@ -31,7 +23,6 @@ impl Studio {
         self.create_untitled();
     }
 
-    /// Open a new untitled song in an isolated working folder.
     fn create_untitled(&mut self) {
         if self.playing {
             self.stop();
@@ -45,9 +36,6 @@ impl Studio {
         self.dispatch(json!({"op":"new","playlist":true,"untitled":true}));
     }
 
-    /// Like FL Studio's FILE › Revert to last backup: the open song's newest
-    /// backup takes its place, keeping its title and file, with its changes
-    /// unsaved. Unsaved changes of the open song ask to be saved first.
     pub(crate) fn revert(&mut self, backup: PathBuf) {
         if self.playing {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
@@ -61,8 +49,6 @@ impl Studio {
         self.send(json!({"op":"open","path":backup,"revert":song}));
     }
 
-    /// Before another song replaces a song with unsaved changes, ask whether
-    /// to save it. Returns whether the request waits for that answer.
     pub(crate) fn ask_to_save(&mut self, cmd: &Value) -> bool {
         if !matches!(cmd["op"].as_str(), Some("new" | "open")) {
             return false;
@@ -74,7 +60,6 @@ impl Studio {
         false
     }
 
-    /// The answer to "Save changes to <title>?". Cancel leaves everything.
     pub(crate) fn answer(&mut self, next: Next, save: bool) {
         if save {
             return self.save_song(Some(next));
@@ -90,7 +75,6 @@ impl Studio {
         }
     }
 
-    /// Go on with what waited for Save to finish.
     pub(crate) fn proceed(&mut self, next: Next) {
         match next {
             Next::Close => {
@@ -109,21 +93,16 @@ impl Studio {
         self.save_request = Some((then, false));
     }
 
-    /// Save a standalone copy under a new name, as FILE › Save as….
     pub(crate) fn save_song_as(&mut self, then: Option<Next>) {
         self.save_request = Some((then, true));
     }
 
-    /// Run any Save or Save as… requested in this frame.
     pub(crate) fn save_requested(&mut self) {
         if let Some((then, force_prompt)) = self.save_request.take() {
             self.save_now(then, force_prompt);
         }
     }
 
-    /// Like FL Studio, a song's first save starts in the Projects folder and
-    /// gives the song a folder of its own. Later saves as a copy start in
-    /// the song's folder and go where the musician chooses.
     fn pick_save_path(&mut self, song: &Song, copy: bool) -> Option<PathBuf> {
         let first = self.saved_path.is_none();
         #[cfg(not(test))]
@@ -213,7 +192,6 @@ impl Studio {
         }));
     }
 
-    /// Close the playback session and delete the current working copy.
     pub(crate) fn cleanup_working(&mut self) {
         self.stop_transport();
         if let Some(control) = self.control.take() {

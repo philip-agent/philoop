@@ -28,7 +28,6 @@ jobs:
         run: bash tests/agent-tools.sh
       - name: Audit, format-check, lint, build and test the locked workspace
         run: cargo xtask check
-      # Also check each engine with its own features, without caller unification.
       - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings
       - run: cargo build -p philoop-music --target-dir target/file-only --release --locked
       - run: cargo test -p philoop-music --target-dir target/file-only --release --locked
@@ -93,7 +92,6 @@ jobs:
           } > "$tmp/hit.wav"
           send "{\"op\":\"new\",\"path\":\"$tmp/Beat.phlp\"}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          # An instrument track playing the WAV in a Sampler, a clip on it and a note in the clip.
           send "{\"op\":\"add_track\",\"token\":\"$tok\",\"kind\":\"instrument\",\"file\":\"$tmp/hit.wav\"}"
           printf '%s\n' "$reply" | jq -e '.id == "hit" and .score.tracks.hit.kind == "instrument"' >/dev/null
           tok=$(printf '%s\n' "$reply" | jq -er '.token')

@@ -1,5 +1,3 @@
-//! Deterministic peers and synthetic media in Playlist songs. All commits
-//! go through Philoop.
 use super::*;
 use anyhow::Result;
 use philoop_music::project;
@@ -28,7 +26,6 @@ pub(super) fn wave(
     Ok(())
 }
 fn double(root: &Path) -> Result<()> {
-    // Float64 RIFF is outside hound's writer formats.
     let mut out = fs::File::create_new(root.join("double.wav"))?;
     out.write_all(b"RIFF")?;
     out.write_all(&96036u32.to_le_bytes())?;
@@ -86,12 +83,6 @@ pub fn gain(path: &Path, track: &str, gain: &str) {
     )
     .unwrap();
 }
-/// A synthetic track song. Tape plays a mono ramp on the left and Reference
-/// a guide on the right. The Keys Sampler plays a 72,000-frame tone at C5
-/// on beat two, then the requested number of extra notes starting at bar 2.
-/// "implicit" leaves Master implicit and "offline" has an untrusted native
-/// instrument in place of the Sampler. "layout", "wide" and "varispeed"
-/// exercise audio clips without an instrument.
 pub fn create(root: &Path, mode: &str) -> Result<()> {
     let path = root.join("test.phlp");
     let count = mode.parse::<usize>().unwrap_or_default();
@@ -102,7 +93,6 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
         "layout" | "wide" => {
             let wide = mode == "wide";
             let frames = if wide { 128 } else { 512 };
-            // A song ends on a bar line. Make one bar exactly this long.
             score["tempo"] = json!([[0, 4 * 60 * 48000 / frames]]);
             let id = if wide { "select" } else { "swap" };
             score["tracks"]["tape"] =
@@ -173,8 +163,6 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
                 score["playlist"]["samplers"]["keys"] = json!({"take":"keys","frames":frames});
             }
             let mut events = json!({"hit":{"tick":960,"duration":240,"pitch":60,"velocity":95}});
-            // Each further note is 4,800 frames after the one before,
-            // from bar 2, and half as long.
             for i in 0..count {
                 events[format!("other{i}")] =
                     json!({"tick":3840 + 192 * i,"duration":96,"pitch":48 + i % 24,"velocity":85});

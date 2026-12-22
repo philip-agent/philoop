@@ -1,4 +1,3 @@
-//! Manifest ownership, verified reads and editable copies.
 use super::*;
 
 /// Verify without executing source code or opening any external plugin.
@@ -115,9 +114,9 @@ pub fn export(
     Ok(())
 }
 
-// The shared store lock must cover validation and subsequent use of the
-// admitted project. Verify each retained payload once, including any state
-// and checkpoints, even for a plan that would recompute that signal.
+// SAFETY: The shared store lock must cover validation and subsequent use of the
+//   admitted project. Verify each retained payload once, including any state
+//   and checkpoints, even for a plan that would recompute that signal.
 pub(super) fn verify_locked(
     store: &Path,
     m: &Value,
@@ -148,7 +147,6 @@ pub(super) fn verify_locked(
     Ok((p, keys))
 }
 
-// The caller passes its in-memory manifest so alterations cannot be masked by reopening the file.
 fn verify_manifest(
     store: &Path,
     m: &Value,
@@ -209,7 +207,6 @@ pub fn checkout(store: &Path, m: &Value, destination: &Path) -> Result<PathBuf> 
     Ok(destination.join("project.json"))
 }
 
-// Validate metadata before using any dimensions, offsets or chunk names supplied by the caller.
 pub fn read_bytes(request: &Value, mut send: impl FnMut(u32, &[u8]) -> i32) -> Result<i32> {
     let key = text(&request["info"], "key");
     ensure!(is_hash(key), "invalid object identifier");
@@ -306,8 +303,8 @@ fn scan(req: &Value) -> Result<Value> {
     Ok(json!(found))
 }
 
-// A hard link into a second revision can change ctime without changing
-// samples. Rehash a changed file and accept it only if it stayed stable.
+// EXTERNAL: A hard link into a second revision can change ctime without changing
+//   samples. Rehash a changed file and accept it only if it stayed stable.
 fn stamp(path: &Path) -> Result<Value> {
     let file = collection::open_plain().open(path)?;
     let m = file.metadata()?;

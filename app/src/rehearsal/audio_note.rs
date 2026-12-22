@@ -1,11 +1,7 @@
-//! Record an audio note from a synthetic file through the real audio helper,
-//! hear it on Manual output and save it beside a request. No device opens.
 use super::pages::{click, open, saved};
 use super::*;
 use philoop::note::Note;
 
-/// The workspace build places the audio helper in Cargo's profile folder,
-/// somewhere above the folder this test runs from.
 fn helper() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = format!("philoop-output{}", std::env::consts::EXE_SUFFIX);
@@ -17,7 +13,6 @@ fn helper() -> PathBuf {
     })
 }
 
-// The nearest file called `name` in a folder above `exe`.
 fn above(exe: &std::path::Path, name: &str) -> Option<PathBuf> {
     exe.ancestors()
         .skip(1)
@@ -30,8 +25,6 @@ fn the_helper_is_found_from_either_cargo_layout() {
     let target = tempfile::tempdir().unwrap();
     let release = target.path().join("release");
     let name = format!("philoop-output{}", std::env::consts::EXE_SUFFIX);
-    // Older Cargo runs this test from deps, newer Cargo from deeper inside
-    // build. Both put the workspace programs in the profile folder.
     let tests = [
         release.join("deps/philoop-0123"),
         release.join("build/philoop/0123/out/philoop-0123"),
@@ -45,7 +38,6 @@ fn the_helper_is_found_from_either_cargo_layout() {
     }
 }
 
-// A stereo hum, louder on the left, so mixing to mono is audible.
 fn hum(path: &std::path::Path) {
     let mut wav = hound::WavWriter::create(
         path,
@@ -65,14 +57,11 @@ fn hum(path: &std::path::Path) {
     wav.finalize().unwrap();
 }
 
-// Record into note `i` until live bars appear, then stop. Returns the frames added.
 fn take(d: &mut Desktop, control: &str, i: usize) -> usize {
     let length = |a: &Studio| a.agent.notes().get(i).map_or(0, |n| n.note.samples.len());
     let before = length(&d.app);
     click(d, control);
-    // The microphone never hands the press to the request box underneath.
     assert!(d.app.ctx.memory(|m| m.focused()).is_none());
-    // Live bars show the paced helper delivering audio before Stop.
     d.wait(|a| {
         a.agent
             .notes()
@@ -97,7 +86,6 @@ fn text_at(d: &mut Desktop, s: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing {s}"))
 }
 
-/// Opens the fixture song with a fresh offline session showing in the browser.
 fn open_session() -> Desktop {
     let mut d = open();
     d.app.create_session(String::new(), None);
@@ -115,8 +103,6 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
         helper: helper(),
         source: source.clone(),
     };
-    // Each take replays the hum from its start. Continuing adds to the
-    // first note. The microphone then starts a second, separate note.
     let first = take(&mut d, "record-note", 0);
     let more = take(&mut d, "note-continue-0", 0);
     let second = take(&mut d, "record-note", 1);
@@ -126,7 +112,6 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
     assert_eq!(notes[0].samples[first..], expected.samples[..more]);
     assert_eq!(notes[1].samples, expected.samples[..second]);
     eprintln!("Recorded {first} + {more} and {second} mono frames");
-    // Play sends one note alone to Manual output, in both channels.
     click(&mut d, "note-left-1");
     assert!(d.app.playing_file);
     let heard = d.pull(4800);
@@ -135,8 +120,6 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
     }
     click(&mut d, "note-left-1");
     assert!(!d.app.playing);
-    // Without text, the notes alone make the request. Save file keeps them
-    // in order beside the request, outside the song.
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
     saved(&mut d);
@@ -162,7 +145,6 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
         .unwrap()
         .keys()
         .all(|f| !f.contains(".note-")));
-    // Delete removes only that note's private recording.
     let folder = d.app.agent.notes()[0].file.parent().unwrap().to_owned();
     let kept = d.app.agent.notes()[1].file.clone();
     click(&mut d, "note-right-0");
@@ -178,7 +160,6 @@ fn click_at(d: &mut Desktop, at: Pos2) {
     d.check();
 }
 
-// Draw frames until an error shows, then dismiss it and return its text.
 fn error(d: &mut Desktop) -> String {
     let start = Instant::now();
     loop {
@@ -198,9 +179,6 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
     click_at(&mut d, save - vec2(0., 80.));
     d.frame(vec![Input::Text("Widen the chorus".into())]);
     assert_eq!(d.app.agent.draft(), ("Widen the chorus", 0));
-    // Send has no review step. The worker checks the message first. This
-    // harness is not installed, so the check fails, nothing runs and the
-    // words stay in the composer.
     d.app.agent.choose(bridge::Provider {
         id: "codex".into(),
         name: "Codex".into(),
@@ -222,9 +200,6 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
     assert!(error(&mut d).contains("Choose the harness again"));
     assert!(!d.app.agent.sending);
     assert_eq!(d.app.agent.draft(), ("Widen the chorus", 0));
-    // A checked message runs as soon as it arrives. It joins the
-    // conversation at once. This one is unknown to the worker, so the run is
-    // refused and the words return to the composer.
     let checked = || {
         let mut ev = Event::default();
         ev.reviewed = true;
@@ -240,7 +215,6 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
     assert_eq!(d.app.agent.draft(), ("", 2));
     assert!(error(&mut d).contains("Send the message again"));
     assert_eq!(d.app.agent.draft(), ("Widen the chorus", 0));
-    // Without a pending send, for example after a failed check, nothing runs.
     d.app.event(checked());
     d.frame(vec![]);
     assert_eq!(d.app.agent.draft(), ("Widen the chorus", 0));
@@ -266,8 +240,6 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     let tail = root.join("Tail.wav");
     hum(&groove);
     hum(&tail);
-    // The session in the browser on the left, and the Piano roll in the
-    // bottom pane.
     let pane = d.app.fl.browser.rect.center();
     d.app.show_pane(crate::fl::Pane::PianoRoll);
     d.frame(vec![]);
@@ -275,11 +247,9 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     let names = |d: &Desktop| -> Vec<Option<String>> {
         d.app.agent.notes().iter().map(|n| n.name.clone()).collect()
     };
-    // The paperclip opens the system picker, supplied here.
     d.app.probes.wav_path = Some(groove.clone());
     click(&mut d, "attach-note");
     assert_eq!(names(&d), [Some("Groove.wav".into())]);
-    // Dragging over the session shows where the files will go.
     let hint = "Drop audio to attach it to your message";
     assert!(shows(
         &files(&mut d, Some(pane), std::slice::from_ref(&tail), false),
@@ -289,18 +259,15 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
         &files(&mut d, Some(roll), std::slice::from_ref(&tail), false),
         hint
     ));
-    // A drop on another window is not an audio note.
     files(&mut d, Some(roll), std::slice::from_ref(&tail), true);
     assert_eq!(d.app.agent.notes().len(), 1);
     saved(&mut d);
-    // A drop on the session, or one with no known position, attaches every file.
     files(&mut d, Some(pane), &[tail.clone(), groove.clone()], true);
     files(&mut d, None, std::slice::from_ref(&tail), true);
     assert_eq!(
         names(&d),
         ["Groove.wav", "Tail.wav", "Groove.wav", "Tail.wav"].map(|n| Some(n.into()))
     );
-    // Unsupported files are refused without touching them.
     let mp3 = root.join("Idea.mp3");
     std::fs::write(&mp3, b"ID3").unwrap();
     files(&mut d, Some(pane), std::slice::from_ref(&mp3), true);
@@ -308,7 +275,6 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     d.app.dialog = Dialog::None;
     assert_eq!(std::fs::read(&mp3).unwrap(), b"ID3");
     assert_eq!(d.app.agent.notes().len(), 4);
-    // Attached audio travels like a recording, as a mono copy beside the request.
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
     saved(&mut d);
@@ -365,7 +331,6 @@ fn replies_stream_in_while_the_harness_works() {
         "{partial:?}"
     );
     assert!(partial.contains(&"Listening to the song…".into()));
-    // Each update replaces the reply so far. The step ends with the run.
     d.app
         .agent
         .streamed(Some("I'll hear the chorus first.\n\nIt".into()), None, None);

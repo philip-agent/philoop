@@ -1,12 +1,7 @@
-//! Philoop starts like FL Studio, with an untitled song and explicit Save /
-//! Save as…. Every open desktop song edits an isolated working copy so saved
-//! files on disk stay untouched until the musician saves.
 use super::*;
 use pages::{click, token};
 use std::path::Path;
 
-/// Start the desktop with no song named, as a launch does. The desktop's
-/// folder is Philoop's home.
 pub(super) fn launch() -> Desktop {
     let home = tempfile::tempdir().unwrap();
     let app = Studio::launch(
@@ -32,14 +27,12 @@ fn folder(d: &Desktop) -> PathBuf {
         .to_owned()
 }
 
-/// Wait until a new working copy than `old` is open.
 fn renewed(d: &mut Desktop, old: &Path) {
     d.wait(|a| !a.opening() && !a.reloading && a.working.as_ref().is_some_and(|w| w.dir() != old));
     d.frame(vec![]);
     d.check();
 }
 
-/// One committed edit, a new tempo.
 fn edit_bpm(d: &mut Desktop, bpm: u32) {
     let t = token(d);
     d.app.page_write(json!({"op":"tempo","bpm":bpm}));
@@ -53,8 +46,6 @@ fn press(d: &mut Desktop, key: &str) {
     click(d, key);
 }
 
-/// Press a dialog button and return whether that frame asked the window to
-/// close.
 fn click_closes(d: &mut Desktop, key: &str) -> bool {
     (0..3).for_each(|_| d.frame(vec![]));
     let at = d.app.pages.probes[key];
@@ -80,7 +71,6 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     let mut d = launch();
     let folder = folder(&d);
     let song = d.app.song.as_ref().unwrap();
-    // Like FL Studio, no question and no file first.
     assert!(d.app.dialog == Dialog::None);
     assert!(d.app.saved_path.is_none());
     assert!(!d.app.dirty());
@@ -90,7 +80,6 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     let unsaved = d.dir.path().join("Unsaved").canonicalize().unwrap();
     assert_eq!(folder.parent(), Some(unsaved.as_path()));
     assert_eq!(song.workspace, folder.join("Untitled.phlp"));
-    // No loose revision or origin JSON files.
     assert!(std::fs::read_dir(&folder).unwrap().all(|e| !e
         .unwrap()
         .file_name()
@@ -109,10 +98,8 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     assert_eq!(song.tracks.len(), 2);
     assert_eq!(song.tracks[1].id, track.id);
     assert_eq!(song.tracks[0].name, "Master");
-    // The tempo shows in the top bar.
     let tempo = d.app.pages.probes["tempo"];
     assert!(tempo.y < 66.);
-    // Each launch starts its own working folder.
     let mut other = Desktop {
         app: Studio::launch(
             &Context::default(),
@@ -136,18 +123,15 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
 fn an_untitled_song_without_edits_leaves_nothing_behind() {
     let mut d = launch();
     let first = folder(&d);
-    // New replaces it at once, and its working folder goes once the new song opens.
     d.key(Key::N, Modifiers::COMMAND);
     renewed(&mut d, &first);
     assert!(d.app.dialog == Dialog::None);
     assert!(!first.exists());
     let second = folder(&d);
     assert!(second.join("Untitled.phlp").is_file());
-    // So does FILE › New.
     pages::menu(&mut d, "FILE", "new");
     renewed(&mut d, &second);
     assert!(!second.exists());
-    // Closing the window takes the last working folder with it.
     let last = folder(&d);
     d.wait(|a| !a.close_pending());
     assert!(!d.draw_frame(vec![], true), "the window refused to close");
@@ -166,7 +150,6 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     let first = folder(&d);
     edit_bpm(&mut d, 90);
     assert!(d.app.dirty());
-    // Undoing back to the saved digest makes it clean again.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     pages::settle(&mut d, &t);
@@ -175,26 +158,22 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     d.key(Key::Y, Modifiers::COMMAND);
     pages::settle(&mut d, &t);
     assert!(d.app.dirty());
-    // Ask like FL Studio. Cancel keeps the song as it was.
     d.key(Key::N, Modifiers::COMMAND);
     assert!(d.app.dialog == Dialog::Unsaved(Next::New));
     press(&mut d, "unsaved-cancel");
     assert!(d.app.dialog == Dialog::None);
     assert_eq!(folder(&d), first);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "90");
-    // Esc is Cancel too.
     d.key(Key::N, Modifiers::COMMAND);
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.dialog == Dialog::None);
     assert!(first.join("Untitled.phlp").is_file());
-    // Don't save starts the new song and lets the edited one go.
     d.key(Key::N, Modifiers::COMMAND);
     press(&mut d, "unsaved-discard");
     renewed(&mut d, &first);
     assert!(!first.exists());
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "140");
     assert!(!d.app.dirty());
-    // Opening another song asks the same question.
     let second = folder(&d);
     edit_bpm(&mut d, 90);
     let saved = tempfile::tempdir().unwrap();
@@ -229,7 +208,6 @@ fn closing_asks_before_an_edited_untitled_song_goes() {
 #[test]
 fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_songs() {
     let mut d = launch();
-    // A Kick Sampler playing one note in its first clip.
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     for cmd in [
@@ -243,8 +221,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         pages::settle(&mut d, &t);
     }
     assert!(d.app.dirty());
-    // Like FL Studio, a first Save gives the song a folder of its own. A
-    // name already taken there refuses it without clobbering anything.
     let dest = tempfile::tempdir().unwrap();
     let taken = dest.path().join("Groove").join("Groove.phlp");
     std::fs::create_dir(taken.parent().unwrap()).unwrap();
@@ -261,8 +237,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     std::fs::remove_file(&taken).unwrap();
     std::fs::remove_dir(taken.parent().unwrap()).unwrap();
 
-    // First Save chooses a name and writes a standalone song with no JSON
-    // sidecars, in a new folder named after it.
     d.app.probes.save_path = Some(dest.path().join("Groove"));
     d.key(Key::S, Modifiers::COMMAND);
     d.wait(|a| !a.saving && !a.bridge.unsettled() && a.saved_path.is_some());
@@ -277,7 +251,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     assert!(std::fs::read_dir(groove.parent().unwrap())
         .unwrap()
         .all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".json")));
-    // It plays identically to a fresh render of the saved song and keeps Undo history.
     let v = philoop::snapshot(&groove, None).unwrap();
     let reference = philoop_music::render(
         &groove,
@@ -294,20 +267,17 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     d.space();
     assert!(d.app.pages.can_reverse(true));
 
-    // Editing a named song leaves Groove.phlp on disk untouched until Ctrl+S.
     edit_bpm(&mut d, 95);
     assert!(d.app.dirty());
     assert_eq!(
         philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
         json!([[0, 140]])
     );
-    // Closing a dirty named song asks "Save changes to Groove?".
     assert!(d.draw_frame(vec![], true), "closed dirty named song");
     assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
     press(&mut d, "unsaved-cancel");
     assert!(d.app.dialog == Dialog::None);
 
-    // Ctrl+S on a named song overwrites Groove.phlp with no file dialog.
     assert!(d.app.probes.save_path.is_none());
     d.save_song();
     assert!(!d.app.dirty());
@@ -316,7 +286,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         json!([[0, 95]])
     );
 
-    // Edit again and Save as… writes a standalone copy without changing Groove.phlp.
     edit_bpm(&mut d, 110);
     let remix = dest_dir.join("Remix.phlp");
     d.app.probes.save_path = Some(remix.clone());
@@ -335,7 +304,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         json!([[0, 110]])
     );
 
-    // Unsaved edits to Remix followed by Close -> Don't save leave Remix.phlp untouched.
     let work = folder(&d);
     edit_bpm(&mut d, 125);
     assert!(d.app.dirty());
@@ -349,10 +317,6 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     );
 }
 
-/// What a crash leaves in Philoop's home: a working folder whose song has
-/// changed to `bpm` since it was saved as `saved`, or since it started
-/// untitled, with the session lock's note of its title, saved digest and
-/// file.
 fn leave_crash(home: &Path, title: &str, saved: Option<&Path>, bpm: u32) {
     let dir = philoop::untitled::root(home).join("crashed");
     std::fs::create_dir_all(&dir).unwrap();
@@ -372,7 +336,6 @@ fn leave_crash(home: &Path, title: &str, saved: Option<&Path>, bpm: u32) {
     std::fs::write(dir.join("session.lock"), note.to_string()).unwrap();
 }
 
-/// The next launch keeps what the crash left as a backup.
 fn relaunch(d: &Desktop) -> Vec<String> {
     let projects = d.app.projects.as_deref();
     philoop::untitled::recover(&philoop::untitled::root(d.dir.path()), projects)
@@ -385,7 +348,6 @@ fn revert_to_last_backup_brings_back_an_untitled_song_after_a_crash() {
     d.app.projects = Some(projects.clone());
     let backups = projects.join("Backup");
     let fresh = folder(&d);
-    // Before any crash there is no backup to revert to.
     pages::menu(&mut d, "FILE", "revert");
     assert!(d.app.dialog == Dialog::None);
     assert_eq!(folder(&d), fresh);
@@ -393,12 +355,9 @@ fn revert_to_last_backup_brings_back_an_untitled_song_after_a_crash() {
     d.button(HOLD, true);
     d.button(HOLD, false);
     d.frame(vec![]);
-    // An earlier session crashed with an untitled song at 90 BPM. This
-    // launch's song is safe from that recovery while it runs.
     leave_crash(d.dir.path(), "Untitled", None, 90);
     assert_eq!(relaunch(&d), ["Untitled"]);
     assert!(fresh.exists());
-    // An untitled song's backup waits in Projects' Backup.
     assert!(philoop::untitled::last_backup(&backups, "Untitled").is_some());
     pages::menu(&mut d, "FILE", "revert");
     renewed(&mut d, &fresh);
@@ -407,10 +366,7 @@ fn revert_to_last_backup_brings_back_an_untitled_song_after_a_crash() {
     assert_eq!((song.title.as_str(), song.bpm.as_str()), ("Untitled", "90"));
     assert!(d.app.saved_path.is_none());
     assert!(d.app.dirty());
-    // Like FL Studio, the backup stays for another revert.
     assert!(philoop::untitled::last_backup(&backups, "Untitled").is_some());
-    // Save asks for a name, as for any untitled song, and gives the song a
-    // folder of its own.
     let dest = tempfile::tempdir().unwrap();
     let picked = dest.path().canonicalize().unwrap().join("Kept.phlp");
     d.app.probes.save_path = Some(picked.clone());
@@ -429,7 +385,6 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
     let mut d = launch();
     let projects = d.dir.path().join("Projects");
     d.app.projects = Some(projects.clone());
-    // Groove has a folder of its own, as its first save made it.
     let dest = tempfile::tempdir().unwrap();
     let own = dest.path().canonicalize().unwrap().join("Groove");
     std::fs::create_dir(&own).unwrap();
@@ -439,16 +394,13 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
         .unwrap();
     leave_crash(d.dir.path(), "Groove", Some(&groove), 120);
     assert_eq!(relaunch(&d), ["Groove"]);
-    // Like FL Studio, its backup waits in its own folder's Backup.
     assert!(philoop::untitled::last_backup(&own.join("Backup"), "Groove").is_some());
     assert!(!projects.join("Backup").exists());
-    // Groove opens as saved. Then it changes.
     d.app.send(json!({"op":"open","path":groove}));
     d.wait(|a| !a.opening() && !a.reloading && a.saved_path.is_some());
     d.frame(vec![]);
     d.check();
     edit_bpm(&mut d, 110);
-    // Reverting would lose that change, so it asks first. Cancel keeps it.
     let edited = folder(&d);
     pages::menu(&mut d, "FILE", "revert");
     assert!(matches!(d.app.dialog, Dialog::Unsaved(Next::Send(_))));
@@ -458,7 +410,6 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
     pages::menu(&mut d, "FILE", "revert");
     press(&mut d, "unsaved-discard");
     renewed(&mut d, &edited);
-    // The backup's 120 BPM comes back as Groove, unsaved.
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.title.as_str(), song.bpm.as_str()), ("Groove", "120"));
     assert_eq!(d.app.saved_path.as_ref(), Some(&groove));
@@ -467,7 +418,6 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
         philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
         json!([[0, 100]])
     );
-    // Save writes it to Groove.phlp with no file dialog.
     d.save_song();
     assert!(!d.app.dirty());
     assert_eq!(
@@ -527,7 +477,6 @@ fn save_from_the_close_question_saves_then_closes() {
     let path = picked.with_file_name("Kept").join("Kept.phlp");
     assert!(d.draw_frame(vec![], true));
     press(&mut d, "unsaved-save");
-    // The window closes once the song is safe on disk.
     let start = Instant::now();
     loop {
         let output = d.frame_output(vec![], false);

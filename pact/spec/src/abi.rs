@@ -62,7 +62,6 @@ pub mod exports {
     pub const SET_PARAM: &str = "pact_set_param";
     pub const GET_PARAM: &str = "pact_get_param";
 
-    // Optional exports:
     pub const FORMAT_PARAM: &str = "pact_format_param";
     pub const PARSE_PARAM: &str = "pact_parse_param";
     pub const GET_STATE: &str = "pact_get_state";

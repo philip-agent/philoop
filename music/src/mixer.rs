@@ -1,9 +1,3 @@
-//! The mixer shared by `arrange`, `audio` and the desktop: FL Studio 2026's
-//! fader curve and panning law, the 3-band track EQ, stereo separation, fixed
-//! 25-slot FX metadata, and the routing of a traditional DAW. Every track
-//! outputs to Master or a bus and can send to buses, before or after its
-//! fader. Feedback loops are refused, and solo follows each soloed track's
-//! path.
 use crate::playlist::FX_SLOTS;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -572,7 +566,6 @@ pub fn resolve_slots(
         .map(|(id, (_, at))| (*at, id.clone()))
         .collect();
     parked.sort();
-    // Place effects that carry an explicit slot first.
     let mut unplaced = vec![];
     for id in &active {
         if let Some(meta) = fx.get(id) {
@@ -621,7 +614,6 @@ pub fn commit_slots_edits(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let mut fx = old_fx.clone();
-    // Remove metadata for effects that used to live on this track; re-add below.
     let kept: BTreeSet<&str> = slots
         .iter()
         .flatten()
@@ -679,7 +671,6 @@ mod tests {
         assert_eq!(fl_volume_gain(1.0), 1.0);
         let top_db = 20.0 * fl_volume_gain(1.25).log10();
         assert!((top_db - 5.59).abs() < 0.02, "{top_db}");
-        // FL's 78% channel knob, which After Hours' faders fold in.
         let knob = fl_volume_gain(100.0 / 128.0);
         assert!((knob - 0.551).abs() < 0.002, "{knob}");
         for v in [0.0, 0.25, 0.5, 100.0 / 128.0, 1.0, 1.25] {
@@ -703,14 +694,10 @@ mod tests {
     #[test]
     fn stereo_separation_matches_fl_direction() {
         assert_eq!(stereo_sep_gains(0.0), (1.0, 1.0));
-        // Positive = merged (mono: side = 0).
         assert_eq!(stereo_sep_gains(1.0), (1.0, 0.0));
-        // Negative = separated (side-only: mid = 0).
         assert_eq!(stereo_sep_gains(-1.0), (0.0, 1.0));
     }
 
-    /// Drums and Keys output to the Group bus, which outputs to Master.
-    /// Keys sends to the Verb bus before its fader.
     fn routed_song() -> Value {
         json!({"tracks":{
             "drums":{"kind":"instrument","name":"Drums","position":0,"output":"group"},
@@ -740,15 +727,12 @@ mod tests {
         assert_eq!(order[0], "backing");
         assert!(at("group") < at("verb") && at("verb") < at("keys"));
         assert!(at("group") < at("drums"));
-        // Routing a bus back into a track that feeds it is a loop, even
-        // through a zero-gain send.
         assert!(routes.would_loop("group", "verb"));
         assert!(routes.would_loop("verb", "verb"));
         assert!(!routes.would_loop("bass", "verb"));
         let mut looped = song.clone();
         looped["tracks"]["group"]["sends"] = json!({"verb":0.0});
         assert!(Routes::read(&looped).order().is_err());
-        // Every track on Master and no sends is the plain sum.
         let plain = json!({"tracks":{"a":{"kind":"audio","name":"A","position":0}}});
         assert!(!routed(&plain));
         Ok(())
@@ -766,22 +750,17 @@ mod tests {
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
         let mut song = routed_song();
         assert!(silenced(&song).is_empty());
-        // Keys keeps its bus, its send target and Master. Drums and Bass go.
         assert_eq!(silenced_with(&song, &["keys"]), ids(&["bass", "drums"]));
-        // A soloed bus keeps what feeds it, sends included.
         assert_eq!(silenced_with(&song, &["verb"]), ids(&["bass", "drums"]));
         assert_eq!(silenced_with(&song, &["group"]), ids(&["bass"]));
-        // Bass alone plays into Master.
         assert_eq!(
             silenced_with(&song, &["bass"]),
             ids(&["drums", "group", "keys", "verb"])
         );
-        // Two soloed tracks keep both paths.
         assert_eq!(
             silenced_with(&song, &["bass", "drums"]),
             ids(&["keys", "verb"])
         );
-        // A muted path stays in the solo; mute is separate.
         song["tracks"]["group"]["mute"] = json!(true);
         assert_eq!(silenced_with(&song, &["keys"]), ids(&["bass", "drums"]));
     }

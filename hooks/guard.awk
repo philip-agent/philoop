@@ -1,19 +1,4 @@
-# PreToolUse hook for Claude Code and Codex on every platform. Both run it
-# through git, as `git -c "alias.philoop-guard=!awk -f hooks/guard.awk"
-# philoop-guard`, so it needs only the awk that comes with Git for Windows and
-# with macOS and Linux. It refuses shell commands that stop or close processes
-# found by name, path, window title or command line. Every worktree runs the
-# same cargo, rustc, test and desktop programs, so a name never tells whose
-# process it is. Stopping one process by its ID still works.
-
 BEGIN {
-    # Where a command starts: a line, statement, group, pipeline stage or
-    # command substitution, the body of cmd's for, a PowerShell assignment,
-    # after a shell's -c or cmd's /c, and anywhere in the command lines of
-    # PowerShell and of tools/run.sh and run.ps1, which run them. Words that
-    # run the word after them can come first, with their options and values,
-    # counts and variables, and so can a path or a quote before the command's
-    # own name.
     at = "([\n;&|({`]|\\)[ \t]*do[ \t]|\\$[a-z_][a-z0-9_:]*[ \t]*=|(sh|su)(\\.exe)?[\"']?[ \t]([^;&|\n]*[ \t])?-[a-z]*c[ \t]"
     at = at "|(powershell|pwsh|run\\.sh|run\\.ps1)(\\.exe)?[\"']?([ \t][^;&|\n]*)?[ \t:]|cmd(\\.exe)?[\"']?[ \t]([^;&|\n]*[ \t])?//?[ck][ \t])[ \t]*"
     at = at "((sudo|doas|su|exec|eval|nohup|xargs|time|env|nice|timeout|watch|command|builtin|if|elif|while|until|then|do|else|!|\\.|start|start-process|saps|iex|invoke-expression)"
@@ -38,7 +23,6 @@ END {
     }
 }
 
-# The text of tool_input.command, a string or a list of strings.
 function command(s,    out) {
     if (!match(s, /"tool_input"[ \t\r\n]*:[ \t\r\n]*\{/)) return ""
     s = substr(s, RSTART + RLENGTH)
@@ -56,14 +40,12 @@ function command(s,    out) {
     }
 }
 
-# Decode the JSON string at the start of s and set used to its length.
 function string(s,    i, j, k, t, out, code) {
     i = 2
     while (1) {
         j = index(substr(s, i), "\"")
         if (!j) { used = length(s); t = substr(s, 2); break }
         j += i - 1
-        # A quote after an odd number of backslashes is part of the string.
         for (k = j - 1; k > 1 && substr(s, k, 1) == "\\"; k--) ;
         if ((j - 1 - k) % 2 == 0) { used = j; t = substr(s, 2, j - 2); break }
         i = j + 1
@@ -97,7 +79,6 @@ function hex(h,    i, v) {
     return v
 }
 
-# Commands that stop processes by name, path or filter on their own.
 function byname(c,    name) {
     # PowerShell takes the start of a parameter's name when no other shares
     # it: -Name from -n and -ProcessName from -pr. After kill's -n only a name
@@ -114,14 +95,10 @@ function byname(c,    name) {
         wmic(c, "kill")
 }
 
-# Whether c runs the program w as a command, other than as a PowerShell
-# -WhatIf dry run or with signal 0, which only asks whether a process
-# exists, with the rest of its statement matching args.
 function runs(c, w, args,    rest) {
     while (match(c, at w "(\\.exe)?[\"']?")) {
         rest = substr(c, RSTART + RLENGTH)
         c = rest
-        # Part of a longer name.
         if (rest ~ /^[a-z0-9_.-]/) continue
         if (match(rest, /[;&|\n)}]/)) rest = substr(rest, 1, RSTART - 1)
         if (rest ~ /(^|[ \t])-(wh|wha|what|whati|whatif|wi)(:[ \t]*\$true)?([ \t"']|$)/) continue
@@ -131,8 +108,6 @@ function runs(c, w, args,    rest) {
     return 0
 }
 
-# Ways to stop or close a process: commands, PowerShell's ForEach-Object
-# with a method's name, and the methods themselves.
 function stops(c) {
     return runs(c, "(stop-process|spps|taskkill|tskill|pkill|killall|kill|remove-ciminstance|rcim|remove-wmiobject|rwmi)", "") ||
         runs(c, "(invoke-cimmethod|invoke-wmimethod|iwmi)", "[^a-z0-9_-]terminate([^a-z0-9_-]|$)") ||
@@ -142,7 +117,6 @@ function stops(c) {
         c ~ /(^|[^a-z0-9_-])call[ \t]+terminate([^a-z0-9_-]|$)/
 }
 
-# Ways to find processes other than by a known ID.
 function searches(c) {
     if ((c ~ /(^|[^a-z0-9_-])(get-ciminstance|gcim|get-wmiobject|gwmi|invoke-cimmethod|invoke-wmimethod|iwmi)([^a-z0-9_-]|$)/ &&
             c ~ /win32_process/) ||
@@ -157,9 +131,6 @@ function searches(c) {
         finds(c, "tasklist(\\.exe)?", "(//?|-)fi[ \t]+[\"']?pid[ \t]+eq")
 }
 
-# Whether c runs the program w other than with an ID, when id matches the
-# rest of that program's statement: up to the next separator, or the end of
-# the group or block it sits in.
 function finds(c, w, id,    before, rest) {
     while (match(c, w)) {
         before = RSTART > 1 ? substr(c, RSTART - 1, 1) : ""
@@ -172,9 +143,6 @@ function finds(c, w, id,    before, rest) {
     return 0
 }
 
-# Whether a wmic statement in c kills processes (kind "kill") or lists them
-# (kind "find"), other than one process chosen by its ID alone. A where
-# clause can hold parentheses, so only separators end the statement.
 function wmic(c, kind,    before, rest) {
     while (match(c, /wmic(\.exe)?/)) {
         before = RSTART > 1 ? substr(c, RSTART - 1, 1) : ""

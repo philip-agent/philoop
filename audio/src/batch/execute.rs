@@ -1,4 +1,3 @@
-//! One traversal per job, including registered offline kernels.
 use super::*;
 use audio::Signal;
 use planning::{interval, span, spans, Baseline};
@@ -287,8 +286,6 @@ pub fn commit(
                 let info = &results[src];
                 let key = text(info, "key");
                 let tmp = scratch.join(format!("{key}.npy"));
-                // Lend existing NPY files directly. A chunked input to an opaque
-                // processor is assembled once, then shared by its consumers.
                 if kernel && (tmp.is_file() || info.get("chunks").is_none()) {
                     let path = if tmp.is_file() {
                         tmp
@@ -369,7 +366,7 @@ pub fn commit(
                 if let Some((path, bytes)) = disposable.remove(src) {
                     match fs::remove_file(path) {
                         Ok(()) => live -= bytes,
-                        // A user module may keep its read-only mapping until the isolated job exits.
+                        // EXTERNAL: A user module may keep its read-only mapping until the isolated job exits.
                         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
                         Err(e) => return Err(e.into()),
                     }
@@ -451,8 +448,6 @@ fn open_cached(
     Ok((folder, m))
 }
 
-// Ordered by exclusive end. A computed span can start inside a prefix
-// read (history or checkpoint), but only the read is valid for that demand.
 #[derive(Default)]
 struct Parts(BTreeMap<usize, Signal>);
 
@@ -502,8 +497,6 @@ impl Parts {
     }
 }
 
-// Pack just the union of the requested output, once per target. Even
-// overlapping and duplicate requests share samples in the return files.
 fn clips(windows: &[Span]) -> (Vec<Span>, Vec<Value>) {
     let ranges = planning::union(windows.to_vec());
     let mut offsets = BTreeMap::new();
@@ -604,8 +597,6 @@ pub fn preview(
             } else {
                 &source
             };
-            // Share a single exchange of planar inputs and outputs with the
-            // host. Native DSP still runs directly on one interval at a time.
             let group = if n["op"] == "kernel" { work.len() } else { 1 };
             for ranges in work.chunks(group) {
                 let mut inputs = BTreeMap::new();

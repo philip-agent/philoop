@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) mod motion;
 
-/// Seven Sampler tracks, each with its own strip. One bar is 96,000 frames at 120 BPM.
 pub(super) fn open() -> Desktop {
     open_with(Output::Manual)
 }
@@ -26,8 +25,6 @@ pub(super) fn open_with(output: Output) -> Desktop {
     d.frame(vec![]);
     d
 }
-/// Where a control or a menu item was last drawn: a probe of the windows
-/// and dialogs, or of FL Studio's controls.
 pub(super) fn at(d: &Desktop, key: &str) -> Pos2 {
     d.app
         .pages
@@ -37,10 +34,8 @@ pub(super) fn at(d: &Desktop, key: &str) -> Pos2 {
         .or_else(|| controls::probe(&d.app.ctx, key))
         .unwrap_or_else(|| panic!("Missing {key}"))
 }
-/// Clicks a main menu's title, then one of its items, as `item-<key>`.
 pub(super) fn menu(d: &mut Desktop, title: &str, item: &str) {
     click(d, &format!("menu-{title}"));
-    // Egui places a new menu in the frame after it opens.
     d.frame(vec![]);
     d.frame(vec![]);
     click(d, &format!("item-{item}"));
@@ -54,7 +49,6 @@ pub(super) fn click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     d.check();
 }
-/// Two quick clicks.
 pub(super) fn double_click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     let at = at(d, key);
@@ -78,7 +72,6 @@ pub(super) fn settle(d: &mut Desktop, old: &str) {
     d.frame(vec![]);
     d.check();
 }
-/// Wait until the desktop shows the revision a peer saved last.
 fn follow(d: &mut Desktop, token: &Value) {
     d.wait(|s| {
         !s.bridge.unsettled()
@@ -142,7 +135,6 @@ fn a_playlist_song_shows_its_tracks_and_clips() {
     let strip = &s.tracks[d.app.track(s)];
     assert_eq!((strip.id.as_str(), strip.name.as_str()), ("keys", "Keys"));
     assert_eq!(strip.instrument, None);
-    // Space plays the song as a fresh render does.
     let reference = d.reference();
     d.space();
     d.wait(|s| s.playing);
@@ -156,8 +148,6 @@ fn project_settings_regroup_bars_until_undo() {
     let mut d = open();
     let path = d.workspace();
     let original = d.reference();
-    // The song ends on a bar line of the meter. One beat
-    // lasts 24,000 frames at 120 BPM.
     let end = |d: &Desktop| d.app.song.as_ref().unwrap().frames;
     let before = end(&d);
     assert_eq!(before % (4 * 24000), 0);
@@ -167,7 +157,6 @@ fn project_settings_regroup_bars_until_undo() {
         d.frame(vec![]);
     }
     assert!(d.app.dialog == Dialog::Settings);
-    // Each choice applies at once and leaves the settings open.
     click(&mut d, "meter-beats");
     film.snap(&mut d, "Project settings · beats per bar");
     let t = token(&d);
@@ -180,7 +169,6 @@ fn project_settings_regroup_bars_until_undo() {
     assert_eq!(saved["score"]["meter"], json!([3, 4]));
     assert_eq!(end(&d) % (3 * 24000), 0);
     assert!(original == d.render(before));
-    // An untrimmed clip is as long as the bars its notes reach, in the new meter.
     let length = |d: &Desktop| {
         data(d)
             .view
@@ -248,7 +236,6 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
         philoop_music::beat_frame(&json!({"tempo":[[0, bpm]]}), 48000, &json!(beats)).unwrap()
     };
     let bpm = |d: &Desktop| d.app.song.as_ref().unwrap().bpm.clone();
-    // A recording on bar 3, and the fixture song's Turn marker on bar 5.
     let wav = d.dir.path().join("hit.wav");
     std::fs::write(
         &wav,
@@ -270,8 +257,6 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     let turn = 4 * philoop_music::playlist::BAR;
     assert_eq!(before["playlist"]["markers"]["Turn"], turn);
     let tempo = d.app.pages.probes["tempo"];
-    // Drag up, one BPM for every four points, as on every number display.
-    // It saves once, on release.
     let t = token(&d);
     d.motion(tempo);
     d.button(tempo, true);
@@ -283,14 +268,11 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     assert_eq!(bpm(&d), "130");
     let after = score();
     assert_eq!(after["tempo"], json!([[0, 130]]));
-    // Like FL Studio, the marker and the recording stay on their bars, and
-    // the recording keeps its length. The marker counts ticks.
     assert_eq!(after["playlist"]["markers"]["Turn"], turn);
     let marker = data(&d).view.markers.iter().find(|m| m.name == "Turn");
     assert_eq!(marker.map(|m| m.frame), Some(beat(json!(130), 16)));
     let start = beat(json!(130), 8);
     assert_eq!(after["clips"][&clip]["span"], json!([start, start + 12000]));
-    // Esc during a drag keeps the tempo.
     let t = token(&d);
     pause(&mut d);
     d.button(tempo, true);
@@ -300,8 +282,6 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     d.button(tempo - vec2(0., 40.), false);
     (0..40).for_each(|_| d.frame(vec![]));
     assert_eq!((token(&d), bpm(&d)), (t.clone(), "130".into()));
-    // Each turn of the wheel is a BPM. A pause in turning saves them as
-    // one edit.
     d.motion(tempo);
     for _ in 0..2 {
         d.frame(vec![Input::MouseWheel {
@@ -313,7 +293,6 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     assert_eq!(token(&d), t);
     settle(&mut d, &t);
     assert_eq!(bpm(&d), "132");
-    // Double-click to type one, with up to three decimals.
     let t = token(&d);
     pause(&mut d);
     double_click(&mut d, "tempo");
@@ -322,7 +301,6 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     d.key(Key::Enter, Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(bpm(&d), "98.5");
-    // Ctrl+Z undoes one gesture at a time, the recording too.
     for expected in ["132", "130", "120"] {
         let t = token(&d);
         d.key(Key::Z, Modifiers::COMMAND);
@@ -342,7 +320,6 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
     d.pull(48000);
     d.wait(|s| s.position >= 48000);
     let at = d.app.position;
-    // Drag the tempo from 120 to 130 BPM while the song plays.
     let t = token(&d);
     let tempo = d.app.pages.probes["tempo"];
     d.motion(tempo);
@@ -352,12 +329,10 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
     d.button(tempo - vec2(0., 40.), false);
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "130");
-    // Like FL Studio, it plays on from the same beat at the new tempo.
     d.wait(|s| s.playing && !s.pending());
     let from = d.app.position;
     assert!(from.abs_diff(at * 120 / 130) <= 1, "{at} {from}");
     compare(&d.pull(4800), &d.played(from, 4800));
-    // Stop returns to where playback began.
     d.space();
     assert!(!d.app.playing);
     assert_eq!(d.app.position, 0);
@@ -382,10 +357,6 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     .unwrap();
     let mut d = Desktop { app, dir };
     d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
-    // A hat on the last sixteenth plays through an echo on its track, which
-    // rings beyond the one-bar song. The hat ends within that bar.
-    // Echoes three quarters of a beat apart come back to the same place in
-    // the bar only every sixteenth echo.
     let hat = d.dir.path().join("Hat.wav");
     fixture::write_sound(&hat, "Hat").unwrap();
     let echo = json!({"op":"patch","graph":{"nodes":{
@@ -411,15 +382,12 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     );
     follow(&mut d, &v["token"]);
     assert_eq!(d.app.song.as_ref().unwrap().frames, BAR as u64);
-    // Keep is the default.
     let keep = d.dir.path().join("keep.wav");
     d.export_wav(keep.clone());
     d.wait(|a| !a.exporting);
     let kept = wav(&keep);
     assert!(kept.len() > BAR + 4800, "{}", kept.len());
     assert_eq!(kept[..BAR], d.reference()[..]);
-    // Wrap is remembered for the next export. The file is the song as
-    // Repeat plays it once the echoes of earlier passes have come around.
     let looped = d.dir.path().join("loop.wav");
     d.app.probes.wav_path = Some(looped.clone());
     d.key(Key::E, Modifiers::COMMAND);
@@ -430,7 +398,6 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     let wrapped = wav(&looped);
     assert_eq!(wrapped.len(), BAR);
     compare(&wrapped, &d.looped([0, BAR as u64], 16 * BAR)[15 * BAR..]);
-    // The echo is longer than the song, so it wraps more than once.
     assert!(kept.len() > 2 * BAR);
     let mut sum = kept[..BAR].to_vec();
     for (i, x) in kept[BAR..].iter().enumerate() {
@@ -453,13 +420,11 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     click(&mut d, "export-wav");
     d.wait(|a| !a.exporting);
     assert_eq!(wav(&cut), kept[..BAR]);
-    // A selection has the same choice. Cut exports it exactly.
     d.app.set_range(Some([BAR as u64 / 2, BAR as u64 + 4800]));
     let part = d.dir.path().join("part.wav");
     d.export_wav(part.clone());
     d.wait(|a| !a.exporting);
     assert_eq!(wav(&part), kept[BAR / 2..BAR + 4800]);
-    // Keep lets the echo finish after it, as the song does.
     let rest = d.dir.path().join("rest.wav");
     d.app.probes.wav_path = Some(rest.clone());
     d.key(Key::E, Modifiers::COMMAND);
@@ -487,8 +452,6 @@ fn marker_leaves_running_loop_unchanged() {
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
     compare(&d.pull(1024), &fresh[..1024]);
-    // A marker only labels time, so the loop keeps playing through the
-    // save. It counts ticks: beat 28 is frame 672,000 at 120 BPM.
     d.app.page_write(json!({"op":"arrange","edits":[
         {"path":["playlist","markers","Last"],"value":28 * 960}
     ]}));

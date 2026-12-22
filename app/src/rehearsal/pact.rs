@@ -1,6 +1,3 @@
-//! PACT faceplates, temporary agent views, stock controls, floating
-//! effects, browser discovery, the User Library and what PACT plugins hear
-//! of the song as it plays.
 use super::pages::{at, click, menu, settle, token};
 use super::*;
 use crate::windows::Win;
@@ -164,7 +161,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, Some(synth_ui));
     let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
 
-    // A PACT instrument on empty Mixer space creates its own strip.
     d.app.fl.bottom.height = Some(525.);
     d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
@@ -192,7 +188,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected audible PACT synth output"
     );
 
-    // The Instrument window opens on the full faceplate. Wrapper settings start hidden.
     d.app.open_window(Win::Instrument("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
@@ -220,7 +215,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "flush monolithic faceplate should hide wrapper controls until gear is toggled: {shown:?}"
     );
 
-    // The gear reveals instrument settings. Pan and gain live on the track strip.
     click(&mut d, "instrument-gear-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
@@ -250,7 +244,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "gear OFF should collapse wrapper controls back to flush mode: {collapsed:?}"
     );
 
-    // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
     let old_cutoff = score(&d)["instruments"]["acid-sub"]["params"]["filter/cutoff"]
         .as_f64()
         .unwrap();
@@ -267,7 +260,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let after_knob_audio = d.render(16_000);
     assert_ne!(before_audio, after_knob_audio);
 
-    // 4. Click the OAC semantic `"brighten"` tool button -> runs `plugin_tool` atomically.
     let old_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
@@ -282,7 +274,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected brighten tool to add 6 dB drive: {old_drive} -> {new_drive}"
     );
 
-    // An Agent View selects its track and opens the floating Instrument window.
     d.app.select_track("backing");
     d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
@@ -333,7 +324,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected polished Agent View bar with title, AGENT VIEW badge, and Plugin UI dismiss button in {jit_texts:?}"
     );
 
-    // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
     let before_oac_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
@@ -348,14 +338,11 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected Agent OAC knob drag to raise drive: {before_oac_drive} -> {after_oac_drive}"
     );
 
-    // Click "Plugin UI" -> returns cleanly to the bespoke monolithic faceplate (`view` cleared).
     let t = token(&d);
     click(&mut d, "pact-view-acid-sub-back");
     settle(&mut d, &t);
     assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
-    // A dropped WAV replaces the instrument alone. Undo restores the plugin,
-    // including its parameter edits, on the very same clip.
     let before = score(&d).clone();
     let file = d.dir.path().join("Kick.wav");
     fixture::write_sound(&file, "Kick").unwrap();
@@ -377,11 +364,9 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     super::mixer::undo(&mut d);
     assert_eq!(score(&d), &before);
 
-    // Close the Instrument window so Mixer is clearly visible.
     d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
 
-    // 7. Raise Mixer and drop headless `gain-drive.pact` onto it -> loads into Master Slot 1.
     d.app.fl.bottom.height = Some(525.);
     d.app.show_pane(crate::fl::Pane::Mixer);
     for _ in 0..3 {
@@ -394,7 +379,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     settle(&mut d, &t);
     assert_eq!(score(&d)["effects"]["gain-drive"]["op"], "pact");
 
-    // 8. Click Master Slot 1 -> opens floating `Win::Effect("gain-drive")` in Philoop's Stock UI!
     for _ in 0..3 {
         d.frame(vec![]);
     }
@@ -449,8 +433,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected Stock UI boost knob drag in Win::Effect to raise gain: {old_boost} -> {new_boost}"
     );
 
-    // 9. Close `Win::Effect("gain-drive")`, then push an Agent OAC View on the effect ->
-    // Philoop automatically opens & foregrounds `Win::Effect("gain-drive")`!
     d.app.close_window(Win::Effect("gain-drive".into()));
     d.frame(vec![]);
     assert!(!d
@@ -496,7 +478,6 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     }
     super::mixer::hear(&mut d);
     d.app.close_window(Win::Effect("gain-drive".into()));
-    // Five instrument edits plus the effect, its boost adjustment and its Agent View.
     for _ in 0..8 {
         super::mixer::undo(&mut d);
     }
@@ -532,7 +513,6 @@ fn dropping_pact_effects_on_a_strip_fills_its_first_free_slot() {
     d.app.select_track("backing");
     d.frame(vec![]);
     assert!(texts(&mut d).iter().any(|s| s == "gain-drive (Keys)"));
-    // With Master selected the floating controls still change Keys, slot 2.
     click(&mut d, "effect-gear-gain-drive");
     assert!(texts(&mut d).iter().any(|s| s == "S2"));
     let t = token(&d);
@@ -564,7 +544,6 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     let _ = write_pact(&library, "acid-sub.pact", SYNTH_SRC, None);
     let _ = write_pact(&library, "gain-drive.pact", FX_SRC, None);
 
-    // Add the library folder to Browser Places and let the background indexer scan it.
     d.app.fl.browser.folders.push(library);
     d.app.fl.browser.label = crate::fl::Label::Instruments;
     let start = Instant::now();
@@ -584,7 +563,6 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    // Double-click `acid-sub.pact` in Browser -> adds an instrument track.
     let t = token(&d);
     let pos = at(&d, "browser-item-acid-sub.pact");
     d.motion(pos);
@@ -596,7 +574,6 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     settle(&mut d, &t);
     assert_eq!(score(&d)["instruments"]["acid-sub"]["op"], "pact");
 
-    // Switch Browser to Audio effects -> `gain-drive.pact` appears and double-click loads it!
     d.app.fl.browser.label = crate::fl::Label::Effects;
     for _ in 0..4 {
         d.frame(vec![]);
@@ -625,57 +602,34 @@ fn wrong_category_pact_drops_on_mixer_are_refused_without_unconfirmed_edits() {
     for _ in 0..3 {
         d.frame(vec![]);
     }
-    let synth = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
-    let fx = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
-    let before = score(&d).clone();
-    let t = token(&d);
+    let instrument = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
+    let effect = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let original_score = score(&d).clone();
+    let original_token = token(&d);
 
-    // 1. Dropping a PACT effect onto empty Mixer space must be refused cleanly.
-    let empty = at(&d, "mixer-empty");
-    d.files(Some(empty), &[fx], true);
-    super::pages::saved(&mut d);
-    assert_eq!(token(&d), t);
-    assert_eq!(score(&d), &before);
-    assert!(
-        d.app.unconfirmed.is_empty(),
-        "effect on mixer-empty must not create unconfirmed edits: {:?}",
-        d.app.unconfirmed
-    );
-    assert!(
-        d.app.pages.failed.is_empty(),
-        "effect on mixer-empty must not fail pages: {}",
-        d.app.pages.failed
-    );
-    assert!(matches!(d.app.dialog, Dialog::None));
+    let assert_drop_refused = |d: &mut Desktop, plugin: &PathBuf, target: &str| {
+        let position = at(d, target);
+        d.files(Some(position), std::slice::from_ref(plugin), true);
+        super::pages::saved(d);
+        assert_eq!(token(d), original_token, "{target}");
+        assert_eq!(score(d), &original_score, "{target}");
+        assert!(
+            d.app.unconfirmed.is_empty(),
+            "{target} left unconfirmed edits {:?}",
+            d.app.unconfirmed
+        );
+        assert!(
+            d.app.pages.failed.is_empty(),
+            "{target} failed with {}",
+            d.app.pages.failed
+        );
+        assert!(matches!(d.app.dialog, Dialog::None), "{target}");
+    };
 
-    // 2. Dropping a PACT instrument onto a Mixer strip must be refused cleanly.
-    let strip = at(&d, "mixer-keys");
-    d.files(Some(strip), std::slice::from_ref(&synth), true);
-    super::pages::saved(&mut d);
-    assert_eq!(token(&d), t);
-    assert_eq!(score(&d), &before);
-    assert!(
-        d.app.unconfirmed.is_empty(),
-        "instrument on mixer strip must not create unconfirmed edits: {:?}",
-        d.app.unconfirmed
-    );
-    assert!(d.app.pages.failed.is_empty());
-    assert!(matches!(d.app.dialog, Dialog::None));
-
-    // 3. Dropping a PACT instrument onto an FX slot must be refused cleanly.
+    assert_drop_refused(&mut d, &effect, "mixer-empty");
+    assert_drop_refused(&mut d, &instrument, "mixer-keys");
     click(&mut d, "mixer-keys");
-    let slot = at(&d, "mixer-slot-2");
-    d.files(Some(slot), &[synth], true);
-    super::pages::saved(&mut d);
-    assert_eq!(token(&d), t);
-    assert_eq!(score(&d), &before);
-    assert!(
-        d.app.unconfirmed.is_empty(),
-        "instrument on FX slot must not create unconfirmed edits: {:?}",
-        d.app.unconfirmed
-    );
-    assert!(d.app.pages.failed.is_empty());
-    assert!(matches!(d.app.dialog, Dialog::None));
+    assert_drop_refused(&mut d, &instrument, "mixer-slot-2");
 }
 
 #[test]
@@ -684,10 +638,8 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
     let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
 
-    // Zero Places folders configured!
     assert!(d.app.fl.browser.folders.is_empty());
 
-    // Load the synth on its own track and raise cutoff.
     d.app.fl.bottom.height = Some(525.);
     d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
@@ -710,7 +662,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         .unwrap();
     assert!(tweaked_cutoff > orig_cutoff * 1.5);
 
-    // 2. Toggle the FL wrapper gear ON, then click "Save to Library…" -> rename & confirm!
     click(&mut d, "instrument-gear-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
@@ -745,7 +696,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "saved plugin should appear immediately in Browser Instruments without any Places folder"
     );
 
-    // 3. Double-click the User Library item in Browser -> loads a new track with baked cutoff!
     d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
     let t = token(&d);
@@ -766,7 +716,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "loaded Library instrument should inherit baked cutoff {tweaked_cutoff}, got {loaded_cutoff}"
     );
 
-    // 4. Load PACT effect onto Mixer Master, save it via Mixer FX slot menu -> appears in Audio effects!
     d.app.show_pane(crate::fl::Pane::Mixer);
     for _ in 0..3 {
         d.frame(vec![]);
@@ -804,7 +753,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "saved PACT effect should appear immediately in Browser Audio effects"
     );
 
-    // 5. Right-click User Library effect -> "Delete from Library" removes file & Browser entry!
     let fx_pos = at(&d, "browser-item-gain-drive.pact");
     d.motion(fx_pos);
     d.frame(vec![Input::PointerButton {
@@ -840,7 +788,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "deleted Library plugin should disappear immediately from Browser"
     );
 
-    // Both track menus save the clicked instrument and can export it to a chosen path.
     d.app.fl.bottom.height = Some(325.);
     for (target, item) in [
         ("mixer-acid-sub", "mixer-track-save-library"),
@@ -871,8 +818,6 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     );
 }
 
-/// Hears where it plays: an accent on each bar's first eighth note, a
-/// swell on each beat and, on the right, the bar and the tempo.
 const DOWNBEAT_SRC: &str = r#"
 plugin "Downbeat" { id: "org.pact.rehearsal.downbeat", kind: instrument, voices: 1 }
 
@@ -885,8 +830,6 @@ voice {
 }
 "#;
 
-/// Counts the track records it hears and shades its sound by the track's
-/// colour, whatever the colour.
 const LANTERN_SRC: &str = r#"
 plugin "Lantern" { id: "org.pact.rehearsal.lantern", kind: instrument, voices: 1 }
 
@@ -911,8 +854,6 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 }
 "#;
 
-/// A new song with a PACT instrument track `id` holding one note of
-/// `beats` from the start.
 fn pact_song(source: &str, id: &str, beats: u64) -> Desktop {
     let mut d = super::untitled::launch();
     for op in [
@@ -930,8 +871,6 @@ fn pact_song(source: &str, id: &str, beats: u64) -> Desktop {
     d
 }
 
-/// Plays the song from its start and checks `frames` of it against a fresh
-/// render of the saved song.
 fn plays_as_rendered(d: &mut Desktop, frames: usize) {
     d.caught_up();
     let reference = d.reference();
@@ -946,7 +885,6 @@ fn plays_as_rendered(d: &mut Desktop, frames: usize) {
 #[test]
 fn a_pact_instrument_hears_the_meter_project_settings_set() {
     let mut d = pact_song(DOWNBEAT_SRC, "downbeat", 12);
-    // 3/4 from Project settings, after the instrument is in the song.
     menu(&mut d, "OPTIONS", "project-settings");
     for _ in 0..3 {
         d.frame(vec![]);
@@ -957,15 +895,12 @@ fn a_pact_instrument_hears_the_meter_project_settings_set() {
     settle(&mut d, &t);
     d.key(Key::Escape, Modifiers::NONE);
     assert_eq!(score(&d)["meter"], json!([3, 4]));
-    // At 140 BPM a beat is 20,571 frames: the second bar starts at
-    // 61,714 in 3/4, where 4/4 would still be in the first.
     plays_as_rendered(&mut d, 100_000);
 }
 
 #[test]
 fn a_pact_instrument_hears_a_tempo_change_as_rendered() {
     let mut d = pact_song(DOWNBEAT_SRC, "downbeat", 12);
-    // 100 BPM, then 140 from beat 2, 57,600 frames in.
     let t = token(&d);
     d.app.page_write(
         json!({"op":"arrange","edits":[{"path":["tempo"],"value":[[0, 100], [2, 140]]}]}),
@@ -980,14 +915,11 @@ fn recolouring_or_renaming_a_playing_track_reaches_its_pact_instrument() {
     d.caught_up();
     d.space();
     d.wait(|s| s.playing);
-    // The last frame of what plays now, and of a fresh render.
     let heard = |d: &mut Desktop| *d.pull(4800).last().unwrap();
     let rendered = |d: &Desktop| d.render(4800)[4799];
     let first = heard(&mut d);
     assert!(first[1] > 0.0, "told once when it opened");
     assert_eq!(first[0], rendered(&d)[0]);
-    // As the track's rename dialog sends them: a new colour, then a new
-    // name. Each reaches the plugin as it plays, without starting it over.
     for (step, (name, color)) in [("Lantern", "#b85a5a"), ("Lamp", "#b85a5a")]
         .into_iter()
         .enumerate()

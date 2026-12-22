@@ -1,4 +1,3 @@
-//! Device-free contract tests for the public Rust session.
 use anyhow::Result;
 use philoop_engine::session::*;
 use std::{
@@ -592,7 +591,6 @@ fn nonfinite_kernel_reports_first_bad_output_and_latches_failure() -> Result<()>
 fn meter(id: u64) -> Edit {
     Edit::Meter { id }
 }
-/// The loudest sample on each side.
 fn loudest(audio: impl IntoIterator<Item = [f32; 2]>) -> [f32; 2] {
     audio
         .into_iter()
@@ -601,7 +599,6 @@ fn loudest(audio: impl IntoIterator<Item = [f32; 2]>) -> [f32; 2] {
 
 #[test]
 fn a_metered_bus_reports_its_exact_peak_after_its_insert_and_level() -> Result<()> {
-    // Loud for 256 frames, then quiet. Dyadic values keep every step exact.
     let x: Vec<[f32; 2]> = (0..512)
         .map(|i| {
             let [a, b] = if i < 256 { [0.5, 0.75] } else { [0.125, 0.25] };
@@ -612,8 +609,6 @@ fn a_metered_bus_reports_its_exact_peak_after_its_insert_and_level() -> Result<(
             ]
         })
         .collect();
-    // Bus 2 echoes half its input three frames later, then its level and
-    // that of its parent, bus 1, apply. Bus 3 has no meter.
     let two = |n: usize| {
         let echo = |c: usize| if n >= 3 { 0.5 * x[n - 3][c] } else { 0. };
         [x[n][0] + echo(0), (x[n][1] + echo(1)) * 0.5]
@@ -652,23 +647,19 @@ fn a_metered_bus_reports_its_exact_peak_after_its_insert_and_level() -> Result<(
     )?;
     s.play(0, vec![[0, 1024]], false)?;
     let loud = s.pull(256)?;
-    // Bus 1 is all the output hears until bus 3 plays.
     assert_eq!(loud, (0..256).map(one).collect::<Vec<_>>());
     let peaks = s.peaks();
     assert_eq!(peaks.keys().copied().collect::<Vec<_>>(), [1, 2]);
     assert_eq!(peaks[&1], loudest(loud));
     assert_eq!(peaks[&2], loudest((0..256).map(two)));
     assert_eq!(peaks[&2], [0.625, 0.46875]);
-    // Reading starts each meter over.
     assert!(s.peaks().values().all(|p| *p == [0.; 2]));
-    // The quiet half alone, though bus 3 plays over it.
     let quiet = s.pull(256)?;
     assert_ne!(loudest(quiet), loudest((256..512).map(one)));
     let next = s.peaks();
     assert_eq!(next[&1], loudest((256..512).map(one)));
     assert_eq!(next[&2], loudest((256..512).map(two)));
     assert!(next[&2][0] < peaks[&2][0] && next[&2][1] < peaks[&2][1]);
-    // Stopped, nothing is measured.
     stop.stop();
     s.pull(128)?;
     assert!(s.peaks().values().all(|p| *p == [0.; 2]));
@@ -722,8 +713,6 @@ fn metering_changes_no_sample_and_unmetered_buses_report_nothing() -> Result<()>
         let mut s = open(metered)?;
         s.play(0, vec![[0, 4096]], true)?;
         let mut out = s.pull(700)?;
-        // A ramp and a new note mid-block, a seek into a second visit and
-        // Repeat wrapping back to the first.
         s.submit(1, 2, vec![trim(2, [0.1, 0.9], 50), voice(4, 3, 900, 1200)])?;
         out.extend(s.pull(333)?);
         s.play_from(0, vec![[0, 2048], [3000, 4096]], true, 1, 3500)?;
@@ -732,7 +721,6 @@ fn metering_changes_no_sample_and_unmetered_buses_report_nothing() -> Result<()>
     }
     let (plain, none) = runs.pop().unwrap();
     let (metered, peaks) = runs.pop().unwrap();
-    // Bit for bit, signed zeros included.
     assert_eq!(metered.len(), plain.len());
     for (i, (a, b)) in metered.iter().zip(&plain).enumerate() {
         assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "frame {i}");
@@ -740,11 +728,9 @@ fn metering_changes_no_sample_and_unmetered_buses_report_nothing() -> Result<()>
     assert!(none.is_empty());
     assert_eq!(peaks.keys().copied().collect::<Vec<_>>(), [1, 2, 3, 4]);
     assert!(peaks.values().all(|p| p[0] > 0. && p[1] > 0.));
-    // An unknown bus rejects the whole revision.
     let mut s = open(false)?;
     assert!(s.submit(1, 2, vec![meter(2), meter(99)]).is_err());
     assert!(s.peaks().is_empty());
-    // A bus can be metered as it is created, or later.
     s.submit(
         1,
         2,
@@ -786,7 +772,6 @@ fn paced_output_hands_out_peaks_while_it_plays() -> Result<()> {
         assert!(start.elapsed() < Duration::from_secs(3), "no peaks");
         thread::sleep(Duration::from_millis(1));
     }
-    // Once stopped, nothing more is measured.
     s.stop_handle().stop();
     wait(&s, |x| !x.playing);
     s.peaks();

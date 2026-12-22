@@ -1,8 +1,3 @@
-//! Crisp supersampled brand marks for local agent harnesses (Codex,
-//! Antigravity, Claude) and offline file-only sessions. Each mark is
-//! rasterized once at the exact physical pixel size with 4×4 analytical
-//! supersampling and cached as an egui `TextureHandle` so it stays razor-sharp
-//! at every DPI without external asset files or extra crates.
 use crate::style::*;
 use eframe::egui::*;
 use egui_phosphor::regular as ph;
@@ -10,7 +5,6 @@ use std::collections::HashMap;
 
 const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
-/// Map a display harness name (as recorded in a reply turn) to its provider ID.
 pub(crate) fn id_for_name(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
         "codex" => Some("codex"),
@@ -30,8 +24,6 @@ enum Mark {
 #[derive(Clone, Default)]
 struct Cache(HashMap<(Mark, usize), TextureHandle>);
 
-/// Paint the icon for a harness ID (`Some("codex")`, `Some("agy")`, …) or an
-/// offline file-only session (`None`), centered at `center` within `size` pt.
 pub(crate) fn paint(p: &Painter, center: Pos2, size: f32, provider_id: Option<&str>, muted: bool) {
     let mark = match provider_id {
         Some("codex") => Some(Mark::Codex),
@@ -65,7 +57,6 @@ pub(crate) fn paint(p: &Painter, center: Pos2, size: f32, provider_id: Option<&s
     let ppp = ctx.pixels_per_point().max(1.);
     let px = (size * ppp).round().clamp(14., 96.) as usize;
     let tex = cached_texture(ctx, mark, px);
-    // Snap to physical pixel boundaries so 1:1 texels stay razor sharp.
     let draw_size = px as f32 / ppp;
     let min_x = ((center.x - draw_size * 0.5) * ppp).round() / ppp;
     let min_y = ((center.y - draw_size * 0.5) * ppp).round() / ppp;
@@ -78,7 +69,6 @@ pub(crate) fn paint(p: &Painter, center: Pos2, size: f32, provider_id: Option<&s
     p.image(tex.id(), r, UV_FULL, tint);
 }
 
-/// Allocate a square slot and paint the harness icon inside it.
 pub(crate) fn widget(ui: &mut Ui, size: f32, provider_id: Option<&str>, muted: bool) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     paint(ui.painter(), rect.center(), size, provider_id, muted);
@@ -129,7 +119,6 @@ fn cubic(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
     u * u * u * p0 + 3. * u * u * t * p1 + 3. * u * t * t * p2 + t * t * t * p3
 }
 
-/// Signed distance to a multi-loop even-odd polygon (negative inside).
 fn even_odd_sdf(loops: &[Vec<[f32; 2]>], x: f32, y: f32) -> f32 {
     let mut min_d = f32::MAX;
     let mut inside = false;
@@ -158,8 +147,6 @@ fn even_odd_sdf(loops: &[Vec<[f32; 2]>], x: f32, y: f32) -> f32 {
     }
 }
 
-/// Exact 6-fold symmetric OpenAI / Codex blossom: outer 6-arc scalloped
-/// boundary, 6 rotated inner petal holes and central regular hexagon hole.
 fn codex_loops() -> Vec<Vec<[f32; 2]>> {
     let sc = 1. / 12.6;
     let cx = 1.260_f32;
@@ -193,7 +180,6 @@ fn codex_loops() -> Vec<Vec<[f32; 2]>> {
 
     let mut loops = Vec::with_capacity(8);
 
-    // 1. Outer scalloped boundary.
     let mut outer = Vec::with_capacity(6 * 16);
     for k in 0..6 {
         let rot = k as f32 * std::f32::consts::FRAC_PI_3;
@@ -207,7 +193,6 @@ fn codex_loops() -> Vec<Vec<[f32; 2]>> {
     }
     loops.push(outer);
 
-    // 2. Central regular hexagon hole.
     let mut hex = Vec::with_capacity(6);
     for k in 0..6 {
         let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::FRAC_PI_3;
@@ -215,7 +200,6 @@ fn codex_loops() -> Vec<Vec<[f32; 2]>> {
     }
     loops.push(hex);
 
-    // 3. Six symmetric inner petal holes.
     let mut template = Vec::with_capacity(24);
     let h_end = (9.3884_f32 - cy).atan2(-1.6165_f32 - cx);
     for s in 0..=18 {
@@ -271,8 +255,6 @@ fn raster_codex(size: usize) -> ColorImage {
     }
 }
 
-/// Sculpted Antigravity curved A-arch silhouette with vibrant multi-stop 2D
-/// radial glow matching Orca's Antigravity icon.
 fn antigravity_loop() -> Vec<[f32; 2]> {
     let mut poly = Vec::with_capacity(130);
     const N: usize = 24;
@@ -374,7 +356,6 @@ fn raster_antigravity(size: usize) -> ColorImage {
     }
 }
 
-/// Claude's warm terracotta 12-ray starburst mark.
 fn raster_claude(size: usize) -> ColorImage {
     let mut pixels = vec![Color32::TRANSPARENT; size * size];
     let inv = 1. / size as f32;
@@ -419,12 +400,10 @@ mod tests {
     #[test]
     fn supersampled_brand_icons_have_clean_coverage_and_open_centers() {
         let codex = raster_codex(32);
-        // Central hexagon hole stays transparent while petals are solid.
         assert_eq!(codex.pixels[16 * 32 + 16].a(), 0);
         assert!(codex.pixels.iter().filter(|p| p.a() > 200).count() > 200);
 
         let agy = raster_antigravity(32);
-        // Solid peak upper-center, transparent hollow arch at bottom-center.
         assert!(agy.pixels[8 * 32 + 16].a() > 200);
         assert_eq!(agy.pixels[28 * 32 + 16].a(), 0);
 

@@ -9,8 +9,8 @@ const MAX_NODES: usize = 1024;
 const MAX_EVENTS: usize = 1_000_000;
 const MAX_DELAY: usize = 4 * 1024 * 1024;
 
-// Internally tagged serde enums buffer numeric tokens. Accept serde_json's
-// arbitrary-precision representation too, without narrowing processor JSON.
+// EXTERNAL: Internally tagged serde enums buffer numeric tokens. Accept serde_json's
+//   arbitrary-precision representation too, without narrowing processor JSON.
 pub(crate) fn sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let n = Value::deserialize(d)?;
     let value = n
@@ -159,8 +159,6 @@ struct Event {
 }
 
 impl Event {
-    // Evaluate at the boundary immediately BEFORE a sample. Absolute elapsed
-    // time avoids accumulating rounding error and makes seeks exact.
     fn before(self, frame: u64) -> f64 {
         let elapsed = frame - self.frame;
         let target = f64::from(self.value);
@@ -222,8 +220,6 @@ impl Control {
         let mut change = self.pending.take();
         if frame < self.active.frame || self.events.get(self.next).is_some_and(|e| e.frame < frame)
         {
-            // A swap can arrive later than its prepared start. Skip missed
-            // events in logarithmic time even on a dense automation lane.
             self.seek(frame);
         }
         if let Some(event) = self.events.get(self.next).filter(|e| e.frame == frame) {
@@ -310,8 +306,6 @@ impl Graph {
             inputs <= 256 && backing <= 256 && (1..=256).contains(&outputs),
             "invalid graph dimensions"
         );
-        // Move node payloads intact so event budgets can be checked before
-        // deserializing any potentially large automation arrays.
         let fields = spec.as_object_mut().context("expected graph object")?;
         ensure!(fields.len() == 2, "expected only graph nodes and outputs");
         let Some(Value::Object(nodes)) = fields.remove("nodes") else {
@@ -434,7 +428,6 @@ impl Graph {
             });
         }
 
-        // Iterative topological sort also rejects cycles on unconnected branches.
         let mut order: Vec<_> = (0..n).filter(|&i| indegree[i] == 0).collect();
         for pos in 0..n {
             let &src = order.get(pos).context("cycle in graph")?;
@@ -534,8 +527,6 @@ impl Graph {
     pub(crate) fn relocate(&mut self, frame: u64) {
         for op in &mut self.ops {
             if let Op::Control(control) = op {
-                // A queued set belongs to the first writable sample,
-                // including a start or seek in the same block.
                 let pending = control.pending.take();
                 control.seek(frame);
                 control.pending = pending;
@@ -733,8 +724,6 @@ mod tests {
         graph.seek_controls(0);
         graph.set(gain, -10., 0);
         graph.set(gain, 20., 2);
-        // Missed frame 1 at activation. Ramp from 2 (previous sample), even
-        // though the lane also schedules a change on this exact frame.
         assert_eq!(sample(&mut graph, 3), 11.);
         assert_eq!(sample(&mut graph, 4), 20.);
         graph.set(gain, 6., 0);
@@ -829,7 +818,7 @@ mod tests {
         assert_eq!(out[3][0], -1.);
         let expected = (0.5 * (1. - (-TAU / 4.).exp())).tanh();
         assert!((f64::from(out[1][1]) - expected).abs() < 1e-6);
-        assert_eq!(out[10][1], out[24][1]); // Negative cutoff clamps to zero.
+        assert_eq!(out[10][1], out[24][1]);
     }
 
     #[test]

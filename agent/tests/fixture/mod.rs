@@ -1,15 +1,3 @@
-//! A song for tests, laid out as the After Hours demo was, in tracks.
-//! Philoop has no built-in instruments, so every track is a Sampler playing
-//! a WAV made here: Kick, Snare and Hat, and Keys, Pad, Bass and Pluck,
-//! tones at C5, each on an instrument track of its own into Master, at the
-//! loudness the demo's channels and inserts gave them. Keys keeps its
-//! Colour lowpass. The drums and a chord on Keys play eight one-bar clips
-//! each, `kick.1` to `kick.8`, `snare.1`.., `hat.1`.. and `keys.1`.., each
-//! with notes of its own, at 120 BPM, so a bar is 96,000 frames. Markers
-//! Opening and Turn sit on bars 1 and 5.
-//!
-//! The integration tests include it with `mod fixture;` and the desktop's
-//! rehearsals with a `#[path]` to this file.
 #![allow(dead_code)]
 use anyhow::Result;
 use philoop_music::playlist::{
@@ -21,11 +9,8 @@ use std::{collections::BTreeMap, f64::consts::TAU, fs, path::Path};
 
 pub const RATE: u32 = 48_000;
 pub const BPM: u64 = 120;
-/// A bar at 120 BPM, in frames.
 pub const BAR_FRAMES: u64 = 96_000;
 
-/// The drums as one seeded sequence, so each sounds the same wherever it
-/// is made.
 fn drums() -> [(&'static str, Vec<[f32; 2]>); 3] {
     let mut seed = 11u32;
     [("Kick", 19_200), ("Snare", 12_000), ("Hat", 4_800)].map(|(name, length)| {
@@ -48,8 +33,6 @@ fn drums() -> [(&'static str, Vec<[f32; 2]>); 3] {
     })
 }
 
-/// A decaying tone at C5 (MIDI 60), the pitch a Sampler plays its sample
-/// at, with its harmonics' levels. The last 10 ms fade out.
 fn tone(seconds: f64, decay: f64, level: f64, harmonics: &[f64]) -> Vec<[f32; 2]> {
     let hz = 440. * 2f64.powf((60. - 69.) / 12.);
     let frames = (seconds * f64::from(RATE)) as usize;
@@ -68,7 +51,6 @@ fn tone(seconds: f64, decay: f64, level: f64, harmonics: &[f64]) -> Vec<[f32; 2]
         .collect()
 }
 
-/// The seven samples by track name, in track order.
 pub fn sounds() -> Vec<(&'static str, Vec<[f32; 2]>)> {
     let mut all: Vec<_> = drums().into_iter().collect();
     all.extend([
@@ -80,7 +62,6 @@ pub fn sounds() -> Vec<(&'static str, Vec<[f32; 2]>)> {
     all
 }
 
-/// A stereo 32-bit float WAV at 48 kHz.
 pub fn wav(samples: &[[f32; 2]]) -> Result<Vec<u8>> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     let mut writer = hound::WavWriter::new(
@@ -99,8 +80,6 @@ pub fn wav(samples: &[[f32; 2]]) -> Result<Vec<u8>> {
     Ok(bytes.into_inner())
 }
 
-/// Writes one of the samples to `path`, for a test that drops or loads a
-/// file, and returns its length in frames.
 pub fn write_sound(path: &Path, name: &str) -> Result<u64> {
     let (_, samples) = sounds()
         .into_iter()
@@ -110,14 +89,10 @@ pub fn write_sound(path: &Path, name: &str) -> Result<u64> {
     Ok(samples.len() as u64)
 }
 
-/// A track's fader at the loudness the demo's insert `gain` gave it through
-/// a channel at FL Studio's 78% volume and the Circular pan law's centre.
 pub fn fader(gain: f64) -> f64 {
     gain * philoop_music::mixer::fl_volume_gain(100. / 128.) * std::f64::consts::FRAC_1_SQRT_2
 }
 
-/// Eight one-bar clips `track.1` to `track.8`, each with notes of its own,
-/// named after the track.
 fn bars(list: &mut Playlist, track: &str, name: &str, events: &BTreeMap<String, Note>) {
     for bar in 0..8 {
         let id = format!("{track}.{}", bar + 1);
@@ -141,8 +116,6 @@ fn bars(list: &mut Playlist, track: &str, name: &str, events: &BTreeMap<String, 
     }
 }
 
-/// The song's score and its pinned media, the samples written into
-/// `media` beside the song at `root`.
 pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
     let dir = root.join(media);
     fs::create_dir_all(&dir)?;
@@ -176,7 +149,6 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
                 ..Sampler::empty()
             },
         );
-        // The kit's steps, each drum on its own track at C5.
         let steps: &[u64] = match name {
             "Kick" => &[0, 6, 10],
             "Snare" => &[4, 12],
@@ -210,7 +182,6 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
         "warm_l":{"op":"lowpass","input":"left","hz":"Brightness"},
         "warm_r":{"op":"lowpass","input":"right","hz":"Brightness"}
     },"outputs":["warm_l","warm_r"]}});
-    // A chord on Keys, strummed, with a short answer.
     let chord = [53, 60, 64, 69, 67]
         .into_iter()
         .enumerate()
@@ -232,8 +203,6 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
     Ok((score, files))
 }
 
-/// Creates the song at `path`, a new `.phlp` file, with its samples in a
-/// media folder beside it.
 pub fn create(path: &Path) -> Result<()> {
     let root = path
         .parent()

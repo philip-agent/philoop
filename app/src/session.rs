@@ -1,5 +1,3 @@
-//! One Philoop owner per workspace. Nothing here waits on the authoring pipe.
-//! Stop bypasses both queues, including during cold open and output admission.
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use philoop_music::{Output, Session, Stop, Superseded, Voice};
@@ -15,9 +13,6 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Operation IDs survive a dropped reply and reconnect for this window.
-/// The worker adds accepted IDs. The UI removes only acknowledged IDs.
-/// Never replay an uncertain edit.
 #[derive(Clone, Default)]
 pub struct Journal(Arc<std::sync::Mutex<BTreeSet<String>>>);
 impl Journal {
@@ -54,10 +49,7 @@ pub struct Control {
     pub pending: usize,
     pub blocked: bool,
     pub ready: bool,
-    /// The last Play or move of the song position. A status from before
-    /// the worker took it still shows the old position.
     pub moved: u64,
-    /// Each open song needs just one standby request.
     standby_sent: bool,
     save_serial: u64,
 }
@@ -96,7 +88,6 @@ pub struct Update {
     pub saved: Option<Instant>,
     pub confirmed: Vec<String>,
     pub drafts: Value,
-    /// Stereo peaks per track and Master since the last update.
     pub levels: Option<philoop_music::Levels>,
 }
 
@@ -176,7 +167,6 @@ impl Control {
     pub fn stop(&self) {
         self.stop.stop();
     }
-    /// The audio worker opens the output once for this song.
     pub fn standby(&mut self) {
         if !self.standby_sent && self.send(json!({"op":"standby"})).is_ok() {
             self.standby_sent = true;
@@ -231,8 +221,6 @@ impl Drop for Control {
 }
 
 impl Control {
-    /// Stop and wait until the session has let go of the workspace, so its
-    /// files can move or go. Released edits finish saving first.
     pub fn close(mut self) {
         self.stop();
         drop(std::mem::replace(&mut self.tx, mpsc::channel().0));
@@ -250,11 +238,9 @@ struct Worker {
     generation: u64,
     serial: u64,
     route: Option<u64>,
-    /// A standby request waiting for the current route to stop.
     standby: bool,
     #[cfg(test)]
     before_start: Option<Box<dyn FnOnce() + Send>>,
-    // A release can have an empty diff against the last transient.
     touched: BTreeSet<(String, String)>,
     created: Vec<String>,
 }
@@ -277,7 +263,6 @@ impl Worker {
         }
     }
 
-    /// Forget the route once it stops, and put the standby in place.
     fn settle_route(&mut self, status: &Value) {
         let stopped = (status["starting"] != true && status["playing"] != true)
             || self.route.is_some_and(|epoch| epoch != self.stop.epoch());
@@ -287,8 +272,6 @@ impl Worker {
         self.settle_standby();
     }
 
-    /// Keep the output and song mix ready while stopped. A failure waits
-    /// for Play to report it.
     fn settle_standby(&mut self) {
         if self.route.is_none() && std::mem::take(&mut self.standby) && !self.session.prepared() {
             let _ = self
@@ -338,7 +321,6 @@ impl Worker {
                     Err(_) => return,
                 };
                 if let Some(mut req) = req {
-                    // Only replace intermediate motion for this same drag.
                     while req.input["preview"] == true {
                         let Ok(after) = rx.try_recv() else { break };
                         if req.input["gesture"] != after.input["gesture"]
@@ -349,8 +331,6 @@ impl Worker {
                         }
                         req = after;
                     }
-                    // The song position goes where it was moved last, so
-                    // a drag on the ruler never falls behind the pointer.
                     while req.input["jump"] == true {
                         let Ok(after) = rx.try_recv() else { break };
                         if after.input["jump"] != true {
@@ -371,8 +351,6 @@ impl Worker {
                     let handled = self.handle(req.input, req.generation, req.epoch, &mut update);
                     if let Err(e) = handled {
                         if pitch || note || (file && !self.touched.is_empty()) {
-                            // Reference listening is optional. Preserve a concurrent
-                            // pencil stroke, including its original generation.
                             let name = if pitch {
                                 "Pitch preview"
                             } else if note {
@@ -461,8 +439,6 @@ impl Worker {
         update.created.append(&mut self.created);
     }
 
-    // Listening belongs to the original request on this session. Never issue
-    // another request from display feedback, which can arrive after Stop.
     fn reference(&mut self, input: &Value, epoch: u64, pitch: f64) -> Result<()> {
         if input["reference_epoch"] != epoch
             || self.stop.epoch() != epoch
@@ -484,9 +460,6 @@ impl Worker {
         Ok(())
     }
 
-    // Like FL Studio's Piano Roll, play a clicked key or note through its
-    // track. Only while stopped, so a click never replaces the song, and
-    // never after the Stop that followed the click.
     fn play_note(&mut self, input: &Value, epoch: u64) -> Result<()> {
         if input["reference_epoch"] != epoch
             || self.stop.epoch() != epoch
@@ -498,7 +471,6 @@ impl Worker {
             .as_str()
             .context("Missing instrument track")?;
         let note = serde_json::from_value(input["note"].clone()).context("Invalid note")?;
-        // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
             let registry = philoop_music::Registry::default();
@@ -543,7 +515,6 @@ impl Worker {
             if matches!(op, "play" | "play_file" | "seek") {
                 self.route = Some(epoch)
             }
-            // A jump only moves the playing song, whatever changed in it.
             ensure!(
                 self.generation == generation || input["jump"] == true,
                 "Song changed. Review the selection before playing."
@@ -578,9 +549,6 @@ impl Worker {
                 ),
                 _ => self.session.command(cmd).map(drop),
             };
-            // Stop bypasses this queue and can win during WAV loading or
-            // route preparation. A refused start must not invalidate the
-            // next Play. Other errors still matter even after Stop.
             return match start {
                 Err(e) if e.is::<Superseded>() => Ok(()),
                 result => result,
@@ -595,8 +563,6 @@ impl Worker {
         let preview = input["preview"] == true;
         let mut reference_pitch = None;
         let cmd = if matches!(op, "undo" | "redo") {
-            // Bind to the latest accepted group on this serial owner, including
-            // releases queued before Undo but not yet acknowledged by the UI.
             json!({"op":op,"version":version,"target":state[format!("{op}_target")],"gesture":Uuid::new_v4().to_string()})
         } else {
             let edits = if op == "nudge" {
@@ -610,7 +576,6 @@ impl Worker {
         self.accept(result, preview, update);
         if let Some(pitch) = reference_pitch {
             if let Err(e) = self.reference(&input, epoch, pitch) {
-                // A failed optional tone cannot invalidate the note change.
                 update.notice = Some((epoch, format!("Pitch preview unavailable. {e:#}")));
             }
         }
@@ -627,8 +592,6 @@ impl Worker {
         }
     }
 
-    /// Resolve each keypress against the last accepted intent, even when the
-    /// display or durable writer is several keypresses behind.
     fn nudge(
         &self,
         input: &Value,
@@ -636,7 +599,6 @@ impl Worker {
         reference_pitch: &mut Option<f64>,
     ) -> Result<Vec<Value>> {
         let kind = input["kind"].as_str().context("Missing nudge target")?;
-        // The song grows to fit a nudge past its end.
         let end = state["horizon"].as_u64().context("Missing horizon")?;
         let mut dx = input["dx"].as_i64().context("Missing offset")?;
         let mut dy = input["dy"].as_i64().context("Missing interval")?;
@@ -735,7 +697,6 @@ impl Worker {
     }
 }
 
-/// A short sine at a MIDI pitch, played on its own to preview a pitch.
 struct Reference(f64, u64);
 impl Voice for Reference {
     fn sample(&self, age: u64) -> [f32; 2] {

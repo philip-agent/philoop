@@ -1,7 +1,3 @@
-//! Synthetic regression tests for PACT + OAC inside `philoop-engine`:
-//! - Bit-for-bit parity between live `Session` and offline `Batch` for PACT instruments & effects
-//! - Live parameter rides via `Controls`, ADSR `ring_out`, and `relocate`
-//! - Unified OAC `Manifest` + `auto_view` bridge for both PACT and native CLAP descriptors
 use anyhow::{bail, Result};
 use philoop_engine::{
     batch, oac, pact,
@@ -79,7 +75,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         {"frame": 1100,"midi": [128, 55, 0],   "note_id": "n2"}
     ]);
 
-    // 1. Offline Batch render: synth -> effect
     let project = json!({
         "format": "philoop.graph/1",
         "rate": rate,
@@ -129,7 +124,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         }
     }
 
-    // 2. Live Session render with the exact same PACT bundles & params
     let stop = Stop::default();
     let epoch = stop.epoch();
     let mut session = Session::with_stop(rate, 128, Output::Manual, stop)?;
@@ -186,7 +180,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         session_frames.extend(session.pull(want)?);
     }
 
-    // Must be audible AND bit-for-bit identical between live Session and offline Batch!
     let peak = session_frames
         .iter()
         .flatten()
@@ -206,9 +199,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         );
     }
 
-    // 3. Play from frame 600, in the middle of the chord, starts at once.
-    // Like FL Studio's Play truncated notes, the synth strikes both notes
-    // that sound there.
     session.play_from(epoch, vec![[0, frames as u64]], false, 0, 600)?;
     let struck = session.pull(512)?;
     let peak = struck
@@ -218,7 +208,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         .fold(0.0f32, f32::max);
     assert!(peak > 0.1, "the chord sounding at frame 600 stayed silent");
 
-    // 4. Live `Controls` parameter ride changes audio cleanly without rebuilding Session!
     session.submit(
         1,
         2,
@@ -239,7 +228,6 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
     Ok(())
 }
 
-/// An instrument whose held notes sound their tempo over 1000 BPM.
 const TEMPO_SYNTH: &str = r#"
 plugin "Tempo Synth" {
     id: "org.pact.test.tempo-synth",
@@ -255,7 +243,6 @@ voice {
 }
 "#;
 
-/// An effect whose gain is its tempo over 240 BPM.
 const TEMPO_FX: &str = r#"
 plugin "Tempo Fx" {
     id: "org.pact.test.tempo-fx",
@@ -268,9 +255,6 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 }
 "#;
 
-/// A PACT plugin hears the tempo in effect at each frame. A block ends
-/// where the tempo changes, so a change inside a block lands on its frame,
-/// live and offline alike, bit for bit.
 #[test]
 fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> {
     let synth_out = pact_lang::compile(TEMPO_SYNTH).expect("compile synth");
@@ -286,9 +270,6 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
     fs::write(&fx_path, serde_json::to_vec(&fx_out.bundle)?)?;
     let rate = 48_000u32;
     let frames = 512usize;
-    // 80 BPM, then 150 from frame 100 and 100 from frame 300: neither on a
-    // block boundary. A note holds from frame 50 to 400.
-    // Each tempo with the quarter note it starts on.
     let tempo = json!([
         [0, 80.0, 0.0],
         [100, 150.0, 100.0 * 80.0 / (60.0 * 48_000.0)],
@@ -377,8 +358,6 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
     )?;
     session.play(epoch, vec![[0, frames as u64]], false)?;
     let live = session.pull(frames)?;
-    // The note through the effect: the tempo over 1000, times the tempo
-    // over 240, from the frame each tempo starts.
     let heard = |bpm: f32| (bpm / 1000.) * (bpm / 240.);
     for (frame, bpm) in [(99, 80.), (100, 150.), (299, 150.), (300, 100.)] {
         assert_eq!(live[frame], [heard(bpm); 2], "frame {frame}");
@@ -396,7 +375,6 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
             "right {i}"
         );
     }
-    // A song without a tempo map plays at 120 BPM, and a bad one is refused.
     assert_eq!(pact::Tempo::read(None, None)?, pact::Tempo::constant(120.0));
     for bad in [
         json!([[10, 120.0, 0.0]]),
@@ -408,9 +386,6 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
     Ok(())
 }
 
-/// Moved while it plays, an instrument ends the notes it holds, as a
-/// note-off does, and like FL Studio's Play truncated notes on transport it
-/// strikes the notes that sound where it lands.
 #[test]
 fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Result<()> {
     let synth = pact_lang::compile(TEST_SYNTH).expect("compile synth");
@@ -419,7 +394,6 @@ fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Resu
     fs::write(&path, serde_json::to_vec(&synth.bundle)?)?;
     let bundle = pact::load_bundle(&path)?;
     let rate = 48_000u32;
-    // One note from 32 to 900 and another from 160 to 1100.
     let events = json!([
         {"frame": 32,  "midi": [144, 48, 110], "note_id": "n1"},
         {"frame": 160, "midi": [144, 55, 95],  "note_id": "n2"},
@@ -458,8 +432,6 @@ fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Resu
     };
     let loudest = |pcm: Vec<[f32; 2]>| pcm.iter().flatten().fold(0f32, |m, x| m.max(x.abs()));
     let route = vec![[0, 96000]];
-    // From inside both notes to after their ends: they release rather than
-    // hang, though the cursor passed their note-offs.
     let (mut s, epoch) = open()?;
     s.play(epoch, route.clone(), false)?;
     assert!(loudest(s.pull(400)?) > 0.1);
@@ -467,7 +439,6 @@ fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Resu
     s.pull(4800)?;
     let after = loudest(s.pull(1024)?);
     assert!(after < 1e-3, "a held note hangs: {after}");
-    // From before the notes to inside them: both strike where it lands.
     let (mut s, epoch) = open()?;
     s.play(epoch, route.clone(), false)?;
     assert_eq!(loudest(s.pull(16)?), 0.);

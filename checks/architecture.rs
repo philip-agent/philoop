@@ -71,7 +71,6 @@ fn check_tree(tree: &str) -> Result<()> {
 }
 
 pub fn headless() -> Result<()> {
-    // Resolving the whole workspace enables the desktop's audio-device features.
     let tree = capture(
         "cargo",
         &[

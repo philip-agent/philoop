@@ -1,29 +1,20 @@
 #!/bin/sh
-# Open the built desktop for the musician from a copy under
-# target/dev-window: tools/dev-window.sh [-PhiloopHome DIR]. Later builds can
-# then replace target/release while the window keeps its own matching
-# helpers, and the window stays open when the agent's task or session ends.
-# On Windows this runs dev-window.ps1.
 set -eu
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 if [ -e /proc/self/winpid ]; then
-    # Git Bash, even when started without Git's programs on PATH.
     exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
         -File "$(/usr/bin/cygpath -w "$here/dev-window.ps1")" "$@"
 fi
 home=
 if [ "$#" -gt 0 ]; then
     [ "$#" -eq 2 ] && [ "$1" = -PhiloopHome ] && [ -n "$2" ] || { echo 'Usage: tools/dev-window.sh [-PhiloopHome DIR]' >&2; exit 2; }
-    # Relative to where this runs, never to the copy the window runs from.
     case $2 in /*) home=$2 ;; *) home=$PWD/$2 ;; esac
 fi
 repo=$(cd "$here/.." && pwd -P)
-# Copy only runtime programs. The xtask binary runs repository checks.
 metadata=$(cd "$repo" && cargo metadata --no-deps --locked --format-version 1)
 target=$(printf '%s\n' "$metadata" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 programs=$(printf '%s\n' "$metadata" | grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed -e 's/.*"name":"\([^"]*\)".*/\1/' -e '/^xtask$/d')
 [ -n "$target" ] && [ -n "$programs" ] || { echo 'cargo metadata named no target folder or programs.' >&2; exit 1; }
-# Cargo builds for a target it's given in a folder named after that target.
 release=$target/release
 if [ -n "${CARGO_BUILD_TARGET-}" ]; then
     triple=${CARGO_BUILD_TARGET##*/}
@@ -37,22 +28,17 @@ for program in $programs; do
 done
 target=$(cd "$target" && pwd -P)
 dev=$target/dev-window
-# Copies live only in a folder of their own, never through a link to one.
 if [ -L "$dev" ]; then echo "$dev is a link. Make it a folder of its own." >&2; exit 1; fi
-# Each copy lists the files a launch put in it, and only those are deleted.
 list=.dev-window
 nl='
 '
 
-# The plain names a copy lists.
 names() {
     while IFS= read -r name; do
         case $name in '' | .* | *[!A-Za-z0-9_.-]*) ;; *) printf '%s\n' "$name" ;; esac
     done < "$1/$list"
 }
 
-# Whether a listed file in the folder may be in use. Keep the folder unless
-# that can be ruled out.
 running() {
     folder=$1
     set --
@@ -102,20 +88,15 @@ done
 exec 3<&-
 mkdir -p "$dev"
 copy=$(mktemp -d "$dev/$(date +%Y%m%d-%H%M%S)-XXXXXX")
-# The list comes first, so a copy cut short can still be deleted later.
 printf '%s\n' $programs window.log > "$copy/$list"
 for program in $programs; do cp -p "$release/$program" "$copy/"; done
 if [ -z "$home" ]; then
-    # Beside Philoop's own home.
     case "$(uname -s)" in
     Darwin) home="$HOME/Library/Application Support/Philoop-${repo##*/}" ;;
     *) home="$HOME/.local/share/Philoop-${repo##*/}" ;;
     esac
 fi
-# The window plays with its own helper, even where the caller
-# points Philoop at another, such as the one a rebuild replaces.
 if [ -x "$copy/philoop-output" ]; then PHILOOP_OUTPUT=$copy/philoop-output; export PHILOOP_OUTPUT; fi
-# A process group of its own keeps the window out of the agent's task.
 cd "$copy"
 PHILOOP_HOME=$home bash -c 'set -m; nohup "$1" </dev/null >"$2" 2>&1 &' _ "$copy/philoop" "$copy/window.log"
 echo "Opening $copy/philoop with PHILOOP_HOME=$home. Its output goes to $copy/window.log."

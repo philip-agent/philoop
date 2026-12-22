@@ -1,4 +1,3 @@
-//! Save As must never publish a song that another save can unpin.
 use super::*;
 use crate::{Output, Session, Stop};
 use std::{cell::Cell, fs, sync::Barrier, thread};
@@ -32,7 +31,6 @@ fn song(dir: &Path) -> Result<PathBuf> {
         writer.write_sample(16000_i16 - i * 15)?;
     }
     writer.finalize()?;
-    // An opaque attachment uses the same pin loop without executing a plug-in.
     fs::create_dir(dir.join("Plugins"))?;
     fs::write(dir.join(PLUGIN), b"synthetic bundle")?;
     project(
@@ -81,8 +79,6 @@ fn save_as_rollback_cannot_remove_the_winners_sample() -> Result<()> {
     let a = song(&dir.path().join("a"))?;
     let b = song(&dir.path().join("b"))?;
     let dest = dir.path().join("Winner.phlp");
-    // Pause A with its sample in place. Before the fix B won here,
-    // then A's rollback removed the sample B had just adopted.
     let peer = dest.clone();
     AFTER_ASSETS.set(Some(Box::new(move || {
         assert!(peer.parent().unwrap().join(SAMPLE).exists());

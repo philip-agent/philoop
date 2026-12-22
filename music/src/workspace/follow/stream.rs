@@ -1,5 +1,3 @@
-//! Bounded manual playback. Each revision owns a prepared engine. One block
-//! can be in flight while the caller consumes the current one.
 use super::super::{import, root};
 use crate::{score::Score, Audio, Output, Registry, Stop};
 use anyhow::{ensure, Context, Result};
@@ -77,8 +75,6 @@ impl Stream {
                         }
                         let frame = start + position as u64;
                         if cursor != Some(position) {
-                            // Like a fresh render, play from the song's
-                            // start, so echoes ring into the range.
                             audio.engine.play(epoch, vec![[0, end]], false)?;
                             let mut skip = frame;
                             while skip > 0 {
@@ -152,8 +148,6 @@ impl Stream {
                 self.request.send(self.pending)?;
                 return Ok(Some(value));
             }
-            // A seek or a newly staged revision can invalidate lookahead.
-            // Never publish the stale block or advance the emitted clock.
             self.pending = position;
             self.request.send(position)?;
         }

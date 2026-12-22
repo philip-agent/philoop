@@ -43,8 +43,6 @@ impl SampleClock {
         }
     }
 
-    // A stride can jump over the end of the file or even over the whole
-    // signal. Trim silent ticks before decoding the remaining monotone span.
     pub fn active(&self, a: u64, b: u64) -> [u64; 2] {
         let partition = |before: &dyn Fn(f64) -> bool| {
             let (mut lo, mut hi) = (a, b);
@@ -89,11 +87,10 @@ impl Wave {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        // Avoid reading ahead into the samples when only metadata is requested.
         let mut stream = fs::File::open(path)?;
         let mut h = [0u8; 12];
         stream.read_exact(&mut h)?;
-        // RF64 (EBU Tech 3306) keeps the sizes of a file past 4 GiB in ds64.
+        // EXTERNAL: RF64 (EBU Tech 3306) keeps the sizes of a file past 4 GiB in ds64.
         let rf64 = &h[..4] == b"RF64";
         ensure!(
             (&h[..4] == b"RIFF" || rf64) && &h[8..] == b"WAVE",
@@ -178,7 +175,6 @@ impl Wave {
         })
     }
 
-    /// Deliver a bounded interleaved window without decoding any other samples.
     pub(crate) fn stream(
         &mut self,
         first: usize,

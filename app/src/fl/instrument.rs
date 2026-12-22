@@ -1,11 +1,8 @@
-//! One Instrument window per instrument track. Its source can change in
-//! place while its clips, cut groups, swing mix and mixer strip stay put.
 use super::*;
 use crate::controls::{Knob, Number, GREEN, ORANGE};
 use philoop::TrackView;
 use philoop_music::playlist::{Panel, Sampler};
 
-/// Height of the Cut and Swing row inside the PACT wrapper.
 const MISC_STRIP: f32 = 38.;
 
 const BACK: Color32 = rgb(0x272d31);
@@ -17,9 +14,6 @@ const LIT: Color32 = rgb(0x8dff7d);
 const WAVE_ACTIVE: Color32 = rgb(0xa8d4e6);
 const WAVE_TRIMMED: Color32 = rgb(0x52616a);
 
-/// A dragged value is one edit when it lets go, and Esc drops it. A typed
-/// value or a click is an edit of its own. The score stays as it is for
-/// the frame, so keep the last value the widget changed until release.
 pub(super) fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<T> {
     let key = r.id.with("widget-gesture");
     let cancel = r.ctx.input(|i| i.key_pressed(Key::Escape));
@@ -32,11 +26,9 @@ pub(super) fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T)
         if r.drag_started() {
             d.insert_temp(key, None::<T>);
         }
-        if r.dragged() && (r.changed() || moved) {
-            // A move back to the saved value clears an earlier pending edit.
-            if d.get_temp::<Option<T>>(key).is_some() {
-                d.insert_temp(key, r.changed().then(|| value.clone()));
-            }
+        if r.dragged() && (r.changed() || moved) && d.get_temp::<Option<T>>(key).is_some() {
+            let pending_edit = r.changed().then(|| value.clone());
+            d.insert_temp(key, pending_edit);
         }
         if r.drag_stopped() {
             let entry = d.get_temp::<Option<T>>(key);
@@ -102,8 +94,6 @@ impl Studio {
         );
         inner.set_clip_rect(body.intersect(ui.clip_rect()));
         if instrument.sampler {
-            // Reserve space for the trim controls, the cut groups and a
-            // readable waveform even in a small detached window.
             let size = inner.available_size().max(vec2(356., 328.));
             ScrollArea::both()
                 .id_salt(("sampler-settings", id))
@@ -122,8 +112,6 @@ impl Studio {
         }
     }
 
-    /// A Sampler: its sample's name and length with Load…, precomputed
-    /// toggles, trim/pitch controls, Cut & Swing strip and drawn waveform.
     fn sampler_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &TrackView) {
         let id = c.id.as_str();
         let sampler = d.playlist.samplers.get(id).cloned().unwrap_or_default();
@@ -172,8 +160,6 @@ impl Studio {
             self.hint("Load a WAV or AIFF into this Sampler");
         }
         if response.clicked() {
-            // Rehearsals choose the file themselves, never through a system
-            // picker.
             #[cfg(not(test))]
             let picked = rfd::FileDialog::new()
                 .set_title(format!("Load a sample into {}", c.name))
@@ -209,7 +195,6 @@ impl Studio {
         );
         ui.add_space(6.);
 
-        // Precomputed DSP switches (all routed via fl_edit_later since `sampler` is FILED).
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
             let mut reverse = sampler.reverse;
@@ -243,20 +228,15 @@ impl Studio {
         });
         ui.add_space(6.);
 
-        // Trim (Start / Length) and Pitch / Range controls.
         let (preview_start, preview_len) = self.sampler_knobs_strip(ui, &sampler, id);
         ui.add_space(6.);
 
-        // Miscellaneous: Cut / Cut by / Cut itself / Swing mix.
         self.misc_row(ui, d, c);
         ui.add_space(6.);
 
-        // Drawn waveform well with trim shading, markers and reversed visual direction.
         self.sampler_waveform(ui, d, c, &sampler, preview_start, preview_len);
     }
 
-    /// Start offset, Length trim, Pitch cents and Pitch range strip for a Sampler.
-    /// Returns live `(preview_start, preview_length)` in frames for the waveform well.
     fn sampler_knobs_strip(&mut self, ui: &mut Ui, sampler: &Sampler, id: &str) -> (u64, u64) {
         let frames = sampler.frames;
         let max_start = frames.saturating_sub(1);
@@ -274,7 +254,6 @@ impl Studio {
         let step_x = (strip.width() / 4.).max(54.);
         let cx = |col: usize| strip.left() + step_x * (col as f32 + 0.5);
 
-        // Start offset knob.
         let start_rect = Rect::from_center_size(pos2(cx(0), y), vec2(22., 22.));
         let start_key = format!("sampler-start-{id}");
         let start_live = Knob::level(
@@ -309,7 +288,6 @@ impl Studio {
             self.fl_edit_later(cmd);
         }
 
-        // Length trim knob (right-click or double-click resets to full).
         let len_rect = Rect::from_center_size(pos2(cx(1), y), vec2(22., 22.));
         let len_key = format!("sampler-length-{id}");
         let len_live = Knob::level(
@@ -338,7 +316,6 @@ impl Studio {
             }
         }
 
-        // Pitch knob (-range*100..=+range*100 cents, default 0).
         let range_st = sampler.pitch_range.clamp(1, 48);
         let max_cents = f64::from(range_st) * 100.0;
         let pitch_norm = (f64::from(sampler.pitch_cents) / max_cents).clamp(-1.0, 1.0);
@@ -360,7 +337,6 @@ impl Studio {
             }
         }
 
-        // Pitch range selector (1..=48 semitones, default 2).
         let range_rect = Rect::from_center_size(pos2(cx(3), y), vec2(38., 20.));
         let range_key = format!("sampler-pitch-range-{id}");
         let range_live = Number::new("Pitch range", f64::from(range_st), 1.0..=48.0)
@@ -397,9 +373,6 @@ impl Studio {
         )
     }
 
-    /// Drawn waveform well for a Sampler: mirrored peak bars, darkened
-    /// trimmed-out regions outside `[start, start + length]`, vertical trim
-    /// markers and reversed visual direction when `sampler.reverse` is true.
     fn sampler_waveform(
         &mut self,
         ui: &mut Ui,
@@ -484,7 +457,6 @@ impl Studio {
             );
         }
 
-        // Darken trimmed-out regions outside the active window.
         let x_start = inner.left() + vis_start * inner.width();
         let x_end = inner.left() + vis_end * inner.width();
         let shade_col = Color32::from_black_alpha(115);
@@ -502,7 +474,6 @@ impl Studio {
                 shade_col,
             );
         }
-        // Vertical start and end trim markers.
         for x in [x_start, x_end] {
             p.line_segment(
                 [pos2(x, rest.top() + 1.), pos2(x, rest.bottom() - 1.)],
@@ -510,7 +481,6 @@ impl Studio {
             );
         }
 
-        // Compact active DSP badges in the bottom-right corner.
         let mut tags = vec![];
         if sampler.reverse {
             tags.push("REV");
@@ -535,9 +505,6 @@ impl Studio {
         }
     }
 
-    /// Compact Miscellaneous strip shared by both Samplers and instruments:
-    /// Cut (`--` or `1..=255`), Cut by (`--` or `1..=255`), Cut itself button
-    /// and track Swing mix knob (`0..=100%`, default `100%`).
     fn misc_row(&mut self, ui: &mut Ui, d: &Pages, c: &TrackView) {
         let id = c.id.as_str();
         let width = ui.available_width();
@@ -658,7 +625,6 @@ impl Studio {
             }
         }
 
-        // Swing mix knob anchored on the right of the strip.
         let swing_r = Rect::from_center_size(pos2(strip.right() - 18., cy), vec2(20., 20.));
         if swing_r.left() > btn_r.right() + 36. {
             p.text(
@@ -681,7 +647,6 @@ impl Studio {
         }
     }
 
-    /// A legacy non-PACT instrument: parameter rows followed by Cut & Swing controls.
     fn instrument_body(&mut self, ui: &mut Ui, d: &Pages, c: &TrackView) {
         ScrollArea::vertical()
             .id_salt(("instrument-controls", &c.id))
@@ -696,9 +661,6 @@ impl Studio {
             });
     }
 
-    /// The instrument's parameters, as the earlier Controls page showed
-    /// them: each pinned one, then More parameters. Pinning one changes no
-    /// sound, and a drag of its value is one edit.
     fn instrument_panel(&mut self, ui: &mut Ui, d: &Pages, id: &str) {
         let spec = &d.score["instruments"][id];
         let panel = d.playlist.panels.get(id);
@@ -719,8 +681,6 @@ impl Studio {
                 self.param_row(ui, spec, &mut settings, id, key, v);
             }
         }
-        // Without a tailored panel, every parameter shows at once, as a
-        // plugin window shows its controls.
         let more = CollapsingHeader::new("More parameters")
             .id_salt(("more-parameters", id))
             .default_open(panel.is_none())
@@ -800,8 +760,6 @@ impl Studio {
         });
     }
 
-    /// Dropping a sample loads into a Sampler (keeping its settings) or
-    /// replaces a plugin with a Sampler holding that sample.
     pub(super) fn instrument_drop(&mut self, _s: &Song, d: &Pages, id: &str, files: Vec<PathBuf>) {
         if !d
             .view

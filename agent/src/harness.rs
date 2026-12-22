@@ -1,5 +1,3 @@
-//! Optional, one-shot local requests. No discovery step runs a program.
-//! The launch plan lives only in this process and is consumed exactly once.
 use super::*;
 use std::{
     env,
@@ -41,7 +39,6 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
             "Supply the exact frame range of the selected items"
         );
     }
-    // An audio note can carry the whole request, like a spoken message.
     let request = match cmd.get("text") {
         Some(text) => text.as_str().context("Expected text")?,
         None => "",
@@ -80,8 +77,6 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         ensure!(interval.is_array(), "Supply a frame pair");
         t["frames"] = json!(span(v, interval)?)
     }
-    // A selected MIDI clip, or notes in it. A linked copy's notes are the
-    // same notes.
     if let Some(selection) = cmd.get("selection") {
         ensure!(
             selection
@@ -128,8 +123,6 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                     .context("Invalid selection")?
                 {
                     let entry = &v["score"][kind][id.as_str().context("Invalid ID")?];
-                    // A Playlist track plays the instrument under its own
-                    // ID, and a plain score's track the ones it lists.
                     ensure!(
                         entry.is_object()
                             && if kind == "notes" {
@@ -228,7 +221,6 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     }
     let mut received = data.clone();
     if !saved {
-        // A live run's tools and earlier messages are context, not scope.
         let fields = received.as_object_mut().context("Expected a request")?;
         fields.remove("listening");
         if let Some(earlier) = fields.remove("conversation") {
@@ -296,8 +288,6 @@ fn audio_note_entries(notes: &Value, saved: bool) -> Result<()> {
     Ok(())
 }
 
-/// Earlier messages from the desktop's conversation, checked as data. Each
-/// run starts the harness fresh, so these carry the context forward.
 fn conversation(earlier: Value) -> Result<Value> {
     let turns = earlier.as_array().context("Expected earlier messages")?;
     ensure!(turns.len() <= 48, "Too many earlier messages");
@@ -321,7 +311,6 @@ fn conversation(earlier: Value) -> Result<Value> {
     Ok(earlier)
 }
 
-/// Read a request's audio notes, in order, in the form the agent hears.
 pub(super) fn audio_notes(cmd: &Value) -> Result<Vec<(note::Note, Vec<u8>)>> {
     let Some(paths) = cmd.get("audio_notes") else {
         return Ok(vec![]);
@@ -449,8 +438,6 @@ fn provider_custom_efforts(key: &str) -> &'static [&'static str] {
     }
 }
 
-// A successful npm exit alone is insufficient. Validate the staged entry
-// point before a partial installation can occupy the managed destination.
 struct Install {
     stage: tempfile::TempDir,
     destination: PathBuf,
@@ -637,9 +624,7 @@ struct Review {
     scope: Value,
     folder: PathBuf,
     pins: Vec<(PathBuf, String)>,
-    // The exact reviewed bytes, in order. A later recording never joins this run.
     notes: Vec<Vec<u8>>,
-    // The reviewed arguments choose how the harness reports.
     events: Events,
     epoch: u64,
 }
@@ -894,7 +879,6 @@ pub struct Harness {
     tools: Vec<(PathBuf, String)>,
     active: Option<Job>,
     listening_path: Option<PathBuf>,
-    // How many audio notes the active run offered.
     notes: usize,
     installer: Option<Job>,
     fence: Fence,
@@ -925,8 +909,6 @@ impl Fence {
         self.0.lock().unwrap().revoke()
     }
 
-    // A large import can occupy the authoring worker long after the selected
-    // process exits. A descendant may also keep its output pipe open.
     fn watch(&self, child: Arc<Mutex<Child>>) -> Result<()> {
         #[cfg(windows)]
         let handle = {
@@ -942,7 +924,7 @@ impl Fence {
                     use std::os::windows::io::AsRawHandle;
                     use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
                     // SAFETY: the duplicate is owned here until the wait returns.
-                    // Fail closed on a wait error.
+                    //   Fail closed on a wait error.
                     unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) };
                 }
                 #[cfg(not(windows))]
@@ -965,12 +947,10 @@ struct Job {
     child: Arc<Mutex<Child>>,
     stage: PathBuf,
     started: Instant,
-    // The reply and log so far, and the threads that read them.
     transcript: Arc<Mutex<Transcript>>,
     readers: thread::JoinHandle<()>,
     install: Option<Install>,
     progress: Value,
-    // The run's private folder, with its staged audio notes.
     cleanup: Option<note::Folder>,
 }
 impl Job {
@@ -1142,7 +1122,6 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
-                // Earlier messages are context for the harness, not part of the request.
                 let mut stripped = cmd.clone();
                 let earlier = stripped
                     .as_object_mut()
@@ -1197,7 +1176,6 @@ impl Harness {
                     let file = plan.folder.join("settings.json");
                     fresh(&file, &serde_json::to_vec(settings)?)?;
                 }
-                // The listener checks these private copies against the reviewed digests.
                 for (i, bytes) in plan.notes.iter().enumerate() {
                     fresh(&plan.folder.join(listen::note_file(i + 1)), bytes)?;
                 }
@@ -1256,8 +1234,6 @@ impl Harness {
                         "reversible":result["reversible"],"path":desk.path()?
                     },"digest":result["digest"]});
                     if cmd["direct"] == true {
-                        // The transaction has already committed. Keep the receipt
-                        // even if building its display projection fails.
                         match crate::display::song(desk.path()?, &result) {
                             Ok(song) => reply["song"] = song,
                             Err(e) => {
@@ -1290,7 +1266,6 @@ impl Harness {
             }
             let status = j.child.lock().unwrap().try_wait()?;
             if !install && status.is_none() {
-                // The reply, log and step as they grow, with listening progress.
                 let mut update = j.transcript.lock().unwrap().update();
                 if let Some(p) = preview_report(&j.stage) {
                     if p != j.progress {
@@ -1310,8 +1285,8 @@ impl Harness {
                 self.fence.revoke();
             }
             let j = slot.take().unwrap();
-            // A descendant can keep the pipe open. Give the reader time to
-            // drain without waiting indefinitely for unrelated processes.
+            // EXTERNAL: A descendant can keep the pipe open. Give the reader time to
+            //   drain without waiting indefinitely for unrelated processes.
             for _ in 0..20 {
                 if j.readers.is_finished() {
                     break;
@@ -1372,7 +1347,6 @@ pub(super) fn final_preview(path: &Path, progress: &Value, notes: usize) -> Stri
     }
 }
 
-// Which of the run's audio notes Philoop returned, if any.
 fn heard(progress: &Value, notes: usize) -> Option<String> {
     let returned = progress["notes"].as_array().map_or(0, Vec::len);
     Some(match (notes, returned) {
@@ -1479,7 +1453,6 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
     fence.revoke();
     assert!(!scope.exists());
     assert!(fs::File::open(stage.join("owner.lock"))?.try_lock().is_ok());
-    // Listening has ended, but a start leaves the folder to its run.
     note::reclaim(root);
     assert!(stage.exists());
     drop(h);

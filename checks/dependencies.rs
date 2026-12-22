@@ -9,7 +9,6 @@ fn check_lock(lock: &str) -> Result<()> {
             !line.trim_start().starts_with("source = \"git+"),
             "Unexpected Git dependency in Cargo.lock: {line}"
         );
-        // Include packages that are inactive on the current platform.
         if let Some(name) = line.trim_start().strip_prefix("name = ") {
             check_name(name).context("Inspect Cargo.lock")?;
         }

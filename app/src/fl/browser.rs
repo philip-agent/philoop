@@ -1,12 +1,3 @@
-//! The browser, docked on the left of the workspace as in FL Studio and
-//! Ableton Live. The search field sits on top. Below it the sidebar lists
-//! the labels in three sections: Agents, the open song's agent sessions;
-//! Categories, Philoop's instruments and effects; and Places, the current
-//! project and the folders the musician added. The content pane beside it shows what the selected label holds. An agent
-//! session shows its conversation there. Anything else is a list to drag
-//! onto a window, or to double-click, as both DAWs load browser items.
-//! Alt+F8 shows or hides the browser, as FL Studio's, and Ctrl+F searches
-//! all of it, as Ableton's.
 use super::*;
 use philoop_music::playlist::Kind;
 use serde::{Deserialize, Serialize};
@@ -16,49 +7,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The search bar's height, a row's, a section heading's and the content
-/// pane's column header's.
 const SEARCH: f32 = 38.;
 const ROW: f32 = 24.;
 const HEADING: f32 = 30.;
 const COLUMN: f32 = 26.;
-/// How far either side of a divider grabs it, and the collapsed left rail's
-/// width (as FL Studio's collapsed browser edge).
 const GRAB: f32 = 4.;
 const RAIL: f32 = 34.;
-/// The browser's width and its sidebar's at first, and the least each
-/// can be dragged to. The content pane keeps room for a conversation.
 const WIDTH: f32 = 440.;
 const SPLIT: f32 = 150.;
 const LEAST: f32 = 300.;
 const LEAST_SIDEBAR: f32 = 110.;
 const LEAST_CONTENT: f32 = 180.;
-/// FL Studio's browser stops a sample's preview after five seconds.
 const PREVIEW: Duration = Duration::from_secs(5);
-/// How much of the Places folders a search reads: entries, depth and the
-/// results it lists.
 const WALK: usize = 50_000;
 const DEPTH: usize = 8;
 const RESULTS: usize = 200;
-/// The audio files Philoop imports, the only files the browser lists, as
-/// FL Studio's hides the types it can't use.
 const AUDIO: [&str; 5] = ["wav", "wave", "aif", "aiff", "aifc"];
 
-/// A label of the sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Label {
-    /// An agent session created for the open song.
     Session,
     #[default]
     Instruments,
     Effects,
-    /// The open song’s tracks and changes.
     Project,
-    /// A folder the musician added to Places.
     Folder(PathBuf),
 }
 
-/// The Categories, as Ableton's library labels, with their icons.
 fn categories() -> [(Label, &'static str, &'static str); 2] {
     [
         (Label::Instruments, "Instruments", ph::PIANO_KEYS),
@@ -66,26 +41,17 @@ fn categories() -> [(Label, &'static str, &'static str); 2] {
     ]
 }
 
-/// What the content pane lists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
-    /// An empty Sampler.
     Sampler,
-    /// A portable PACT instrument bundle (`.pact`).
     PactInstrument(PathBuf),
-    /// A Mixer effect, by kind.
     Effect(&'static str),
-    /// A portable PACT effect bundle (`.pact`).
     PactEffect(PathBuf),
-    /// A heading that folds, such as a part of the current project.
     Group(&'static str),
     Track(String),
-    /// An audio file in a Places folder.
     Sample(PathBuf),
     Folder(PathBuf),
-    /// One of this song's changes, newest first, and a line of it.
     Change(usize, usize),
-    /// A session a search found.
     Session(u64),
 }
 
@@ -105,7 +71,6 @@ impl Item {
         }
     }
 
-    /// Whether dragging it onto a window loads it there.
     fn loads(&self) -> bool {
         matches!(
             self,
@@ -135,19 +100,14 @@ impl Item {
     }
 }
 
-/// One row of the content pane.
 struct Row {
     item: Item,
     name: String,
     glyph: &'static str,
-    /// When set, paints a harness/offline brand mark instead of `glyph`.
     brand: Option<Option<String>>,
     depth: u8,
-    /// A folder or a group: whether it is open.
     open: Option<bool>,
-    /// On the right, quieter: where a search result is from.
     note: String,
-    /// A line of a change, which reads as text.
     quiet: bool,
 }
 
@@ -166,22 +126,18 @@ impl Row {
     }
 }
 
-/// A saved size for FL Studio's right-click divider toggle.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Size {
     Collapsed,
     Open(f32),
 }
 
-/// A divider in hand: the browser's right edge or the line between its
-/// panes, with the pointer's x and the width when it was grabbed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Divider {
     Edge(f32, f32, Size),
     Split(f32, f32),
 }
 
-/// Indexed file inside Places folders (audio sample or `.pact` plugin bundle).
 #[derive(Clone)]
 struct IndexedFile {
     path: PathBuf,
@@ -198,15 +154,11 @@ enum EntryKind {
     PactEffect,
 }
 
-/// The audio and PACT files in the Places folders and theirs, with their names
-/// in lower case, which a search looks through. A thread of its own reads
-/// them, so a slow disk never holds up the window.
 #[derive(Default)]
 struct Index {
     folders: Vec<PathBuf>,
     files: Arc<Mutex<Vec<IndexedFile>>>,
     stop: Arc<AtomicBool>,
-    /// The thread has read every folder it will.
     done: Arc<AtomicBool>,
 }
 
@@ -236,7 +188,6 @@ impl Index {
                     }
                     seen += 1;
                     let path = entry.path();
-                    // Links are not followed, so a loop of folders ends.
                     match entry.file_type() {
                         Ok(t) if t.is_dir() && depth + 1 < DEPTH => {
                             queue.push_back((path, depth + 1))
@@ -283,12 +234,10 @@ impl Index {
         }
     }
 
-    /// Whether the thread is still reading folders.
     fn reading(&self) -> bool {
         !self.folders.is_empty() && !self.done.load(Ordering::Relaxed)
     }
 
-    /// The indexed files whose names hold the words, ignoring case.
     fn find(&self, words: &str) -> Vec<IndexedFile> {
         let files = self.files.lock().unwrap();
         files
@@ -299,7 +248,6 @@ impl Index {
             .collect()
     }
 
-    /// Indexed PACT plugins matching `kind` (instruments or effects).
     fn pact_plugins(&self, kind: EntryKind) -> Vec<IndexedFile> {
         let files = self.files.lock().unwrap();
         let mut out: Vec<IndexedFile> = files.iter().filter(|f| f.kind == kind).cloned().collect();
@@ -308,7 +256,6 @@ impl Index {
     }
 }
 
-/// Marks the index read however its thread ends.
 struct Done(Arc<AtomicBool>);
 
 impl Drop for Done {
@@ -325,21 +272,18 @@ pub(super) fn track_glyph(kind: Kind) -> &'static str {
     }
 }
 
-/// Whether Philoop can load the file as audio, by its extension.
 fn audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Whether the file is a portable PACT plugin bundle (`.pact`).
 fn is_pact(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pact"))
 }
 
-/// Lightweight manifest header peek for `.pact` bundles (no Wasm decoding).
 fn pact_meta(path: &Path) -> Option<(String, bool)> {
     #[derive(Deserialize)]
     struct PeekManifest {
@@ -357,7 +301,6 @@ fn pact_meta(path: &Path) -> Option<(String, bool)> {
     if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES as u64 {
         return None;
     }
-    // Bound the actual read too, even if the bundle grows during the scan.
     let mut bytes = Vec::new();
     file.take(MAX_BUNDLE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -372,7 +315,6 @@ fn pact_meta(path: &Path) -> Option<(String, bool)> {
     ))
 }
 
-/// A file's name without its extension, as FL Studio's browser shows it.
 fn stem(path: &Path) -> String {
     path.file_stem().map_or_else(
         || path.display().to_string(),
@@ -380,7 +322,6 @@ fn stem(path: &Path) -> String {
     )
 }
 
-/// A folder's name.
 fn folder(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -388,15 +329,12 @@ fn folder(path: &Path) -> String {
     )
 }
 
-/// One thing a folder holds that the browser lists.
 struct Entry {
     kind: EntryKind,
     path: PathBuf,
     name: String,
 }
 
-/// What a folder holds that the browser lists: folders first, then audio
-/// files and `.pact` plugins, each by name.
 fn listing(dir: &Path) -> Arc<Vec<Entry>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Arc::default();
@@ -446,8 +384,6 @@ fn listing(dir: &Path) -> Arc<Vec<Entry>> {
     Arc::new(list)
 }
 
-/// Walk the automatic User Library (`PHILOOP_HOME/Plugins`) synchronously for
-/// `.pact` bundles (bounded by `DEPTH`/`WALK`, never following symlinks).
 fn scan_library(dir: &Path) -> Vec<IndexedFile> {
     if !dir.is_dir() {
         return vec![];
@@ -491,7 +427,6 @@ fn scan_library(dir: &Path) -> Vec<IndexedFile> {
     out
 }
 
-/// Canonical path key used to deduplicate User Library items against Places folders.
 fn path_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -502,37 +437,26 @@ enum DropTarget {
     Instrument(String),
 }
 
-/// The browser's state, and what it keeps for the next launch.
 pub(crate) struct State {
-    /// The Show/Hide control remains available on the collapsed rail.
     pub(crate) collapsed: bool,
     width: f32,
-    /// FL Studio's right-click alternate size on the browser edge.
     alternate: Option<Size>,
     split: f32,
     pub(crate) label: Label,
     pub(crate) search: String,
-    /// Ctrl+F asked for the search field.
     find: bool,
     pub(crate) folders: Vec<PathBuf>,
-    /// The folders and groups open in the content pane.
     unfolded: HashSet<Item>,
-    /// What each folder held when it opened.
     listings: HashMap<PathBuf, Arc<Vec<Entry>>>,
-    /// The content pane's selected row, and the row clicked last and when.
     picked: Option<Item>,
     clicked: Option<(Item, f64)>,
-    /// An item being dragged onto the windows, with its name and icon.
     pub(crate) dragging: Option<(Item, String, &'static str)>,
     resizing: Option<Divider>,
     index: Index,
-    /// Automatic User Library (`PHILOOP_HOME/Plugins`) scanned directly.
     library_dir: Option<PathBuf>,
     library_files: Vec<IndexedFile>,
     library_dirty: bool,
-    /// When a sample's preview started.
     preview: Option<Instant>,
-    /// Where the browser was last drawn.
     pub(crate) rect: Rect,
 }
 
@@ -547,7 +471,6 @@ impl Default for State {
             search: String::new(),
             find: false,
             folders: vec![],
-            // The current project's parts start open.
             unfolded: ["Tracks", "Changes"].map(Item::Group).into(),
             listings: HashMap::new(),
             picked: None,
@@ -564,7 +487,6 @@ impl Default for State {
     }
 }
 
-/// What settings.json keeps of the browser.
 #[derive(Serialize, Deserialize)]
 struct Kept {
     #[serde(default)]
@@ -579,13 +501,11 @@ struct Kept {
 }
 
 impl State {
-    /// Discovered instruments in the same order as the Instruments category.
     pub(super) fn pact_instruments(&self) -> Vec<(String, PathBuf)> {
         self.plugins(EntryKind::PactInstrument)
             .map(|(f, _)| (f.display, f.path))
             .collect()
     }
-    /// What to keep for the next launch.
     pub(crate) fn kept(&self) -> Value {
         serde_json::to_value(Kept {
             collapsed: self.collapsed,
@@ -597,8 +517,6 @@ impl State {
         })
         .unwrap_or_default()
     }
-    /// Take up what the last launch kept. Anything damaged gives way to
-    /// the default.
     pub(crate) fn restore(&mut self, kept: &Value) {
         let hidden = kept["open"] == false;
         if let Ok(kept) = serde_json::from_value::<Kept>(kept.clone()) {
@@ -616,13 +534,9 @@ impl State {
             };
         }
     }
-    /// Whether the browser is open and expanded (neither hidden nor
-    /// collapsed to the left rail).
     pub(crate) fn visible(&self) -> bool {
         !self.collapsed
     }
-    /// The browser's width in a workspace this wide, leaving the windows
-    /// at least as much.
     pub(crate) fn width_in(&self, space: f32) -> f32 {
         if self.collapsed {
             RAIL
@@ -630,20 +544,15 @@ impl State {
             self.width.min(space * 0.5).max(LEAST.min(space * 0.5))
         }
     }
-    /// Whether the content pane shows the agent's session: the browser is
-    /// open and expanded on it and no search covers it.
     pub(crate) fn shows_session(&self) -> bool {
         self.visible() && self.label == Label::Session && self.search.trim().is_empty()
     }
-    /// VIEW › Default layout: open, expanded, at its first widths.
     pub(crate) fn default_layout(&mut self) {
         self.collapsed = false;
         self.width = WIDTH;
         self.alternate = None;
         self.split = SPLIT;
     }
-    /// Another song opened. What the content pane picked or dragged was
-    /// of the last one, and the previous song's sessions are gone.
     pub(crate) fn forget_song(&mut self) {
         self.picked = None;
         self.clicked = None;
@@ -652,7 +561,6 @@ impl State {
             self.label = Label::Instruments;
         }
     }
-    /// Ask the browser to rescan the automatic User Library (`Plugins/`) next frame.
     pub(crate) fn refresh_library(&mut self) {
         self.library_dirty = true;
     }
@@ -663,7 +571,6 @@ impl State {
             self.library_files = dir.map(scan_library).unwrap_or_default();
         }
     }
-    /// Show the User Library first, even if it also appears in Places.
     fn plugins(&self, kind: EntryKind) -> impl Iterator<Item = (IndexedFile, &'static str)> + '_ {
         let mut seen = HashSet::new();
         self.library_files
@@ -691,8 +598,6 @@ impl State {
 }
 
 impl Studio {
-    /// Shows or hides the browser, as FL Studio's Alt+F8. When dragged
-    /// collapsed to the left rail, expands it back open.
     pub(crate) fn toggle_browser(&mut self) {
         self.fl.browser.collapsed = !self.fl.browser.collapsed;
         self.fl.browser.dragging = None;
@@ -700,8 +605,6 @@ impl Studio {
         self.remember_browser();
     }
 
-    /// Ctrl+F, as in Ableton Live: the browser shows and the search field
-    /// takes the keys.
     pub(crate) fn find_in_browser(&mut self) {
         if !self.fl.browser.visible() {
             self.toggle_browser();
@@ -713,10 +616,8 @@ impl Studio {
         self.remember("browser", self.fl.browser.kept());
     }
 
-    /// Selects a label. A recording stops once its session leaves view.
     pub(crate) fn browse(&mut self, label: Label) {
         if let Label::Folder(dir) = &label {
-            // A folder reads afresh when chosen, as Places rescan.
             self.fl.browser.listings.retain(|p, _| !p.starts_with(dir));
         }
         if matches!(label, Label::Instruments | Label::Effects) {
@@ -729,8 +630,6 @@ impl Studio {
         }
     }
 
-    /// Automatic User Library folder (`PHILOOP_HOME/Plugins`, or isolated
-    /// `self.home/Plugins` in tests) scanned directly by the Browser.
     pub(crate) fn plugin_library_dir(&self) -> Option<PathBuf> {
         #[cfg(test)]
         {
@@ -758,7 +657,6 @@ impl Studio {
         }
     }
 
-    /// Shows an agent session in the content pane.
     pub(crate) fn show_session(&mut self, id: u64) {
         if let Some(e) = self.agent.show(id) {
             self.dialog = Dialog::Error(e);
@@ -767,8 +665,6 @@ impl Studio {
         self.browse(Label::Session);
     }
 
-    /// Opens the New session modal to choose harness, model, reasoning effort
-    /// and optional name before creating an agent session.
     pub(crate) fn open_new_session(&mut self) {
         self.agent.prepare_new_session();
         if self.agent.catalog_empty() {
@@ -777,7 +673,6 @@ impl Studio {
         self.dialog = Dialog::NewSession;
     }
 
-    /// Creates a configured agent session and shows it in the content pane.
     pub(crate) fn create_session(&mut self, name: String, provider: Option<bridge::Provider>) {
         if let Some(e) = self.agent.finish_recording() {
             self.dialog = Dialog::Error(e);
@@ -787,8 +682,6 @@ impl Studio {
         self.browse(Label::Session);
     }
 
-    /// Adds a folder to Places, as Ableton's Add Folder… and a folder
-    /// dropped on the browser do, and shows it.
     pub(crate) fn add_place(&mut self, dir: PathBuf) {
         if !self.fl.browser.folders.contains(&dir) {
             self.fl.browser.folders.push(dir.clone());
@@ -809,7 +702,6 @@ impl Studio {
         }
     }
 
-    /// Ableton's Remove from Sidebar. The folder itself stays as it is.
     pub(crate) fn remove_place(&mut self, dir: &Path) {
         self.fl.browser.folders.retain(|f| f != dir);
         if self.fl.browser.label == Label::Folder(dir.to_owned()) {
@@ -818,7 +710,6 @@ impl Studio {
         self.remember_browser();
     }
 
-    /// The browser in `r`, left of the workspace.
     pub(super) fn browser(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
         self.fl.browser.rect = r;
         let lib_dir = self.plugin_library_dir();
@@ -896,9 +787,6 @@ impl Studio {
         }
     }
 
-    /// FL Studio's thin left strip when the browser is dragged shut: drag
-    /// right past half the minimum width to snap open, or right-click to
-    /// restore the alternate size.
     fn collapsed_rail(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         let response = self.edge_divider(ui, r);
@@ -917,7 +805,6 @@ impl Studio {
         }
     }
 
-    /// The search field, as Ableton's, with Ctrl+F's hint. Esc clears it.
     fn search_bar(&mut self, ui: &mut Ui, r: Rect) {
         let field = r.shrink2(vec2(8., 7.));
         let p = ui.painter().clone();
@@ -951,7 +838,7 @@ impl Studio {
         if std::mem::take(&mut self.fl.browser.find) {
             edit.request_focus();
         }
-        // Egui lets go of the field on Esc before it draws.
+        // EXTERNAL: Egui lets go of the field on Esc before it draws.
         if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.fl.browser.search.clear();
             edit.surrender_focus();
@@ -978,7 +865,6 @@ impl Studio {
         }
     }
 
-    /// The sidebar: Agents, Categories and Places, each label a row.
     fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
         enum Act {
             Session(u64),
@@ -1013,7 +899,6 @@ impl Studio {
                     let row = session_side_row(ui, w, provider_id.as_deref(), title, on);
                     self.pages.probe(&key, row.rect.center());
                     if busy == Some(*id) {
-                        // A session at work spins, as a chat list's typing dots.
                         let at = Rect::from_center_size(
                             pos2(row.rect.right() - 12., row.rect.center().y),
                             vec2(12., 12.),
@@ -1066,7 +951,6 @@ impl Studio {
                 }
                 for (i, dir) in folders.iter().enumerate() {
                     let on = !searching && label == Label::Folder(dir.clone());
-                    // As in Ableton, a missing folder stays listed, grayed out.
                     let missing = !dir.is_dir();
                     let row =
                         side_row(ui, w, ph::FOLDER, &folder(dir), on, missing.then_some(LINE));
@@ -1124,8 +1008,6 @@ impl Studio {
         }
     }
 
-    /// The content pane: the shown session, or the selected label's rows
-    /// under Ableton's Name column, or what a search found.
     fn content(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
         let p = ui.painter().clone();
         let words = self.fl.browser.search.trim().to_lowercase();
@@ -1166,7 +1048,6 @@ impl Studio {
         let rows = if words.is_empty() {
             self.rows(d)
         } else {
-            // Files the index finds later join the results by themselves.
             if self.fl.browser.index.reading() {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(200));
@@ -1192,8 +1073,6 @@ impl Studio {
         }
         let mut acts = vec![];
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
-            // Only the rows in view are laid out, as a folder can hold
-            // thousands of samples.
             ui.spacing_mut().item_spacing.y = 0.;
             ScrollArea::vertical()
                 .id_salt(("browser-content", &self.fl.browser.label))
@@ -1211,7 +1090,6 @@ impl Studio {
         }
     }
 
-    /// One row of the content pane, and what the musician did to it.
     fn content_row(&mut self, ui: &mut Ui, w: f32, row: &Row) -> Option<Use> {
         let (r, response) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
         self.pages.probe(&row.item.probe(), r.center());
@@ -1285,8 +1163,6 @@ impl Studio {
             self.fl.browser.dragging = Some((row.item.clone(), row.name.clone(), row.glyph));
         }
         if response.clicked() {
-            // A double-click is two quick clicks on this row, as the
-            // system's is. Egui counts any two, or a third as a triple.
             let now = ui.input(|i| i.time);
             let quick = ui.ctx().options(|o| o.input_options.max_double_click_delay);
             let again = self
@@ -1364,7 +1240,6 @@ impl Studio {
         act
     }
 
-    /// What the selected label holds, as rows.
     fn rows(&mut self, d: &Pages) -> Vec<Row> {
         match self.fl.browser.label.clone() {
             Label::Session => vec![],
@@ -1404,7 +1279,6 @@ impl Studio {
         }
     }
 
-    /// Tracks in Playlist order, then this session’s changes.
     fn project_rows(&self, d: &Pages) -> Vec<Row> {
         let mut rows = vec![];
         let group = |rows: &mut Vec<Row>, name: &'static str, glyph| {
@@ -1455,8 +1329,6 @@ impl Studio {
         rows
     }
 
-    /// A folder's subfolders and audio files, and the open subfolders' in
-    /// turn.
     fn folder_rows(&mut self, dir: &Path, depth: u8, rows: &mut Vec<Row>) {
         let list = self
             .fl
@@ -1509,9 +1381,6 @@ impl Studio {
         }
     }
 
-    /// What a search finds everywhere in the browser, as Ableton's Ctrl+F:
-    /// sessions, sounds, effects, the current project and the Places
-    /// folders' audio files, each with where it is from.
     fn results(&self, d: &Pages, words: &str) -> Vec<Row> {
         let has = |name: &str| name.to_lowercase().contains(words);
         let found = |item: Item, name: &str, glyph, note: &str| {
@@ -1612,7 +1481,6 @@ impl Studio {
                 let unfolded = &mut self.fl.browser.unfolded;
                 if !unfolded.remove(&item) {
                     if let Item::Folder(dir) = &item {
-                        // A folder reads afresh when it opens.
                         self.fl.browser.listings.remove(dir);
                     }
                     self.fl.browser.unfolded.insert(item);
@@ -1679,8 +1547,6 @@ impl Studio {
         }
     }
 
-    /// A browser instrument either replaces the one on this track or
-    /// creates a track at the end. Both edits wait for earlier saves.
     pub(super) fn load_track_instrument(&mut self, track: Option<&str>, bundle: Option<PathBuf>) {
         let mut cmd = match track {
             Some(id) => json!({"op":"instrument","track":id}),
@@ -1701,8 +1567,6 @@ impl Studio {
         self.fl_edit_later(json!({"op":op,"track":track,"file":path}));
     }
 
-    /// A strip or header uses the first free slot. Only a drop aimed
-    /// directly at a filled slot replaces an effect.
     pub(super) fn load_track_effect(
         &mut self,
         d: &Pages,
@@ -1735,9 +1599,6 @@ impl Studio {
         self.fl_edit_later(cmd);
     }
 
-    /// Plays a WAV in the browser on its own, as FL Studio's browser does
-    /// on a click, while the song is stopped. Like FL Studio's, it stops
-    /// after five seconds.
     fn preview_sample(&mut self, path: &Path) {
         let wav = path
             .extension()
@@ -1754,8 +1615,6 @@ impl Studio {
         self.send(json!({"op":"play_file","path":path}));
     }
 
-    /// Ends a sample's preview after FL Studio's five seconds, even with
-    /// the browser hidden.
     pub(super) fn stop_preview(&mut self) {
         let Some(since) = self.fl.browser.preview else {
             return;
@@ -1770,10 +1629,6 @@ impl Studio {
         }
     }
 
-    /// The browser's right edge: snaps at `LEAST`, collapses to the left
-    /// rail past half `LEAST`, snaps back open when dragged right past half
-    /// `LEAST`, and right-clicks between its current and alternate size as
-    /// in FL Studio.
     fn edge_divider(&mut self, ui: &mut Ui, r: Rect) -> Response {
         let (x, pressed) = ui.input(|i| {
             (
@@ -1845,8 +1700,6 @@ impl Studio {
         response
     }
 
-    /// Right-click on the browser edge toggles between the current width
-    /// and the alternate size (the previous width, or collapsed).
     fn toggle_browser_alternate(&mut self, screen: f32) {
         let max_w = (screen * 0.5).max(LEAST);
         let min_w = LEAST.min(max_w);
@@ -1873,8 +1726,6 @@ impl Studio {
         self.remember_browser();
     }
 
-    /// The browser's right edge and the line between its panes, which the
-    /// musician drags, as in FL Studio and Ableton Live.
     fn dividers(&mut self, ui: &mut Ui, r: Rect, split: f32) {
         let edge = self.edge_divider(ui, r);
         let rule = if edge.dragged() {
@@ -1898,7 +1749,6 @@ impl Studio {
             .on_hover_cursor(CursorIcon::ResizeHorizontal);
         self.pages.probe("browser-split", grab.center());
         if response.drag_started() {
-            // From where the press was, so the divider stays under it.
             if let Some(x) = pressed {
                 self.fl.browser.resizing = Some(Divider::Split(x, split - r.left()));
             }
@@ -1915,8 +1765,6 @@ impl Studio {
         }
     }
 
-    /// While an item is dragged out of the browser its name follows the
-    /// pointer. Esc lets go without loading anything.
     fn drag_onto_windows(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
         let Some((item, name, glyph)) = self.fl.browser.dragging.clone() else {
             return;
@@ -1974,7 +1822,6 @@ impl Studio {
         );
     }
 
-    /// The window under the pointer that takes the item, if any.
     fn drop_target(&self, d: &Pages, item: &Item, at: Pos2) -> Option<DropTarget> {
         let win = match self.fl.windows.at(&self.ctx, at) {
             Some(Win::Instrument(id)) => DropTarget::Instrument(id),
@@ -2025,9 +1872,6 @@ impl Studio {
         }
     }
 
-    /// Files dropped on the browser from another program: a folder joins
-    /// Places, as in FL Studio and Ableton, and audio joins the shown
-    /// session's message.
     pub(super) fn browser_files(&mut self, files: Vec<PathBuf>) {
         let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
             files.into_iter().partition(|f| f.is_dir());
@@ -2046,21 +1890,16 @@ impl Studio {
     }
 }
 
-/// What the musician did to a content row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Use {
-    /// A click: select, open a folder, preview a sample.
     Pick,
-    /// A double-click: load it, as FL Studio's and Ableton's browsers do.
     Load,
     NewSampler,
     NewAudio,
     Selected,
-    /// Remove a `.pact` bundle strictly inside the automatic User Library.
     DeleteLibrary,
 }
 
-/// Text cut to a width with an ellipsis, as a browser row shows a long name.
 fn elide(p: &Painter, at: Pos2, text: &str, size: f32, width: f32, color: Color32) {
     let mut job =
         text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
@@ -2070,7 +1909,6 @@ fn elide(p: &Painter, at: Pos2, text: &str, size: f32, width: f32, color: Color3
     p.galley(pos2(at.x, top), galley, color);
 }
 
-/// A section's heading in the sidebar, as Ableton's "Places".
 fn heading(ui: &mut Ui, w: f32, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(w, HEADING), Sense::hover());
     ui.painter().bold(
@@ -2082,8 +1920,6 @@ fn heading(ui: &mut Ui, w: f32, text: &str) {
     );
 }
 
-/// An agent session row in the sidebar, painted with its harness icon (or
-/// offline file icon) as Orca's sidebar shows each agent's mark.
 fn session_side_row(
     ui: &mut Ui,
     w: f32,
@@ -2117,7 +1953,6 @@ fn session_side_row(
     response
 }
 
-/// A label in the sidebar: its icon and its name, lit while selected.
 fn side_row(
     ui: &mut Ui,
     w: f32,

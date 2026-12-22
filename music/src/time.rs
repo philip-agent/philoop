@@ -1,4 +1,3 @@
-//! Exact piecewise tempo integration. Keep fractions through the final sample rounding.
 use anyhow::{ensure, Context, Result};
 use num_bigint::BigInt;
 use num_rational::BigRational as Q;
@@ -159,8 +158,6 @@ impl Clock {
             .to_u64()
             .context("beat outside project")
     }
-    /// The first bar line at or after a frame, for bars `ticks` long at
-    /// 960 ticks per quarter note.
     pub(crate) fn bar_line(&self, frame: u64, ticks: u64) -> Result<u64> {
         let length = Q::new(ticks.into(), crate::playlist::PPQ.into());
         let mut bar = (self.beat_at(frame) / &length).floor();

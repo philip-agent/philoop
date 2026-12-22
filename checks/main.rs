@@ -1,5 +1,5 @@
-//! cargo xtask audit checks repository policy. cargo xtask check also builds and tests.
 mod architecture;
+mod comments;
 mod dependencies;
 mod repository;
 
@@ -60,6 +60,16 @@ fn main() -> Result<()> {
             "--locked",
             "--release",
             "--no-fail-fast",
+        ])?;
+        cargo(&[
+            "test",
+            "-p",
+            "philoop-engine",
+            "--locked",
+            "--release",
+            "--lib",
+            "--features",
+            "preserve-order",
         ])?;
     }
     Ok(())

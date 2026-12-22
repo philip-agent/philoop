@@ -63,7 +63,7 @@ fn controls(graph: &Graph) -> Controls {
 #[derive(Default)]
 struct Counters {
     queued: AtomicU64,
-    // Twice the applied command ID. Odd during publication of its frame.
+    // SAFETY: Twice the applied command ID. Odd during publication of its frame.
     sequence: AtomicU64,
     last_frame: AtomicU64,
     late: AtomicU64,
@@ -82,8 +82,6 @@ pub struct Stats {
     names: Vec<String>,
     stamps: Vec<AtomicU64>,
     samples: Vec<Vec<AtomicU32>>,
-    // The controller owns the payloads. The audio thread only stamps the
-    // preallocated slot for each command, in order, before publishing its ID.
     journal: Mutex<Journal>,
     applied_frames: Vec<AtomicU64>,
 }
@@ -164,8 +162,8 @@ impl Stats {
             return;
         }
         let i = frame as usize % HISTORY;
-        // Readers may lag by an arbitrary number of wraps. Invalidate the slot
-        // first and stamp it only after all taps represent the same frame.
+        // SAFETY: Readers may lag by an arbitrary number of wraps. Invalidate the slot
+        //   first and stamp it only after all taps represent the same frame.
         self.stamps[i].store(0, SeqCst);
         for (buf, &node) in self.samples.iter().zip(&active.taps) {
             buf[i].store(active.graph.value(node).to_bits(), SeqCst);
@@ -200,9 +198,9 @@ impl Stats {
     }
 }
 
-// The graph's node table is keyed by producer-chosen IDs. Deserialize it
-// as a map so serde_json's internal number and raw-value tokens remain
-// ordinary names, including when decoding a buffered replacement edit.
+// EXTERNAL: The graph's node table is keyed by producer-chosen IDs. Deserialize it
+//   as a map so serde_json's internal number and raw-value tokens remain
+//   ordinary names, including when decoding a buffered replacement edit.
 struct GraphSpec(Value);
 
 impl<'de> Deserialize<'de> for GraphSpec {
@@ -346,8 +344,6 @@ impl Controller {
         let now = self.stats.clock.played.load(Acquire);
         let counts = &self.stats.counts;
         let pending = counts.queued.load(Relaxed) - counts.sequence.load(Acquire) / 2;
-        // The output cursor advances at block end. An edit can already have
-        // applied inside the current block while that cursor still lags it.
         let frame = target.unwrap_or(if pending == 0 {
             now.max(self.last)
         } else {
@@ -361,16 +357,15 @@ impl Controller {
             frame >= self.last,
             "queue edits in nondecreasing frame order"
         );
-        // The consumer can be holding one future edit outside the ring. Count
-        // that edit too so a full queue still fits in one tick's work budget.
+        // SAFETY: The consumer can be holding one future edit outside the ring. Count
+        //   that edit too so a full queue still fits in one tick's work budget.
         ensure!(pending < QUEUE as u64, "Live command queue full");
         if let Edit::Replace(ready, _) = &mut edit {
             ready.graph.seek_controls(frame);
         }
-        // Serialize acceptance with final reporting, never with the audio thread.
         let mut journal = self.stats.journal.lock().unwrap();
         ensure!(journal.queued.len() < MAX_EDITS, "Live edit journal full");
-        // Publish queue accounting before the consumer can apply the edit.
+        // SAFETY: Publish queue accounting before the consumer can apply the edit.
         let id = self.stats.counts.queued.fetch_add(1, Relaxed) + 1;
         if self
             .tx
@@ -413,7 +408,6 @@ struct Stage {
 
 impl Processor {
     fn update(&mut self, frame: u64) {
-        // Bound work even if a producer continuously refills the queue.
         for _ in 0..QUEUE {
             if self.pending.is_none() {
                 self.pending = self.rx.pop().ok();
@@ -433,7 +427,6 @@ impl Processor {
                 Edit::Set(index, value, ramp) => self.stage.active.graph.set(index, value, ramp),
                 Edit::Seek(position) => self.seek = (frame, position),
                 Edit::Replace(new, fade) => {
-                    // Controller requires a retirement receipt before sending another.
                     self.stage.replace(new, fade);
                     counts.swaps.fetch_add(1, Relaxed);
                 }
@@ -456,7 +449,6 @@ impl Processor {
             self.stats.counts.invalid.fetch_add(1, Relaxed);
         }
         if let Some(old) = self.stage.finished() {
-            // Never drop a graph on this thread, even on a full return queue.
             if let Err(PushError::Full(old)) = self.retired.push(old) {
                 self.stage.previous = Some(old);
             }
@@ -723,11 +715,42 @@ mod tests {
         assert_eq!(out[0], (QUEUE - 1) as f32);
         assert_eq!(s.status()["applied"], QUEUE);
         assert_eq!(s.status()["queued"], QUEUE);
-        c.command(&set(0)).unwrap(); // arrives inside a callback after frame 1
+        c.command(&set(0)).unwrap();
         p.backing_frame(2);
         p.tick(2, &[], &[], &mut out);
         assert_eq!(s.status()["late"], 1);
         assert_eq!(s.status()["last_applied_frame"], 2);
+    }
+
+    #[test]
+    fn full_retirement_queue_keeps_the_faded_graph_until_the_controller_drains_it() {
+        let (mut p, mut c, s) = setup();
+        let graph = |value: f32| {
+            let spec = json!({"nodes":{"a":{"op":"control","value":value}},"outputs":["a"]});
+            s.config.compile(spec, &s.names).unwrap()
+        };
+        let mut out = [0.];
+        let first = std::ptr::from_ref(&*p.stage.active);
+        p.stage.replace(graph(0.25), 0);
+        p.tick(0, &[], &[], &mut out);
+        assert!(p.retired.is_full());
+
+        let second = std::ptr::from_ref(&*p.stage.active);
+        p.stage.replace(graph(0.75), 2);
+        for (frame, expected) in [(1, 0.5), (2, 0.75), (3, 0.75)] {
+            p.tick(frame, &[], &[], &mut out);
+            assert_eq!(out[0], expected);
+            assert_eq!(
+                p.stage.previous.as_deref().map(std::ptr::from_ref),
+                Some(second)
+            );
+        }
+
+        assert_eq!(std::ptr::from_ref(&*c.retired.pop().unwrap()), first);
+        p.tick(4, &[], &[], &mut out);
+        assert!(p.stage.previous.is_none());
+        assert_eq!(std::ptr::from_ref(&*c.retired.pop().unwrap()), second);
+        assert!(c.retired.is_empty());
     }
 
     #[test]
@@ -754,7 +777,6 @@ mod tests {
         let (mut p, mut c, s) = setup();
         let mut samples = [0.; 12];
         for (i, out) in samples.iter_mut().enumerate() {
-            // Simulate the stale output cursor inside a single callback.
             if i == 3 {
                 c.command(r#"{"op":"set","node":"a","frame":1,"value":2}"#)
                     .unwrap();
@@ -779,7 +801,6 @@ mod tests {
         let mut report = s.report();
         assert_eq!(report["late"], 2);
         assert_eq!(samples[3], 0.25);
-        // Outgoing ramp continues through the incoming graph's silent first sample.
         assert_eq!(samples[5], 0.75 * 0.75);
         let patch = &mut report["patch"];
         assert_eq!(patch["edits"][0]["frame"], 3);
@@ -797,7 +818,7 @@ mod tests {
     fn seek_changes_the_backing_origin_without_rewinding_the_output() {
         let (mut p, mut c, s) = setup();
         let seek = |pos| json!({"op":"seek","frame":1,"position":pos}).to_string();
-        assert!(c.command(&seek(0)).is_err()); // no backing
+        assert!(c.command(&seek(0)).is_err());
         c.backing_frames = 128;
         assert!(c.command(&seek(128)).is_err());
         c.command(&seek(80)).unwrap();

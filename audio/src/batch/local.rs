@@ -93,8 +93,6 @@ fn kernel(t: &Value, process: &mut impl FnMut(Block<'_>) -> Result<Signal>) -> R
                     future.insert(*port, read([packed + len, last])?);
                 }
             }
-            // Prefix reuse assumes a fixed block cannot observe later score edits.
-            // Keep one definition per task, replacing just its event array.
             let (node, events) = if let Some(view) = &mut local_node {
                 let at = |frame| events.partition_point(|e| num(&e["frame"]) < frame);
                 view["events"] = Value::Array(events[at(start)..at(stop)].to_vec());

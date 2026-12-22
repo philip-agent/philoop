@@ -25,8 +25,6 @@ fn wait_for_block(
     mut idle: impl FnMut(),
 ) -> bool {
     while raw.slots() < input_size || wet.slots() < output_size {
-        // The microphone can close before the output finishes draining.
-        // Recheck buffered input after observing the end of capture.
         if wet.is_abandoned() || (raw.is_abandoned() && raw.slots() < input_size) {
             return false;
         }
@@ -86,7 +84,6 @@ pub struct Monitor {
 
 impl Drop for Monitor {
     fn drop(&mut self) {
-        // Never depend on a plugin returning from a blocked read or shutdown.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -169,8 +166,6 @@ impl Monitor {
         Ok((monitor, (input, output)))
     }
 
-    // File rehearsal can wait for exact alignment. Hardware always consumes
-    // whatever is available, counting silence separately from dry gaps.
     pub fn wait_for(&mut self, end: u64, stop: &AtomicBool) {
         let start = Instant::now();
         while !self.timeout

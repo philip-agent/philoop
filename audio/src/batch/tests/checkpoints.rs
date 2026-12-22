@@ -1,5 +1,3 @@
-//! Drive the offline kernel contract in Rust. A step source feeds an
-//! accumulator with two frames of lookahead, so a wrong resume point is audible.
 use super::*;
 
 fn session() -> Result<Fixture> {

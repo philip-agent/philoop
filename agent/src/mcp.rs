@@ -1,5 +1,3 @@
-//! Explicit trusted stdio entry point. The short-lived listen-only lease has
-//! a separate entry point and never grants access to this command dispatcher.
 use crate::Desk;
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
@@ -352,6 +350,7 @@ fn dispatch(desk: &mut Desk, request: &Value, ready: &mut bool) -> Value {
     reply
 }
 
+/// Grants a trusted caller full authoring access. For a listening lease, use [`crate::listen::serve`].
 pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
     let mut desk = Desk::default();
     let mut ready = false;

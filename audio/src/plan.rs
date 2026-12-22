@@ -47,13 +47,11 @@ pub struct Request {
 #[serde(deny_unknown_fields)]
 pub struct Effects {
     pub root: PathBuf,
-    // The DSP kernel owns these parameters, including integers wider than u64.
     pub chain: Box<serde_json::value::RawValue>,
 }
 
 pub struct Audio {
     data: Vec<f32>,
-    // Exclusive transport end and source start for each visit.
     visits: Vec<(u64, u64)>,
     pub channels: usize,
     pub rate: u32,

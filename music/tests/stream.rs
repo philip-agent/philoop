@@ -99,8 +99,6 @@ fn a_bounded_stream_keeps_the_echoes_that_ring_into_its_range() -> Result<()> {
         w.write_sample((i + 1) as f32 / 880.)?;
     }
     w.finalize()?;
-    // The clip ends at 880. Its echo on the insert, 1200 frames later, is
-    // all that plays in the loop and after the seek.
     let v = project(
         &db,
         json!({"op":"create","files":{"take.wav":philoop_engine::batch::sha(&take)?},

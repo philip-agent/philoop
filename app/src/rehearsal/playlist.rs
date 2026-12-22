@@ -1,11 +1,8 @@
-//! Playlist gestures through the real desktop. Each edit is undoable,
-//! what plays checked against fresh renders.
 use super::pages::{self, at, click, settle, token};
 use super::*;
 use crate::fl::Focus;
 use crate::windows::Win;
 
-/// A bar of the fixture song at 120 BPM, in frames, and a bar in ticks.
 const BAR: u64 = 96000;
 const TICKS: f64 = 3840.;
 
@@ -13,14 +10,12 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-/// The fixture song with the Playlist focused.
 fn open() -> Desktop {
     let mut d = pages::open();
     front(&mut d);
     d
 }
 
-/// Make room for the fixture tracks and focus the Playlist.
 fn front(d: &mut Desktop) {
     d.app.show_pane(crate::fl::Pane::Playlist);
     d.app.fl.bottom.height = Some(165.);
@@ -29,7 +24,6 @@ fn front(d: &mut Desktop) {
     }
 }
 
-/// Where a tick on a Playlist track shows, and on the ruler.
 fn spot(d: &Desktop, track: u16, tick: f64) -> Pos2 {
     d.app.playlist_spot(track, tick)
 }
@@ -37,22 +31,14 @@ fn ruler(d: &Desktop, tick: f64) -> Pos2 {
     d.app.playlist_ruler_spot(tick)
 }
 
-/// What a hand does on the Playlist. As methods, a gesture can take a spot
-/// read from the same desktop.
 trait Hand {
-    /// Lets egui's double-click window pass, so the next click stands alone.
     fn pause(&mut self);
-    /// One click egui cannot pair with the one before.
     fn tap(&mut self, at: Pos2);
-    /// A click with keys held.
     fn tap_with(&mut self, at: Pos2, keys: Modifiers);
-    /// A press, a move and a release, with keys held.
     fn sweep(&mut self, from: Pos2, to: Pos2, keys: Modifiers);
     fn right(&mut self, at: Pos2, pressed: bool);
     fn right_click(&mut self, at: Pos2);
-    /// A secondary-button press, move and release, with keys held.
     fn right_sweep(&mut self, from: Pos2, to: Pos2, keys: Modifiers);
-    /// Types a name into the Playlist's rename field and presses Enter.
     fn rename_to(&mut self, name: &str);
 }
 
@@ -220,7 +206,6 @@ fn duplicate_and_shift_drag_copy_the_notes_and_only_linked_copies_follow_edits()
         assert_eq!(data(&d).playlist.linked("kick.9"), linked);
         remove_note(&mut d, "kick.9");
         assert_eq!(notes(&d, "kick.8"), if linked { 2 } else { 3 });
-        // Start at the original bar with fresh effects and play into the copy.
         let frames = BAR as usize + 4800;
         let expected = d.played(7 * BAR, frames);
         d.app.song_position(7 * BAR);
@@ -292,7 +277,6 @@ fn paint_crosses_four_bars_as_one_edit() {
     assert!(on_track(&d, 5).is_empty());
 }
 
-/// Every text the next frame paints.
 fn texts(d: &mut Desktop) -> Vec<String> {
     d.frame_output(vec![], false)
         .shapes
@@ -314,7 +298,6 @@ fn playing(d: &mut Desktop) {
     d.wait(|s| s.playing && !s.pending());
 }
 
-/// A stereo WAV at the song's rate, at one level.
 fn wav(path: &std::path::Path, frames: usize, level: f32) {
     std::fs::write(
         path,
@@ -328,7 +311,6 @@ fn the_title_tools_and_snap_work_like_fl_studio() {
     let mut d = open();
     assert!(texts(&mut d).iter().any(|t| t == "Playlist - Arrangement"));
     assert_eq!(d.app.playlist_mode(), ("Draw", "Line"));
-    // FL Studio's keys pick the tools while the Playlist has focus.
     for (key, tool) in [
         (Key::B, "Paint"),
         (Key::D, "Delete"),
@@ -338,28 +320,22 @@ fn the_title_tools_and_snap_work_like_fl_studio() {
         d.key(key, Modifiers::NONE);
         assert_eq!(d.app.playlist_mode().0, tool);
     }
-    // So do the title's icons.
     click(&mut d, "playlist-paint");
     assert_eq!(d.app.playlist_mode().0, "Paint");
     click(&mut d, "playlist-draw");
     assert_eq!(d.app.playlist_mode().0, "Draw");
-    // The magnet opens the snap menu.
     click(&mut d, "playlist-snap");
     d.frame(vec![]);
     click(&mut d, "playlist-snap-bar");
     assert_eq!(d.app.playlist_mode().1, "Bar");
-    // With Bar snap a click puts an empty clip at the start of the
-    // bar clicked, as one edit.
     let t = token(&d);
     d.tap(spot(&d, 5, 2. * TICKS + 2000.));
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 5), [7680]);
-    // Alt puts it exactly where the pointer is.
     let t = token(&d);
     d.tap_with(spot(&d, 6, 1234.), Modifiers::ALT);
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 6), [1234]);
-    // A key in another window leaves the Playlist's tool alone.
     d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
     d.key(Key::D, Modifiers::NONE);
@@ -369,24 +345,19 @@ fn the_title_tools_and_snap_work_like_fl_studio() {
 #[test]
 fn draw_clicks_snap_and_drags_move_empty_clips() {
     let mut d = open();
-    // With Line snap at FL Studio's zoom the lines are beats. A click on
-    // empty space puts an empty clip, at the beat it is in.
     let t = token(&d);
     d.tap(spot(&d, 5, 1000.));
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 5), [960]);
-    // Ctrl+Z takes it off again: one gesture, one undo.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert!(on_track(&d, 5).is_empty());
-    // A drag from empty space carries the new clip before it lands.
     let t = token(&d);
     d.sweep(spot(&d, 7, 100.), spot(&d, 5, 4000.), Modifiers::NONE);
     settle(&mut d, &t);
     assert!(on_track(&d, 7).is_empty());
     assert_eq!(on_track(&d, 5), [3840]);
-    // Esc during that drag puts nothing anywhere.
     let t = token(&d);
     d.pause();
     let from = spot(&d, 6, 100.);
@@ -404,36 +375,30 @@ fn draw_clicks_snap_and_drags_move_empty_clips() {
 fn drag_a_clip_in_time_and_across_tracks_and_shift_drag_copies_it() {
     let mut d = open();
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
-    // Snare on bar 1 of Track 2 goes a bar later onto Track 4.
     let t = token(&d);
     let from = spot(&d, 2, TICKS / 2.);
     d.sweep(from, from + vec2(bar, 2. * 54.), Modifiers::NONE);
     settle(&mut d, &t);
     let moved = &data(&d).playlist.placements["snare.1"];
     assert_eq!((moved.tick, moved.track.as_str()), (3840, "keys"));
-    // Its old place is empty and nothing else moved.
     assert_eq!(on_track(&d, 2).first().copied(), Some(3840));
-    // Undo puts it back.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     let back = &data(&d).playlist.placements["snare.1"];
     assert_eq!((back.tick, back.track.as_str()), (0, "snare"));
-    // A drag down with a little sideways wobble keeps the time.
     let t = token(&d);
     let from = spot(&d, 2, 3. * TICKS + TICKS / 2.);
     d.sweep(from, from + vec2(2., 54.), Modifiers::NONE);
     settle(&mut d, &t);
     let down = &data(&d).playlist.placements["snare.4"];
     assert_eq!((down.tick, down.track.as_str()), (11520, "hat"));
-    // Shift+drag copies: Snare on bar 2 stays, and a copy lands on Track 5.
     let t = token(&d);
     let from = spot(&d, 2, TICKS + TICKS / 2.);
     d.sweep(from, from + vec2(0., 3. * 54.), Modifiers::SHIFT);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.placements["snare.2"].track, "snare");
     assert_eq!(on_track(&d, 5), [3840]);
-    // Esc during a drag leaves the clip where it was, and saves nothing.
     let t = token(&d);
     d.pause();
     let from = spot(&d, 1, TICKS / 2.);
@@ -452,14 +417,11 @@ fn drag_a_clip_in_time_and_across_tracks_and_shift_drag_copies_it() {
 #[test]
 fn right_click_deletes_and_a_right_drag_or_the_delete_tool_sweeps_several() {
     let mut d = open();
-    // A right click deletes the clip under it. Its notes go with it.
     let t = token(&d);
     d.right_click(spot(&d, 2, TICKS / 2.));
     settle(&mut d, &t);
     assert!(!data(&d).playlist.placements.contains_key("snare.1"));
     assert!(!data(&d).playlist.patterns.contains_key("snare.1"));
-    // A right drag across Kick on bars 2 to 4 deletes all three as one
-    // edit, and one undo brings them back.
     let t = token(&d);
     let (from, to) = (spot(&d, 1, 1.5 * TICKS), spot(&d, 1, 3.5 * TICKS));
     d.pause();
@@ -474,7 +436,6 @@ fn right_click_deletes_and_a_right_drag_or_the_delete_tool_sweeps_several() {
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 1).len(), 8);
-    // Esc during a right drag deletes nothing.
     let t = token(&d);
     d.pause();
     d.right(from, true);
@@ -483,8 +444,6 @@ fn right_click_deletes_and_a_right_drag_or_the_delete_tool_sweeps_several() {
     d.right(to, false);
     (0..30).for_each(|_| d.frame(vec![]));
     assert_eq!(token(&d), t);
-    // FL Studio's Delete tool deletes on a click, and on a drag what it
-    // crosses, as one edit.
     d.key(Key::D, Modifiers::NONE);
     let t = token(&d);
     d.tap(spot(&d, 2, 7.5 * TICKS));
@@ -509,7 +468,6 @@ fn ctrl_drag_box_selects_for_the_agent_and_delete_removes_the_selection() {
     let mut d = open();
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
-    // Ctrl+drag a box over bars 2 and 3 of Tracks 1 and 2.
     d.sweep(
         spot(&d, 1, 1.5 * TICKS) - vec2(0., 20.),
         spot(&d, 2, 2.5 * TICKS),
@@ -518,17 +476,14 @@ fn ctrl_drag_box_selects_for_the_agent_and_delete_removes_the_selection() {
     let mut picked = d.app.playlist_picked();
     picked.sort();
     assert_eq!(picked, ["kick.2", "kick.3", "snare.2", "snare.3"]);
-    // A request to the agent is about the first of them.
     assert_eq!(d.app.fl.focus, Focus::Clip("kick.2".into()));
     assert!(texts(&mut d).iter().any(|t| t == "Clip selected"));
-    // Dragging one of them takes them all, as one edit.
     let t = token(&d);
     let from = spot(&d, 1, 2.5 * TICKS);
     d.sweep(from, from + vec2(0., 4. * 54.), Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 5), [3840, 7680]);
     assert_eq!(on_track(&d, 6), [3840, 7680]);
-    // Delete removes them all at once, and one undo brings them back.
     let t = token(&d);
     d.key(Key::Delete, Modifiers::NONE);
     settle(&mut d, &t);
@@ -539,23 +494,18 @@ fn ctrl_drag_box_selects_for_the_agent_and_delete_removes_the_selection() {
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 5).len(), 2);
-    // The Select tool picks a clip with a click, and Shift adds another.
     d.key(Key::E, Modifiers::NONE);
     d.tap(spot(&d, 1, 0.5 * TICKS));
     assert_eq!(d.app.playlist_picked(), ["kick.1"]);
     d.tap_with(spot(&d, 2, 0.5 * TICKS), Modifiers::SHIFT);
     assert_eq!(d.app.playlist_picked(), ["kick.1", "snare.1"]);
-    // Of clips at the same time, the top track's comes first.
     assert_eq!(d.app.fl.focus, Focus::Clip("kick.1".into()));
     d.tap_with(spot(&d, 1, 0.5 * TICKS), Modifiers::SHIFT);
     assert_eq!(d.app.playlist_picked(), ["snare.1"]);
     assert_eq!(d.app.fl.focus, Focus::Clip("snare.1".into()));
-    // A click on empty space lets go of them, and the request is about the
-    // whole song again.
     d.tap(spot(&d, 9, 0.5 * TICKS));
     assert!(d.app.playlist_picked().is_empty());
     assert_eq!(d.app.fl.focus, Focus::None);
-    // Another window's pick stays when the Playlist lets go.
     d.app.focus(Focus::Track("kick".into()));
     d.tap(spot(&d, 9, 0.5 * TICKS));
     assert_eq!(d.app.fl.focus, Focus::Track("kick".into()));
@@ -625,7 +575,6 @@ fn output_menu(d: &mut Desktop, id: &str) {
     d.pause();
 }
 
-/// Check the actual header positions, including the indentation step.
 fn headers(d: &Desktop, rows: &[(&str, usize)]) {
     let x = at(d, &format!("track-{}", rows[0].0)).x;
     let step = at(
@@ -745,7 +694,7 @@ fn nested_folds_leave_draw_and_file_drops_on_the_visible_lanes() {
     let old = token(&d);
     d.tap(spot(&d, 3, 100.));
     settle(&mut d, &old);
-    assert_eq!(on_track(&d, 7), [0]); // Pad
+    assert_eq!(on_track(&d, 7), [0]);
     undo(&mut d);
     let path = d.dir.path().join("take.wav");
     wav(&path, 4800, 0.125);
@@ -761,7 +710,6 @@ fn nested_folds_leave_draw_and_file_drops_on_the_visible_lanes() {
     }
     assert_eq!(data(&d).view.audio.len(), 2);
     hear(&mut d);
-    // Move the audio track into the closed group. Both waveforms disappear.
     let id = &data(&d).view.tracks[9].id;
     let header = at(&d, &format!("track-{id}"));
     d.sweep(header, at(&d, "track-drums"), Modifiers::NONE);
@@ -838,12 +786,10 @@ fn nested_header_drops_and_keys_count_folded_members_and_move_whole_buses() {
     d.sweep(at(&d, "track-drums"), at(&d, "track-kit"), Modifiers::NONE);
     pages::saved(&mut d);
     assert_eq!(token(&d), old);
-    // A small drag inside the last member must not pull it out of its bus.
     let snare = at(&d, "track-snare");
     d.sweep(snare, snare + vec2(0., 22.), Modifiers::NONE);
     pages::saved(&mut d);
     assert_eq!(token(&d), old);
-    // The header joins the bus at its end. The gap before a member joins at that row.
     let from = at(&d, "track-keys");
     d.sweep(from, at(&d, "track-kit"), Modifiers::NONE);
     pages::saved(&mut d);
@@ -869,7 +815,6 @@ fn nested_header_drops_and_keys_count_folded_members_and_move_whole_buses() {
     hear(&mut d);
     undo(&mut d);
     fold(&mut d, "kit");
-    // Drag all three hidden/visible rows of Kit to just before Keys.
     d.sweep(at(&d, "track-kit"), before(&d, 4), Modifiers::NONE);
     pages::saved(&mut d);
     headers(&d, &[("drums", 0), ("hat", 1), ("kit", 0), ("keys", 0)]);
@@ -877,7 +822,6 @@ fn nested_header_drops_and_keys_count_folded_members_and_move_whole_buses() {
     assert_eq!(data(&d).view.tracks[4].id, "snare");
     hear(&mut d);
     undo(&mut d);
-    // Moving Hat one row up lands before Snare, inside the folded Kit.
     d.tap(at(&d, "track-hat"));
     let old = token(&d);
     d.key(Key::ArrowUp, Modifiers::ALT);
@@ -1021,7 +965,6 @@ fn add_menu_and_output_choices_only_offer_routes_without_feedback() {
     assert_eq!(data(&d).view.tracks[7].output, target);
     assert_eq!(data(&d).view.tracks[8].output, bus);
     hear(&mut d);
-    // The original bus must not feed back into its new input.
     let old = token(&d);
     output_menu(&mut d, &target);
     click(&mut d, &format!("track-menu-output-{bus}"));
@@ -1128,14 +1071,12 @@ fn header_mute_and_solo_are_independent_and_reversible() {
 #[test]
 fn markers_add_rename_move_and_delete() {
     let mut d = open();
-    // Alt+T marks the song position.
     d.tap(ruler(&d, 2. * TICKS));
     assert_eq!(d.app.position, 2 * BAR);
     let t = token(&d);
     d.key(Key::T, Modifiers::ALT);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.markers.get("Marker 1"), Some(&7680));
-    // A right click on a marker renames it.
     d.right_click(at(&d, "marker-Turn"));
     d.frame(vec![]);
     click(&mut d, "marker-rename");
@@ -1147,14 +1088,12 @@ fn markers_add_rename_move_and_delete() {
         (markers.get("Chorus"), markers.get("Turn")),
         (Some(&15360), None)
     );
-    // A drag moves it, as one edit.
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
     let t = token(&d);
     let held = at(&d, "marker-Chorus");
     d.sweep(held, held + vec2(2. * bar, 0.), Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.markers["Chorus"], 23040);
-    // Esc during a drag leaves it there.
     let t = token(&d);
     d.pause();
     let held = at(&d, "marker-Chorus");
@@ -1165,17 +1104,14 @@ fn markers_add_rename_move_and_delete() {
     d.button(held - vec2(bar, 0.), false);
     (0..30).for_each(|_| d.frame(vec![]));
     assert_eq!(token(&d), t);
-    // A click on a marker moves the song position to it.
     d.tap(at(&d, "marker-Chorus"));
     assert_eq!(d.app.position, 6 * BAR);
-    // The right click menu deletes it.
     d.right_click(at(&d, "marker-Chorus"));
     d.frame(vec![]);
     let t = token(&d);
     click(&mut d, "marker-delete");
     settle(&mut d, &t);
     assert!(!data(&d).playlist.markers.contains_key("Chorus"));
-    // A right click on the ruler adds one where it was clicked.
     d.right_click(ruler(&d, 3. * TICKS));
     d.frame(vec![]);
     let t = token(&d);
@@ -1193,7 +1129,6 @@ fn scrolling_reaches_the_drop_area_and_ctrl_wheel_zooms_around_the_pointer() {
             .fl_edit_later(json!({"op":"add_track","kind":"instrument"}));
         settle(&mut d, &t);
     }
-    // The wheel scrolls the tracks, drawn as they come into view.
     d.motion(spot(&d, 3, TICKS));
     for _ in 0..8 {
         d.frame(vec![Input::MouseWheel {
@@ -1210,13 +1145,11 @@ fn scrolling_reaches_the_drop_area_and_ctrl_wheel_zooms_around_the_pointer() {
     d.tap(spot(&d, 19, 100.));
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 19), [0]);
-    // The scroll bar takes them back to Track 1.
     let thumb = at(&d, "playlist-vthumb");
     d.sweep(thumb, thumb - vec2(0., 2000.), Modifiers::NONE);
     d.app.pages.probes.remove("track-kick");
     d.frame(vec![]);
     assert!((at(&d, "track-kick").y - spot(&d, 1, 0.).y).abs() < 22.);
-    // Ctrl+wheel zooms time around the pointer.
     let (zoom, _) = d.app.playlist_zoom();
     let under = spot(&d, 2, 5. * TICKS);
     d.motion(under);
@@ -1224,7 +1157,6 @@ fn scrolling_reaches_the_drop_area_and_ctrl_wheel_zooms_around_the_pointer() {
     d.frame(vec![]);
     assert_eq!(d.app.playlist_zoom().0, 2. * zoom);
     assert!((spot(&d, 2, 5. * TICKS).x - under.x).abs() < 0.01);
-    // Shift+wheel scrolls time.
     d.frame(vec![Input::MouseWheel {
         unit: MouseWheelUnit::Point,
         delta: vec2(0., -400.),
@@ -1243,7 +1175,6 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     d.app
         .fl_edit_later(json!({"op":"import","path":file,"start":3 * BAR}));
     settle(&mut d, &t);
-    // Pick the later clip first. Its last frame is between grid lines.
     d.key(Key::E, Modifiers::NONE);
     d.tap(at(&d, "audio-sound"));
     d.tap_with(spot(&d, 1, 1.5 * TICKS), Modifiers::SHIFT);
@@ -1255,23 +1186,19 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     assert_eq!(d.app.position, BAR);
     assert!(d.app.repeat);
     assert_eq!(token(&d), t);
-    // Hear the whole mix, including the gap and the tails across the wrap.
     let n = (range[1] - range[0]) as usize;
     let expected = d.looped(range, 2 * n);
-    // A new range starts with fresh effects, just like Play at its left edge.
     compare(&expected[..n], &d.played(range[0], n));
     d.space();
     playing(&mut d);
     compare(&d.pull(2 * n), &expected);
     d.space();
-    // With no clips selected the existing range and playhead stay put.
     d.tap(spot(&d, 5, 0.5 * TICKS));
     assert!(d.app.playlist_picked().is_empty());
     d.tap(ruler(&d, 2. * TICKS));
     d.key(Key::L, Modifiers::COMMAND);
     assert_eq!(d.app.range, Some(range));
     assert_eq!(d.app.position, 2 * BAR);
-    // Loop selection is navigation. Undo still removes the audio import.
     undo(&mut d);
     assert!(data(&d).view.audio.is_empty());
     d.tap(spot(&d, 2, 3.5 * TICKS));
@@ -1288,16 +1215,12 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     let mut d = open();
     let [one, two, three, four, five] = [0., 1., 2., 3., 4.].map(|bar| ruler(&d, bar * TICKS));
     let one = one + vec2(2., 0.);
-    // A plain drag on the ruler moves the song position and selects nothing.
     d.sweep(two, four, Modifiers::NONE);
     assert_eq!(d.app.range, None);
     assert_eq!(d.app.position, 3 * BAR);
-    // Ctrl+drag selects a range and puts the song position at its start.
     d.sweep(two, four, Modifiers::COMMAND);
     assert_eq!(d.app.range, Some([BAR, 3 * BAR]));
     assert_eq!(d.app.position, BAR);
-    // A click keeps it. Inside it the song position goes where you click,
-    // after it to the same point in the loop and before it to its start.
     d.tap(three);
     assert_eq!(d.app.position, 2 * BAR);
     d.tap(five);
@@ -1305,8 +1228,6 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     d.tap(one);
     assert_eq!(d.app.position, BAR);
     assert_eq!(d.app.range, Some([BAR, 3 * BAR]));
-    // While it plays, a click inside jumps there and keeps the range. A
-    // double-click clears it.
     d.space();
     playing(&mut d);
     d.tap(three);
@@ -1319,14 +1240,12 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     d.frame(vec![]);
     assert_eq!(d.app.range, None);
     assert!(d.app.playing);
-    // Ctrl+click also clears a range without stopping playback.
     playing(&mut d);
     d.sweep(two, four, Modifiers::COMMAND);
     assert!(d.app.range.is_some());
     d.tap_with(three, Modifiers::COMMAND);
     assert_eq!(d.app.range, None);
     assert!(d.app.playing);
-    // Stop returns to where playback started.
     d.space();
     assert!(!d.app.playing);
     d.tap(four);
@@ -1337,7 +1256,6 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     d.space();
     assert!(!d.app.playing);
     assert_eq!(d.app.position, 3 * BAR);
-    // In a range too.
     d.sweep(two, four, Modifiers::COMMAND);
     d.tap(three);
     d.space();
@@ -1346,12 +1264,10 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     d.space();
     assert_eq!(d.app.position, 2 * BAR);
     assert_eq!(d.app.range, Some([BAR, 3 * BAR]));
-    // With the Draw tool a right click deletes a clip.
     let t = token(&d);
     d.right_click(spot(&d, 1, TICKS / 2.));
     settle(&mut d, &t);
     assert!(!data(&d).playlist.placements.contains_key("kick.1"));
-    // Ctrl+wheel zooms in, keeping the time under the pointer.
     let width = |d: &Desktop| ruler(d, TICKS).x - ruler(d, 0.).x;
     let before = width(&d);
     let under = spot(&d, 3, 2. * TICKS);
@@ -1366,26 +1282,19 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     assert!((spot(&d, 3, 2. * TICKS).x - under.x).abs() < 0.01);
 }
 
-/// Like FL Studio, a press on the ruler while the song plays moves it at
-/// once, and the song follows the marker while it is dragged. Letting go
-/// plays on from there without moving it again.
 #[test]
 fn dragging_the_ruler_while_playing_moves_the_song_as_it_goes() {
-    // Two clips and a note on beat 2, with no effects or releases to ring
-    // on, so each move sounds as a fresh render there does.
     let mut d = Desktop::open("basic", Output::Manual);
     front(&mut d);
     let r = d.reference();
     d.space();
     playing(&mut d);
     compare(&d.pull(1000), &r[..1000]);
-    // Sixteenths of the first beat, with Alt so they don't snap.
     let [two, three, four] = [240., 480., 720.].map(|tick| ruler(&d, tick));
     d.pause();
     d.app.probes.modifiers = Modifiers::ALT;
     d.motion(three);
     d.button(three, true);
-    // Heard from the next frame, before the button comes up.
     assert_eq!(d.app.position, 12000);
     compare(&d.pull(500), &r[12000..12500]);
     d.motion(two);
@@ -1396,7 +1305,6 @@ fn dragging_the_ruler_while_playing_moves_the_song_as_it_goes() {
     d.button(four, false);
     d.frame(vec![]);
     compare(&d.pull(500), &r[18500..19000]);
-    // A click moves it on the press too, and its release moves nothing.
     d.pause();
     d.motion(two);
     d.button(two, true);
@@ -1406,14 +1314,10 @@ fn dragging_the_ruler_while_playing_moves_the_song_as_it_goes() {
     d.app.probes.modifiers = Modifiers::NONE;
     compare(&d.pull(500), &r[6500..7000]);
     assert!(d.app.playing);
-    // Stop returns to where it was moved last, as in FL Studio.
     d.space();
     assert_eq!(d.app.position, 6000);
 }
 
-/// Like FL Studio, the song plays on through an edit the running mix
-/// cannot take, such as a new sample on the Playlist. There is no Stop and
-/// the playhead keeps its place.
 #[test]
 fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
     let mut d = open();
@@ -1421,7 +1325,6 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
     playing(&mut d);
     let at = BAR + 4800;
     d.pull(at as usize);
-    // Drop a WAV below the existing tracks late in bar 2.
     let row = data(&d).view.tracks.len() + 1;
     let loop_wav = d.dir.path().join("Loop.wav");
     wav(&loop_wav, 4800, 0.25);
@@ -1435,8 +1338,6 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
     d.caught_up();
     assert!(d.app.playing);
     assert_eq!(d.status()["frame"], at);
-    // Past the first frames, where the Colour lowpass on Keys starts over
-    // with the new mix, it is the edited song from where it was.
     let r = d.reference();
     let heard = d.pull(48000);
     compare(&heard[64..], &r[at as usize + 64..][..48000 - 64]);
@@ -1449,7 +1350,6 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
     assert!((at..at + 48000).contains(&clip.start), "{}", clip.start);
     assert!(d.app.playing);
     d.wait(|a| a.position == at + 48000);
-    // Stop returns to where playback started, as before.
     d.space();
     assert_eq!(d.app.position, 0);
 }
@@ -1457,8 +1357,6 @@ fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
 #[test]
 fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     let mut d = open();
-    // An echo after Colour on the Keys track. A Sampler stops at the loop
-    // point, but its echoes ring on.
     let echo = json!({"op":"patch","graph":{"nodes":{
         "left":{"op":"input","channel":0},
         "right":{"op":"input","channel":1},
@@ -1478,7 +1376,6 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     settle(&mut d, &t);
     let reference = d.reference();
     assert_ne!(reference[..2048], reference[672000..674048]);
-    // Ctrl+drag the last bar on the ruler and play it on repeat.
     d.sweep(
         ruler(&d, 7. * TICKS),
         ruler(&d, 8. * TICKS),
@@ -1488,16 +1385,10 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     d.app.repeat = true;
     d.space();
     playing(&mut d);
-    // Like a DAW, the range starts at once with fresh effects, as a fresh
-    // session plays it.
     let looped = d.looped([672000, 768000], 98048);
     compare(&d.pull(96000), &looped[..96000]);
-    // The echoes at the end of the first pass ring into the second.
     assert_ne!(looped[96000..], looped[..2048]);
     compare(&d.pull(2048), &looped[96000..]);
-    // Ctrl+drag another range while it plays. It waits for the button to
-    // come up, then plays from its start at once. The mix rings on, as
-    // for a click on the ruler.
     let (from, to) = (ruler(&d, TICKS), ruler(&d, 2. * TICKS));
     d.pause();
     d.app.probes.modifiers = Modifiers::COMMAND;
@@ -1527,18 +1418,12 @@ fn exact_range_uses_the_tempo_change_inside_a_step() {
     ]}));
     settle(&mut d, &t);
     assert_eq!(data(&d).view.bounds["kick.1"], [3000, 51000]);
-    // Like FL Studio's, the bars stay even whatever the tempo: the clip
-    // starts an eighth of a beat in.
     let eighth = spot(&d, 1, 120.).x - spot(&d, 1, 0.).x;
     let beat = spot(&d, 1, 960.).x - spot(&d, 1, 0.).x;
     assert!((8. * eighth - beat).abs() < 0.01);
-    // Ctrl+click picks it, and a request to the agent covers exactly its
-    // frames.
     d.tap_with(spot(&d, 1, 1920.), Modifiers::COMMAND);
     assert_eq!(d.app.fl.focus, Focus::Clip("kick.1".into()));
     assert!(texts(&mut d).iter().any(|t| t == "00:00.062 – 00:01.062"));
-    // Zoomed in until steps show, a Ctrl+drag over the first step of the
-    // ruler takes the tempo change inside it.
     d.motion(spot(&d, 1, 0.));
     d.frame(vec![Input::Zoom(8.)]);
     d.frame(vec![]);
@@ -1548,10 +1433,8 @@ fn exact_range_uses_the_tempo_change_inside_a_step() {
         Modifiers::COMMAND,
     );
     assert_eq!(d.app.range, Some([0, 4500]));
-    // The range is what a request is about now.
     assert_eq!(d.app.fl.focus, Focus::None);
     assert!(texts(&mut d).iter().any(|t| t == "00:00.000 – 00:00.093"));
-    // It plays on repeat as a render of the range does.
     d.app.repeat = true;
     d.space();
     playing(&mut d);
@@ -1571,20 +1454,15 @@ fn playlist_miniatures_follow_the_tempo_map_and_ruler() {
     assert_eq!(view.bounds["hat.1"], [0, 72000]);
     assert!(view.miniatures["hat.1"].contains(&(48000, 51000, 60)));
     d.frame(vec![]);
-    // The hat on beat 3 sits on the ruler's line for beat 3, which the tempo
-    // map puts at frame 48,000. The bars stay even, as in FL Studio.
     let hat = at(&d, "mini-hat.1-hat-8");
     let third = ruler(&d, 1920.);
     assert!((hat.x - third.x).abs() < 0.01, "{hat:?} {third:?}");
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
     assert!((2. * (third.x - ruler(&d, 0.).x) - bar).abs() < 0.01);
-    // A click there puts the song position at the hat's frame, and the
-    // playhead on its line.
     d.tap(third + vec2(1., 0.));
     assert_eq!(d.app.position, 48000);
     d.frame(vec![]);
     assert!((at(&d, "playhead").x - third.x).abs() < 0.01);
-    // Beat 3 of bar 2 comes four beats of 240 BPM later.
     d.tap(ruler(&d, TICKS + 1920.));
     assert_eq!(d.app.position, 96000);
 }
@@ -1602,12 +1480,9 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
     front(&mut d);
     let song = d.app.song.as_ref().unwrap();
-    // The empty bar is the whole song, with fifteen empty bars to scroll.
     assert_eq!((song.frames, song.room), (BAR, 16 * BAR));
-    // By default Repeat loops the whole song.
     assert!(d.app.repeat);
     d.app.repeat = false;
-    // A Kick Sampler with a hit on the last sixteenth.
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     d.app
@@ -1626,7 +1501,6 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     d.space();
     playing(&mut d);
     let mut heard = d.pull(BAR as usize);
-    // Copy the hit to bar nine while it plays.
     let t = token(&d);
     d.sweep(
         spot(&d, 1, TICKS / 2.),
@@ -1635,7 +1509,6 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     );
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().frames, 9 * BAR);
-    // Playback carries on into the new bars and beyond the last clip.
     assert!(d.app.playing);
     heard.extend(d.pull(10 * BAR as usize));
     let expected = d.render(11 * BAR);
@@ -1645,7 +1518,6 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     assert!(d.app.playing);
     d.space();
     d.saved();
-    // Scrolling right keeps finding empty bars.
     let room = d.app.song.as_ref().unwrap().room;
     d.motion(spot(&d, 3, 2. * TICKS));
     for _ in 0..4 {
@@ -1661,7 +1533,6 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
         scrolled > 2. * room as f64 / BAR as f64 * TICKS,
         "{scrolled}"
     );
-    // Click the ruler far past the last clip and play from there.
     d.tap(ruler(&d, scrolled + 4. * TICKS + 10.));
     let start = d.app.position;
     assert!(start > 2 * room, "{start}");
@@ -1670,7 +1541,6 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     compare(&d.pull(4800), &d.render(start + 4800)[start as usize..]);
     d.space();
     d.saved();
-    // Undo shrinks the song under a parked song position, which stays.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
@@ -1683,21 +1553,17 @@ fn overlapping_clips_share_their_track_row() {
     let mut d = open();
     let heads = ["snare", "hat", "keys"].map(|n| at(&d, &format!("track-{n}")));
     let beat = ruler(&d, 960.).x - ruler(&d, 0.).x;
-    // Drag the last Keys a beat earlier, so it overlaps the one before.
     let t = token(&d);
     let from = spot(&d, 4, 7. * TICKS + 1920.);
     d.sweep(from, from - vec2(beat, 0.), Modifiers::NONE);
     settle(&mut d, &t);
     let last = &data(&d).playlist.placements["keys.8"];
     assert_eq!((last.tick, last.track.as_str()), (25920, "keys"));
-    // Like FL Studio, both stay on Track 4 and no track moves.
     assert_eq!(at(&d, "clip-keys.8").y, at(&d, "clip-keys.7").y);
     assert_eq!(
         ["snare", "hat", "keys"].map(|n| at(&d, &format!("track-{n}"))),
         heads
     );
-    // The later one draws over the earlier one, see-through: its body lets
-    // the earlier clip's last note show under it.
     let left = spot(&d, 4, 25920.).x;
     let shapes = d.frame_output(vec![], false).shapes;
     let body = shapes
@@ -1732,7 +1598,6 @@ fn drop_audio_on_a_track() {
     }
     writer.finalize().unwrap();
     let strips = d.app.song.as_ref().unwrap().tracks.len();
-    // An instrument lane refuses a recording. Its header loads a Sampler.
     let t = token(&d);
     d.files(Some(spot(&d, 1, TICKS)), std::slice::from_ref(&path), true);
     pages::saved(&mut d);
@@ -1789,9 +1654,7 @@ fn drop_audio_on_a_track() {
     d.sweep(from, spot(&d, 1, TICKS / 2.), Modifiers::NONE);
     pages::saved(&mut d);
     assert_eq!(token(&d), t);
-    // And it plays where it was dropped.
     let reference = d.reference();
-    // From the song's start, as a fresh render plays it.
     d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
@@ -1814,7 +1677,6 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_midi_clip() {
         .fl_edit_later(json!({"op":"add_track","kind":"audio","id":"target"}));
     settle(&mut d, &t);
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
-    // A drag takes it a bar later and onto Track 9.
     let t = token(&d);
     let from = at(&d, "audio-sound");
     d.sweep(from, from + vec2(bar, 54.), Modifiers::NONE);
@@ -1824,7 +1686,6 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_midi_clip() {
         (moved.track.as_str(), moved.start, moved.end),
         ("target", BAR, BAR + 24000)
     );
-    // Shift+drag copies it onto Track 8 at the same time.
     let t = token(&d);
     let from = at(&d, "audio-sound");
     d.sweep(from, from - vec2(0., 54.), Modifiers::SHIFT);
@@ -1837,12 +1698,10 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_midi_clip() {
         .cloned()
         .unwrap();
     assert_eq!((copy.take.as_str(), copy.start), ("sound", BAR));
-    // A right click deletes the copy.
     let t = token(&d);
     d.right_click(at(&d, &format!("audio-{}", copy.id)));
     settle(&mut d, &t);
     assert_eq!(data(&d).view.audio.len(), 1);
-    // Ctrl+click picks the clip for the agent.
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
     d.tap_with(at(&d, "audio-sound"), Modifiers::COMMAND);
@@ -1865,13 +1724,10 @@ fn audio_moves_close_and_reopen() {
         .fl_edit_later(json!({"op":"add_track","kind":"audio","id":"target"}));
     settle(&mut d, &t);
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
-    // While another writer holds the song, drag the clip a bar later and
-    // down onto Track 9. It shows there at once.
     let lock = lock_writer(&d);
     let from = at(&d, "audio-sound");
     d.sweep(from, from + vec2(bar, 54.), Modifiers::NONE);
     assert_eq!(data(&d).score["clips"]["sound"]["track"], "target");
-    // Another drag ends just as the window closes.
     let first = at(&d, "audio-sound");
     let end = first + vec2(bar, 0.);
     d.pause();
@@ -1886,7 +1742,6 @@ fn audio_moves_close_and_reopen() {
     drop(lock);
     d.saved();
     let expected = d.reference();
-    // Explicit Save: Close prompts for unsaved changes; Save writes test.phlp.
     assert!(d.draw_frame(vec![], true));
     assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
     (0..3).for_each(|_| d.frame(vec![]));
@@ -1903,7 +1758,6 @@ fn audio_moves_close_and_reopen() {
     let mut d = Desktop { app, dir };
     d.wait(|s| !s.opening() && s.song.is_some());
     front(&mut d);
-    // It is where it was let go, and plays there.
     assert_eq!(at(&d, "audio-sound"), before);
     let moved = &data(&d).view.audio[0];
     assert_eq!((moved.track.as_str(), moved.start), ("target", 2 * BAR));
@@ -1918,12 +1772,10 @@ fn delayed_writes_keep_each_gesture_and_undo_in_order() {
     let old = token(&d);
     let lock = lock_writer(&d);
     let start = Instant::now();
-    // Four clicks put empty clips on Track 5, bar by bar.
     for bar in 0..4 {
         d.tap(spot(&d, 5, bar as f64 * TICKS + 100.));
     }
     assert_eq!(on_track(&d, 5), [0, 3840, 7680, 11520]);
-    // Move the last Kick a beat earlier, twice.
     let beat = ruler(&d, 960.).x - ruler(&d, 0.).x;
     let from = spot(&d, 1, 7.5 * TICKS);
     d.sweep(from, from - vec2(beat, 0.), Modifiers::NONE);
@@ -1989,7 +1841,6 @@ fn clicks_started_while_waiting_for_the_score_do_not_apply_after_refresh() {
     let old = token(&d);
     d.pause();
     d.motion(at);
-    // The follower reported a token, and the score with it is on its way.
     d.app.reloading = true;
     d.button(at, true);
     d.app.refresh_projection();
@@ -2008,8 +1859,6 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     d.space();
     playing(&mut d);
     compare(&d.pull(128), &original[..128]);
-    // While another writer holds the song, two Shift drags copy Kick on Track 5
-    // at bars 3 and 4. The song plays on as saved until they save.
     let lock = lock_writer(&d);
     d.sweep(
         spot(&d, 1, 2.5 * TICKS),
@@ -2029,13 +1878,11 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     assert_ne!(original, revised);
     assert_eq!(d.app.playing, d.status()["playing"] == true);
     assert!(d.app.playing, "A Playlist edit keeps the transport running");
-    // Then it plays the verified score, the new clips included.
     compare(
         &d.pull(4 * BAR as usize - 256),
         &revised[256..4 * BAR as usize],
     );
     d.space();
-    // Stopped, a move a bar later saves before Space plays it.
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
     let t = token(&d);
     let from = spot(&d, 5, 3.5 * TICKS);
@@ -2044,7 +1891,6 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     assert_eq!(on_track(&d, 5), [7680, 15360]);
     let moved = d.reference();
     assert_ne!(moved, revised);
-    // From the song's start, as a fresh render plays it.
     d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
@@ -2053,8 +1899,6 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     d.space();
 }
 
-/// The mix loads when the song opens. Space starts at the song position
-/// with fresh effects and no pre-roll.
 #[test]
 fn space_plays_at_once_from_anywhere_like_a_daw() {
     let mut d = open();
@@ -2069,8 +1913,6 @@ fn space_plays_at_once_from_anywhere_like_a_daw() {
 
 #[test]
 fn film_the_playlist() {
-    // Stills of the Playlist with the fixture song for review, with
-    // PHILOOP_TRACE_DIR: as it opens, and with a clip on its way.
     let mut d = open();
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-playlist", 0).snap(&mut d, "");
@@ -2090,7 +1932,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     let mut d = open();
     let original = d.reference();
     let beat_px = ruler(&d, 960.).x - ruler(&d, 0.).x;
-    // All 9 tool hotkeys switch the active tool.
     for (key, name) in [
         (Key::T, "Mute"),
         (Key::S, "Slip"),
@@ -2102,8 +1943,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
         d.key(key, Modifiers::NONE);
         assert_eq!(d.app.playlist_mode().0, name);
     }
-    // Mute tool (T): click mutes kick.1, changing audible output; drag
-    // paints mute across multiple clips as one edit.
     click(&mut d, "playlist-mute");
     assert_eq!(d.app.playlist_mode().0, "Mute");
     let t = token(&d);
@@ -2116,12 +1955,10 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     playing(&mut d);
     compare(&d.pull(9600), &muted_ref[..9600]);
     d.space();
-    // Click again unmutes kick.1.
     let t = token(&d);
     d.tap(spot(&d, 1, TICKS / 2.));
     settle(&mut d, &t);
     assert!(!data(&d).playlist.placements["kick.1"].mute);
-    // Drag across bars 2..4 of Track 2 mutes snare.2, snare.3, snare.4 in one edit.
     let t = token(&d);
     d.sweep(
         spot(&d, 2, 1.5 * TICKS),
@@ -2139,20 +1976,17 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     settle(&mut d, &t);
     assert!(!data(&d).playlist.placements["snare.2"].mute);
 
-    // Slip tool (S): dragging left on a MIDI clip advances its internal offset.
     d.key(Key::S, Modifiers::NONE);
     let t = token(&d);
     let mid = spot(&d, 2, TICKS / 2.);
     d.sweep(mid, mid - vec2(beat_px, 0.), Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.placements["snare.1"].offset, 960);
-    // Dragging right slips offset back to 0.
     let t = token(&d);
     d.sweep(mid, mid + vec2(beat_px, 0.), Modifiers::NONE);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.placements["snare.1"].offset, 0);
 
-    // Import an audio clip on Track 8 to test audio Slip and Slice too.
     let file = d.dir.path().join("slip.wav");
     wav(&file, 48000, 0.25);
     let t = token(&d);
@@ -2169,7 +2003,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     settle(&mut d, &t);
     assert_eq!(data(&d).view.audio[0].offset, 0);
 
-    // Slice tool (C): vertical drag across Tracks 1 and 2 at beat 3 splits both in one edit.
     d.key(Key::C, Modifiers::NONE);
     let t = token(&d);
     d.sweep(
@@ -2193,13 +2026,11 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
             && p.track == "snare"
             && p.tick == 1920
             && p.offset == 1920));
-    // One undo restores both clips.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.placements["kick.1"].length, None);
 
-    // Slice right-drag deletes the shorter side (beat 2 = 960 < 2880 -> trims left).
     let t = token(&d);
     d.right_sweep(
         spot(&d, 1, 960.) - vec2(0., 20.),
@@ -2213,7 +2044,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
 
-    // Slice left-drag on audio clip splits span + offset into two audio clips.
     let t = token(&d);
     d.sweep(
         spot(&d, 8, 960.) - vec2(0., 20.),
@@ -2232,7 +2062,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     assert_eq!((left_a.end, left_a.offset), (24000, 0));
     assert_eq!((right_a.end, right_a.offset), (48000, 24000));
 
-    // Zoom tool (Z): marquee drag zooms in, right-click zooms out to fit.
     d.key(Key::Z, Modifiers::NONE);
     let (z_before, _) = d.app.playlist_zoom();
     d.sweep(
@@ -2247,7 +2076,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     let (z_fit, scroll_fit) = d.app.playlist_zoom();
     assert!(z_fit < z_after && scroll_fit < 1., "{z_fit} {scroll_fit}");
 
-    // Playback tool (Y): press plays from pointer, drag scrubs, release stops.
     d.key(Key::Y, Modifiers::NONE);
     let p1 = spot(&d, 1, 2. * TICKS);
     let p2 = spot(&d, 1, 3. * TICKS);
@@ -2262,7 +2090,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     d.frame(vec![]);
     assert!(!d.app.playing);
 
-    // Alt+right-click in Draw tool auditions while held and stops on release.
     d.key(Key::P, Modifiers::NONE);
     d.pause();
     d.app.probes.modifiers = Modifiers::ALT;
@@ -2281,7 +2108,6 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
 fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
     let mut d = open();
     let beat_px = ruler(&d, 960.).x - ruler(&d, 0.).x;
-    // Right-edge trim on MIDI clip snare.1 ([0, 3840] -> [0, 2880]).
     let t = token(&d);
     let right_edge = spot(&d, 2, TICKS) - vec2(2., 0.);
     d.sweep(right_edge, right_edge - vec2(beat_px, 0.), Modifiers::NONE);
@@ -2289,7 +2115,6 @@ fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
     let p = &data(&d).playlist.placements["snare.1"];
     assert_eq!((p.tick, p.offset, p.length), (0, 0, Some(2880)));
 
-    // Left-edge trim on snare.1 keeps notes anchored in song time (tick == offset).
     assert!(d.app.fl.allow_left_resize);
     let t = token(&d);
     let left_edge = spot(&d, 2, 0.) + vec2(2., 0.);
@@ -2298,7 +2123,6 @@ fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
     let p = &data(&d).playlist.placements["snare.1"];
     assert_eq!((p.tick, p.offset, p.length), (960, 960, Some(1920)));
 
-    // Pulling left edge back restores tick=0, offset=0.
     let t = token(&d);
     let left_edge = spot(&d, 2, 960.) + vec2(2., 0.);
     d.sweep(left_edge, left_edge - vec2(beat_px, 0.), Modifiers::NONE);
@@ -2306,7 +2130,6 @@ fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
     let p = &data(&d).playlist.placements["snare.1"];
     assert_eq!((p.tick, p.offset, p.length), (0, 0, Some(2880)));
 
-    // Audio clip right-edge and left-edge trimming via arrange.
     let file = d.dir.path().join("trim.wav");
     wav(&file, 48000, 0.25);
     let t = token(&d);
@@ -2335,7 +2158,6 @@ fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
 #[test]
 fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     let mut d = open();
-    // Group (Shift+G) / Ungroup (Alt+G) / Enable groups (Shift+Alt+G).
     d.key(Key::E, Modifiers::NONE);
     d.tap(spot(&d, 1, TICKS / 2.));
     d.tap_with(spot(&d, 2, TICKS / 2.), Modifiers::SHIFT);
@@ -2346,18 +2168,15 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     let g1 = data(&d).playlist.placements["kick.1"].group.clone();
     let g2 = data(&d).playlist.placements["snare.1"].group.clone();
     assert!(g1.is_some() && g1 == g2);
-    // With Enable groups ON (default), selecting kick.1 selects snare.1 too.
     assert!(d.app.playlist_groups_enabled());
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.playlist_picked().is_empty());
     d.tap(spot(&d, 1, TICKS / 2.));
     assert_eq!(d.app.playlist_picked(), ["kick.1", "snare.1"]);
-    // Toggling Enable groups OFF (Shift+Alt+G) selects only the clicked clip.
     d.key(Key::G, Modifiers::SHIFT | Modifiers::ALT);
     assert!(!d.app.playlist_groups_enabled());
     d.tap(spot(&d, 1, TICKS / 2.));
     assert_eq!(d.app.playlist_picked(), ["kick.1"]);
-    // Re-enable groups and Ungroup (Alt+G).
     d.key(Key::G, Modifiers::SHIFT | Modifiers::ALT);
     assert!(d.app.playlist_groups_enabled());
     let t = token(&d);
@@ -2366,7 +2185,6 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     assert_eq!(data(&d).playlist.placements["kick.1"].group, None);
     assert_eq!(data(&d).playlist.placements["snare.1"].group, None);
 
-    // Select by source (Shift+C), Invert (Shift+I), Select all (Ctrl+A).
     d.tap(spot(&d, 1, TICKS / 2.));
     d.key(Key::C, Modifiers::SHIFT);
     assert_eq!(d.app.playlist_picked(), ["kick.1"]);
@@ -2377,7 +2195,6 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.playlist_picked().is_empty());
 
-    // Merge selected clips (Ctrl+J).
     d.tap(spot(&d, 1, 0.5 * TICKS));
     d.tap_with(spot(&d, 1, 1.5 * TICKS), Modifiers::SHIFT);
     let t = token(&d);
@@ -2391,7 +2208,6 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 1).len(), 8);
 
-    // Duplicate selection immediately after its end (Ctrl+B).
     d.tap(spot(&d, 1, 7.5 * TICKS));
     let t = token(&d);
     d.key(Key::B, Modifiers::COMMAND);
@@ -2403,7 +2219,6 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 1).len(), 8);
 
-    // Cut (Ctrl+X) / Paste (Ctrl+V) and Copy (Ctrl+C) / Paste (Ctrl+V).
     d.tap(spot(&d, 2, 7.5 * TICKS));
     let t = token(&d);
     d.key(Key::X, Modifiers::COMMAND);
@@ -2421,23 +2236,19 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
     settle(&mut d, &t);
     assert_eq!(on_track(&d, 2).last().copied().unwrap(), 9 * 3840);
 
-    // Undo paste & cut back to clean 8-bar arrangement.
     for _ in 0..3 {
         let t = token(&d);
         d.key(Key::Z, Modifiers::COMMAND);
         settle(&mut d, &t);
     }
 
-    // Insert space (Ctrl+Ins) and Delete space (Ctrl+Del).
     d.sweep(ruler(&d, TICKS), ruler(&d, 2. * TICKS), Modifiers::COMMAND);
     assert_eq!(d.app.range, Some([BAR, 2 * BAR]));
     let t = token(&d);
     d.key(Key::Insert, Modifiers::COMMAND);
     settle(&mut d, &t);
-    // Bar 2 (tick 3840) is now empty on Track 1, and Turn moved from 15360 to 19200.
     assert!(!on_track(&d, 1).contains(&3840));
     assert_eq!(data(&d).playlist.markers["Turn"], 19200);
-    // Delete space (Ctrl+Del) collapses bar 2 back out and restores Turn to 15360.
     let t = token(&d);
     d.key(Key::Delete, Modifiers::COMMAND);
     settle(&mut d, &t);
@@ -2449,7 +2260,6 @@ fn groups_merge_duplicate_clipboard_selection_and_space_operations() {
 fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
     let mut d = open();
     let file = d.dir.path().join("prop.wav");
-    // Asymmetric ramp so reverse changes audible waveform distinctly.
     let ramp: Vec<[f32; 2]> = (0..48000)
         .map(|i| {
             let v = (i as f32 / 48000.) * 0.4;
@@ -2462,7 +2272,6 @@ fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
         .fl_edit_later(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
 
-    // Select the audio clip and test 9 (reverse), 8 (+1 st), 7 (-1 st).
     d.tap_with(at(&d, "audio-prop"), Modifiers::COMMAND);
     assert_eq!(d.app.playlist_picked(), ["prop"]);
     let t = token(&d);
@@ -2470,13 +2279,11 @@ fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
     settle(&mut d, &t);
     let a = &data(&d).view.audio[0];
     assert!(a.reverse && (a.speed + 1.0).abs() < 1e-9 && a.offset == 47999);
-    // Reverse again restores forward playback from offset 0.
     let t = token(&d);
     d.key(Key::Num9, Modifiers::NONE);
     settle(&mut d, &t);
     let a = &data(&d).view.audio[0];
     assert!(!a.reverse && (a.speed - 1.0).abs() < 1e-9 && a.offset == 0);
-    // 8 pitches up 1 semitone, 7 pitches back down to 1.0.
     let t = token(&d);
     d.key(Key::Num8, Modifiers::NONE);
     settle(&mut d, &t);
@@ -2486,7 +2293,6 @@ fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
     settle(&mut d, &t);
     assert!((data(&d).view.audio[0].speed - 1.0).abs() < 1e-9);
 
-    // Double-click audio clip opens Clip properties dialog.
     d.pause();
     let pos = at(&d, "audio-prop");
     d.motion(pos);
@@ -2521,7 +2327,6 @@ fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
 #[test]
 fn drop_native_rate_audio_on_playlist_and_edit_it() {
     let mut d = open();
-    // 44.1 kHz stereo WAV (22050 frames = 0.5 s -> 24000 song frames = 1 beat at 120 BPM / 48 kHz).
     let pack = d.dir.path().join("Bright Pop Key (@pack).wav");
     {
         let mut w = hound::WavWriter::create(
@@ -2557,9 +2362,7 @@ fn drop_native_rate_audio_on_playlist_and_edit_it() {
     assert_eq!((clip.start, clip.end), (BAR, BAR + 24_000));
     assert_eq!((clip.source_frames, clip.source_rate), (22_050, 44_100));
 
-    // Playback matches fresh Batch reference render bit-for-bit.
     let reference = d.reference();
-    // From the song's start, as a fresh render plays it.
     d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
@@ -2567,7 +2370,6 @@ fn drop_native_rate_audio_on_playlist_and_edit_it() {
     compare(&d.pull(9600), &reference[BAR as usize..][..9600]);
     d.space();
 
-    // Reverse uses source_rate scaling so offset mirrors to 22049 (not 23999).
     d.frame(vec![]);
     d.tap_with(at(&d, &format!("audio-{}", clip.id)), Modifiers::COMMAND);
     let t = token(&d);
@@ -2612,8 +2414,6 @@ fn exclusive_solo_toggles_off_and_mute_light_matches_mixer_when_silenced() {
     assert!(light_is_lit(&mut d, "track-mute-kick"));
     assert!(light_is_lit(&mut d, "track-mute-snare"));
 
-    // Exclusive click on S solos Snare alone, and Kick's mute light turns off
-    // (silenced by solo) to match the Mixer.
     let t = token(&d);
     click(&mut d, "track-solo-snare");
     settle(&mut d, &t);
@@ -2633,7 +2433,6 @@ fn exclusive_solo_toggles_off_and_mute_light_matches_mixer_when_silenced() {
     );
     assert!(light_is_lit(&mut d, "track-mute-snare"));
 
-    // Clicking S again on the sole soloed track toggles solo back off.
     let t = token(&d);
     click(&mut d, "track-solo-snare");
     settle(&mut d, &t);
@@ -2643,8 +2442,6 @@ fn exclusive_solo_toggles_off_and_mute_light_matches_mixer_when_silenced() {
     );
     assert!(light_is_lit(&mut d, "track-mute-kick"));
 
-    // Right-clicking the mute light solos exclusively, and right-clicking it
-    // again unsolos.
     let t = token(&d);
     d.right_click(at(&d, "track-mute-snare"));
     settle(&mut d, &t);
@@ -2661,8 +2458,6 @@ fn exclusive_solo_toggles_off_and_mute_light_matches_mixer_when_silenced() {
         "second right-click on mute light should unsolo"
     );
 
-    // With two tracks soloed via Ctrl+click, an exclusive click on one solos
-    // it alone, and a second exclusive click unsolos all.
     let t = token(&d);
     click(&mut d, "track-solo-snare");
     settle(&mut d, &t);
@@ -2692,7 +2487,6 @@ fn exclusive_solo_toggles_off_and_mute_light_matches_mixer_when_silenced() {
 #[test]
 fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
     let mut d = open();
-    // 1. Open inline clip rename on kick.1, then delete kick.1 behind it.
     click(&mut d, "clip-menu-kick.1");
     click(&mut d, "clip-menu-rename");
     d.frame(vec![]);
@@ -2708,7 +2502,6 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
     assert!(d.app.unconfirmed.is_empty());
     assert!(d.app.pages.failed.is_empty());
 
-    // 2. Open Select-tool clip context menu on kick.2, then delete kick.2.
     d.key(Key::E, Modifiers::NONE);
     d.right_click(spot(&d, 1, 1.5 * TICKS));
     d.frame(vec![]);
@@ -2722,7 +2515,6 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
         "Select-tool clip context menu must close when its clip is deleted"
     );
 
-    // 3. Open audio Clip properties dialog, then undo the import so the audio clip disappears.
     let file = d.dir.path().join("gone.wav");
     wav(&file, 24000, 0.25);
     let t = token(&d);
@@ -2748,7 +2540,6 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
 #[test]
 fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
     let mut d = open();
-    // Copy clips on kick and snare, delete snare, select pad, then paste at bar 9.
     d.key(Key::E, Modifiers::NONE);
     d.tap(spot(&d, 1, 0.5 * TICKS));
     d.tap_with(spot(&d, 2, 0.5 * TICKS), Modifiers::SHIFT);
@@ -2781,9 +2572,6 @@ fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
         "deleted track's copied clip should fall back to selected instrument track"
     );
 
-    // Copy an audio clip in song 1, open a fresh song 2 (with its own audio
-    // clip so score['clips'] exists), and press Ctrl+V: stale song 1 audio
-    // clipboard must have cleared on song switch instead of failing validation.
     let file = d.dir.path().join("clip1.wav");
     wav(&file, 24000, 0.25);
     let t = token(&d);
@@ -2834,7 +2622,6 @@ fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
 #[test]
 fn playlist_track_selection_never_keeps_master_from_mixer() {
     let mut d = open();
-    // Select Master (as happens in Mixer), then Ctrl+click kick in Playlist.
     d.app.select_track("backing");
     d.frame(vec![]);
     assert!(d.app.fl.tracks.contains("backing"));
@@ -2847,12 +2634,10 @@ fn playlist_track_selection_never_keeps_master_from_mixer() {
     );
     assert_eq!(d.app.fl.track, "kick");
 
-    // Ctrl+clicking kick again must keep kick selected, never reverting to Master.
     d.tap_with(at(&d, "track-kick"), Modifiers::CTRL);
     assert_eq!(d.app.fl.track, "kick");
     assert!(!d.app.fl.tracks.contains("backing"));
 
-    // Shift+clicking from Master also never leaves Master in selection.
     d.app.select_track("backing");
     d.frame(vec![]);
     d.tap_with(at(&d, "track-snare"), Modifiers::SHIFT);

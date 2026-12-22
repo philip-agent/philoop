@@ -1,5 +1,3 @@
-//! Controller tests use real OS pipes and an in-process peer to force
-//! backpressure and process-exit races. They never open an audio device.
 use super::*;
 use std::io::{pipe, PipeReader, PipeWriter};
 

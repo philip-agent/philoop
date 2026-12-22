@@ -2,7 +2,6 @@ use super::*;
 use crate::fl::Focus;
 use bridge::Pages;
 
-/// The same selection drives the card, live request and saved handoff.
 #[derive(Clone, Default, PartialEq)]
 pub(super) enum Scope {
     #[default]
@@ -97,7 +96,6 @@ impl Scope {
         }
     }
 
-    /// The card's title: what was picked, or the song.
     pub(super) fn title(&self, song: &Song) -> String {
         match self {
             Self::Track(_, name) | Self::Notes { name, .. } | Self::Midi(_, _, name) => {
@@ -155,8 +153,6 @@ impl Scope {
 
 impl Agent {
     pub(super) fn scope(&mut self, selected: Scope, toggle: bool) -> Scope {
-        // The musician can temporarily include the whole song while keeping
-        // their edit selection. A different selection follows automatically.
         if self.whole_for.as_ref() != Some(&selected) {
             self.whole_for = None;
         }
@@ -179,7 +175,6 @@ impl Agent {
 mod tests {
     use super::*;
 
-    /// Two instrument tracks, a MIDI clip on each and a vocal recording.
     fn pages() -> Pages {
         let score = json!({
             "tempo":[[0,120]],
@@ -236,7 +231,6 @@ mod tests {
             request(&Focus::Track("backing".into()), &d, None),
             json!({"text":"test","track":"backing"})
         );
-        // A track the song lost scopes nothing, and the range shows.
         assert_eq!(
             request(&Focus::Track("gone".into()), &d, Some([0, 90])),
             json!({"text":"test","frames":[0,90]})
@@ -254,13 +248,11 @@ mod tests {
             request(&notes, &d, None),
             json!({"text":"test","track":"keys","selection":{"clip":"glass.1","events":["a","b"]}})
         );
-        // Glass on bar 2 at 120 BPM.
         assert_eq!(
             request(&Focus::Clip("glass.1".into()), &d, None),
             json!({"text":"test","frames":[96000,192000],"selection":
                 {"clip":"glass.1"}})
         );
-        // Even an empty clip names its target along with its time.
         assert_eq!(
             request(&Focus::Clip("empty.1".into()), &d, None),
             json!({"text":"test","frames":[0,96000],"selection":{"clip":"empty.1"}})

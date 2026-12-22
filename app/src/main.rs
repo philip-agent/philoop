@@ -4,8 +4,6 @@ mod actions;
 mod agent;
 mod bridge;
 mod check;
-// FL Studio's controls. The toolbar uses some, and the window modules the
-// rest as they fill in: remove the allow then.
 #[allow(dead_code)]
 mod controls;
 mod fl;
@@ -19,8 +17,6 @@ mod session;
 mod style;
 mod tempo;
 mod unsaved;
-// The window manager. Title bar tools are for the window modules: remove the
-// allow once they use them.
 #[allow(dead_code)]
 mod windows;
 
@@ -46,12 +42,11 @@ fn system_cursor(ctx: &Context) -> Option<Pos2> {
     if unsafe { GetCursorPos(&mut at) } == 0 {
         return None;
     }
-    // egui keeps the window's inner rectangle in screen points.
+    // EXTERNAL: egui keeps the window's inner rectangle in screen points.
     let inner = ctx.input(|i| i.viewport().inner_rect)?;
     Some(pos2(at.x as f32, at.y as f32) / ctx.pixels_per_point() - inner.min.to_vec2())
 }
 
-// Tests place drops explicitly. Elsewhere a drop without a pointer has no position.
 #[cfg(not(all(windows, not(test))))]
 fn system_cursor(_: &Context) -> Option<Pos2> {
     None
@@ -63,13 +58,10 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
     })
 }
 
-/// What follows once the musician has saved changes or chosen not to, as
-/// after FL Studio's "Save changes?".
 #[derive(PartialEq, Clone, Debug)]
 enum Next {
     Close,
     New,
-    /// Open another song with this authoring request.
     Send(Value),
 }
 
@@ -78,7 +70,6 @@ enum Dialog {
     None,
     Settings,
     Open(PathBuf, String),
-    /// Save changes to the open song before what follows?
     Unsaved(Next),
     Export,
     Harness,
@@ -103,7 +94,6 @@ struct Studio {
     bridge: Bridge,
     song: Option<Arc<Song>>,
     playing: bool,
-    // The session's dropout count when this playback began.
     dropouts_before: Option<u64>,
     play_rect: Rect,
     stop_pressed: bool,
@@ -114,43 +104,25 @@ struct Studio {
     repeat: bool,
     exporting: bool,
     position: u64,
-    /// Where playback last started. Like FL Studio, Stop returns here.
     started: u64,
     order: Vec<String>,
     range: Option<[u64; 2]>,
     status: String,
     dialog: Dialog,
     failures: Failures,
-    /// FL Studio's workspace: its windows and what they share.
     fl: fl::Fl,
     tempo: tempo::Tempo,
-    /// Philoop's home, where desktop working folders live while a song is open.
     home: Option<PathBuf>,
-    /// The isolated working folder for the open song. Deleted on song switch or close.
     working: Option<philoop::untitled::Working>,
-    /// The saved `.phlp` path on disk, or `None` while the song is untitled.
     saved_path: Option<PathBuf>,
-    /// The score digest that was last opened or saved to disk (for dirty detection).
     saved_digest: Option<String>,
-    /// Like FL Studio's Projects folder: where a song's first save starts, and
-    /// whose Backup keeps untitled songs' unsaved changes from a session that
-    /// ended without closing, for FILE › Revert to last backup.
     projects: Option<PathBuf>,
-    /// The songs whose unsaved changes the last session left in Backup, to
-    /// mention once the new song is ready.
     kept: Vec<String>,
-    /// True while a `save_song` snapshot is being written to disk.
     saving: bool,
-    /// Set once the musician explicitly confirmed closing without saving.
     force_close: bool,
-    /// A Save or Save as… requested in this frame: `(after_save, force_prompt)`.
     save_request: Option<(Option<Next>, bool)>,
-    /// What follows once Save finishes.
     after_save: Option<Next>,
-    /// What Export does after the end. Like FL Studio's export settings,
-    /// the last choice is remembered for the next launch.
     tail: philoop_music::length::Tail,
-    /// Where that choice is kept. Tests and checks keep none.
     settings: Option<PathBuf>,
     agent: agent::Agent,
     #[cfg(test)]
@@ -181,21 +153,16 @@ impl Drop for Studio {
     }
 }
 
-/// Open the song named on the command line.
 fn startup(path: std::ffi::OsString) -> std::io::Result<Value> {
     let path = path
         .to_str()
         .ok_or_else(|| std::io::Error::other("Invalid project path"))?;
     Ok(json!({"op":"open","path":path}))
 }
-/// What Philoop kept for the next launch, if anything.
 fn saved_settings(settings: &std::path::Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(settings).ok()?).ok()
 }
 impl Studio {
-    /// Keep a choice for the next launch in settings.json, under `key`:
-    /// the export's tail, like FL Studio's export settings, and the
-    /// windows' layout. Losing it never stops what the musician did.
     fn remember(&self, key: &str, value: Value) {
         let Some(path) = &self.settings else {
             return;
@@ -216,12 +183,9 @@ impl Studio {
             eprintln!("Could not remember the {key} choice: {e:#}");
         }
     }
-    /// Keep the tail choice for the next launch.
     fn remember_tail(&self) {
         self.remember("export", json!({"tail":self.tail.name()}));
     }
-    /// Take up what the last launch kept: the export's tail, the windows'
-    /// layout and the browser's. A damaged layout gives way to the default.
     fn restore_settings(&mut self, settings: PathBuf) {
         let saved = saved_settings(&settings).unwrap_or_default();
         if let Ok(tail) = philoop_music::length::Tail::parse(saved["export"].get("tail")) {
@@ -235,7 +199,6 @@ impl Studio {
                     self.fl.bottom = bottom;
                 }
                 Err(_) => {
-                    // Removed windows invalidate the old stack. Keep all other settings.
                     self.fl.windows = Default::default();
                     self.fl.bottom = Default::default();
                     self.remember_layout();
@@ -249,12 +212,9 @@ impl Studio {
 }
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        // Recordings, and working folders that checks left behind, go first.
         philoop::note::reclaim(&std::env::temp_dir());
         philoop::untitled::reclaim(&philoop::untitled::fallback_root());
         let home = philoop::home().ok();
-        // Like FL Studio's autosaves, the unsaved changes in working folders
-        // that a crash left behind become backups.
         let projects = philoop::projects().ok();
         let kept = home.as_deref().map_or_else(Vec::new, |home| {
             philoop::untitled::recover(&philoop::untitled::root(home), projects.as_deref())
@@ -272,8 +232,6 @@ impl Studio {
         }
         Ok(studio)
     }
-    /// Like FL Studio, Philoop starts with a new untitled song, ready at
-    /// once, unless you name a song to open.
     fn launch(
         ctx: &Context,
         path: Option<std::ffi::OsString>,
@@ -309,8 +267,6 @@ impl Studio {
             reference_epoch: None,
             playing_file: false,
             visit: 0,
-            // Like FL Studio, the song and a selection loop until you turn
-            // Repeat off.
             repeat: true,
             exporting: false,
             position: 0,
@@ -365,8 +321,6 @@ impl Studio {
             self.saved_path = Some(saved_path.clone());
             self.saved_digest = ev.saved_digest.take();
             let title = ev.title.take();
-            // A later Philoop names a backup of this working copy, and keeps
-            // one only if it holds changes since this save.
             let named = title
                 .as_deref()
                 .or(self.song.as_ref().map(|s| s.title.as_str()));
@@ -388,7 +342,6 @@ impl Studio {
             self.refresh_in_flight = false;
         }
         if ev.refresh && self.pages.needs_refresh {
-            // Re-reading after rejection isn't evidence of a peer edit.
             ev.status = None;
         }
         if let (Some(receipt), Some(song)) = (&ev.receipt, &self.song) {
@@ -398,7 +351,6 @@ impl Studio {
         }
         if let Some(mut s) = ev.song {
             if !ev.opened && !ev.direct && self.pages.saves.active() {
-                // An earlier read can finish behind its replacement projection.
                 self.refresh_queued = false;
                 return;
             }
@@ -409,9 +361,6 @@ impl Studio {
                         return;
                     }
                     if old.token != s.token {
-                        // A writer won while a projection was in flight. The
-                        // native follower will supply the new token. If it
-                        // arrived first, ask again for the now-current view.
                         if self.reloading
                             && (self.refresh_queued || self.projection_token != old.token)
                         {
@@ -421,9 +370,6 @@ impl Studio {
                     }
                 }
             }
-            // The follower can advance the revision before its replacement
-            // score arrives. Discard presses made on the outgoing view, even
-            // if the displayed score already carried the incoming token.
             if self.reloading {
                 self.pages.cancel_drag();
             }
@@ -442,13 +388,11 @@ impl Studio {
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
-                // Release the previous session before dropping its working copy.
                 if let Some(control) = self.control.take() {
                     control.close();
                 }
                 self.working = ev.working.take();
                 self.saved_path = s.saved_path.clone();
-                // A song reverted to its last backup differs from its file.
                 self.saved_digest = (!ev.reverted).then(|| s.digest.clone());
                 self.force_close = false;
                 self.control = Some(session::Control::open(
@@ -476,8 +420,6 @@ impl Studio {
                 }
                 s.undo = old.undo;
                 s.redo = old.redo;
-                // Like FL Studio, the playhead and a selection stay on their
-                // bars when the tempo changes.
                 if old.grid.tempo() != s.grid.tempo() {
                     let at = |frame: u64| old.grid.follow(frame, &s.grid).min(s.horizon - 1);
                     self.position = at(self.position);
@@ -489,8 +431,6 @@ impl Studio {
                     self.tempo.follow(at);
                 }
             }
-            // Playback resolves names to fixed frames at Play. Stop if an
-            // edit changes that route, keeping surviving visits for replay.
             let stop_order = self.playing
                 && !self.playing_file
                 && self.song.as_ref().is_some_and(|previous| {
@@ -556,7 +496,6 @@ impl Studio {
                     .streamed(ev.reply.take(), ev.log.take(), ev.step.take());
             }
         }
-        // The worker checked a message. Run it if its send is still pending.
         if ev.reviewed && self.agent.sending {
             match ev.review {
                 Some(review) => {
@@ -600,9 +539,6 @@ impl Studio {
         self.bounds(s).map_or(0, |b| b[0])
     }
 
-    /// Moves the song position. While the song plays, FL Studio moves it
-    /// at once and the mix rings on, as at the loop point, so a drag on the
-    /// ruler is heard as it goes.
     fn jump(&mut self, frame: u64, clear_range: bool) {
         if self.playing_file {
             return;
@@ -616,7 +552,6 @@ impl Studio {
             return;
         }
         self.started = frame;
-        // Without a selection, Play covers the song and the silence after it.
         if clear_range || (self.range.is_none() && self.order.is_empty()) {
             self.send(json!({"op":"play","frame":frame,"repeat":self.repeat,"jump":true}));
             return;
@@ -637,8 +572,6 @@ impl Studio {
                 }
             })
             .unwrap_or(0);
-        // Resolve this intent with its own visits even if an earlier
-        // request never took effect.
         let mut cmd =
             json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat,"jump":true});
         cmd["visits"] = self.visits();
@@ -676,8 +609,6 @@ impl Studio {
             .map_or_else(|| json!(self.order), |range| json!([range]))
     }
 
-    /// Set a song range and start it at its first frame. Clearing a playing
-    /// range continues from the current position.
     fn set_range(&mut self, range: Option<[u64; 2]>) {
         let changed = self.range != range || !self.order.is_empty();
         if changed && self.playing_file {
@@ -693,20 +624,16 @@ impl Studio {
             if !self.playing {
                 self.position = a;
             } else if changed {
-                // A new range plays from its start at once, and the mix
-                // rings on, as for a click on the ruler.
                 self.jump(a, false);
             }
         }
     }
 
-    /// Home returns to the start of the song or the selected range.
     fn restart(&mut self, s: &Song) {
         self.visit = 0;
         self.jump(self.cue(s), false);
     }
 
-    /// Keep the song loaded from the moment it opens, ready for Play.
     fn standby(&mut self) {
         if self.playing || self.opening() || self.reloading || self.pages.needs_refresh {
             return;
@@ -716,7 +643,6 @@ impl Studio {
         }
     }
 
-    /// Space plays the song from its position or stops playback.
     fn play(&mut self) {
         if self.playing {
             self.send(json!({"op":"stop"}));
@@ -738,15 +664,11 @@ impl Studio {
         self.send(cmd);
     }
 
-    /// The keys that work in every window, typed into the main window or a
-    /// detached one: Space, Home, F2, Esc and the Ctrl shortcuts.
     fn shortcuts(&mut self, ctx: &Context, s: &Song, events: &[eframe::egui::Event]) {
         if self.editing_paused() || ctx.wants_keyboard_input() {
             return;
         }
         let down = ctx.input(|i| i.pointer.any_down());
-        // A frame can contain several taps, even with different chords.
-        // Keep their order so e.g. a boundary clamp applies to each step.
         for event in events {
             let eframe::egui::Event::Key {
                 key,
@@ -783,11 +705,9 @@ impl Studio {
                     self.restart(s);
                 }
             } else if key == Key::F8 && modifiers.alt && !modifiers.command && !repeat {
-                // FL Studio's Alt+F8 shows or hides the browser.
                 self.toggle_browser();
             } else if modifiers.command {
                 match key {
-                    // Ableton Live's Ctrl+F searches the browser.
                     Key::F if !modifiers.shift && !modifiers.alt => self.find_in_browser(),
                     Key::Z if !modifiers.alt => {
                         self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}}))
@@ -810,8 +730,6 @@ impl Studio {
                             self.context_rename(d);
                         }
                     }
-                    // Input has already consumed Escape for a live gesture.
-                    // Do not clear or reseek its listening range.
                     Key::Escape if !self.suppressed => {
                         self.abort();
                         if !down {
@@ -826,8 +744,6 @@ impl Studio {
 
     fn screen(&mut self, ui: &mut Ui, s: &Song) {
         let r = ui.max_rect();
-        // Keyboard zoom can shrink the available points below the window's
-        // native minimum. Keep a way to recover before laying out windows.
         if r.width() < 880. || r.height() < 480. {
             self.play_rect = Rect::NOTHING;
             ui.centered_and_justified(|ui| {
@@ -865,8 +781,6 @@ impl Studio {
             || self.exporting
     }
 
-    // Waiting is temporary. Keep the actual outcome even when the final
-    // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
         if !self.closing {
             if !self.pages.failed.is_empty() {
@@ -902,7 +816,6 @@ impl Studio {
         if !self.close_pending() {
             self.closing = false;
         }
-        // Once Save finishes, go on with what waited for it (Close, New, Open).
         if !self.saving && !self.close_pending() {
             if let Some(next) = self.after_save.take() {
                 self.proceed(next);
@@ -988,8 +901,6 @@ impl Studio {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.end_input(ctx);
-        // A release can occur in the Close frame.
-        // Let every widget finish before deciding whether it is safe to exit.
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop_for_close();
             self.abort();
@@ -1001,7 +912,6 @@ impl Studio {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Dialog::Recovery;
             } else if !self.force_close && self.dirty() {
-                // Like FL Studio, ask before unsaved changes go.
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Dialog::Unsaved(Next::Close);
             } else {

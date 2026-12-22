@@ -1,10 +1,3 @@
-//! The docked Playlist. Each track also owns its Mixer strip. MIDI clips
-//! play the instrument named in their header, audio clips play on audio
-//! tracks, and buses only receive routed audio. Each gesture is one edit.
-//!
-//! Time runs evenly in ticks across the window, as FL Studio's bars stay
-//! even when the tempo changes. The song position, the range and audio
-//! clips sit at frames, which the tempo map places on the ruler.
 use super::*;
 use crate::controls::Light;
 use egui_phosphor::regular as ph;
@@ -14,32 +7,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const HEADS: f32 = 160.;
 const FOLD: f32 = 20.;
-/// The scroll bars' thickness.
 const BAR: f32 = 9.;
-/// The ruler under the scroll bar: the markers, then the bar numbers.
 const MARKS: f32 = 14.;
 const NUMBERS: f32 = 18.;
 const RULER: f32 = BAR + MARKS + NUMBERS;
-/// Track height and the name strip along the top of a clip.
 const TRACK: f32 = 54.;
 const TRACK_MIN: f32 = 40.;
 const TRACK_MAX: f32 = 140.;
 const HEAD: f32 = 13.;
-/// The part of each clip end that resizes instead of moving.
 const EDGE: f32 = 6.;
-/// Grid lines closer than this give way to coarser ones. Line snap snaps
-/// to the lines that show.
 const GAP: f64 = 8.;
-/// FL Studio's zoom, in points per quarter note, and how far it goes.
 const ZOOM: f64 = 12.;
 const ZOOM_MIN: f64 = 0.25;
 const ZOOM_MAX: f64 = 800.;
-/// A clip dragged less than this sideways keeps its time, so a drag to
-/// another track never nudges it.
 const STILL: f32 = 3.;
-/// Pointer margin near grid edges that triggers auto-scrolling during drags.
 const AUTO_SCROLL_MARGIN: f32 = 12.;
-/// Exact 1-semitone pitch ratio (`2^(1/12)`).
 const SEMITONE: f64 = 1.059_463_094_359_295_3;
 
 const GRID: Color32 = rgb(0x1d2025);
@@ -50,7 +32,6 @@ const STEP_LINE: Color32 = rgb(0x25282e);
 const HEAD_FILL: Color32 = rgb(0x2b2d33);
 const MARKER: Color32 = COLORS[4];
 
-/// FL Studio's Playlist tools, in FL's order, with their keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Tool {
     #[default]
@@ -131,8 +112,6 @@ impl Tool {
     }
 }
 
-/// FL Studio's snap: Main (global toolbar snap), Line (visible grid lines),
-/// Bar, Beat, Step, or nothing. Alt snaps to nothing while held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Snap {
     Main,
@@ -173,8 +152,6 @@ impl Snap {
             Self::None => "none",
         }
     }
-    /// The ticks between the lines it snaps to, with `line` the grid's and
-    /// `global_snap` the toolbar's snap index.
     fn unit(self, meter: Meter, line: u64, global_snap: usize) -> Option<u64> {
         match self {
             Self::Main => match global_snap {
@@ -194,26 +171,23 @@ impl Snap {
     }
 }
 
-/// Which horizontal edge of a clip is being trimmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClipEdge {
     Left,
     Right,
 }
 
-/// A clip on the Playlist: a MIDI clip or an audio clip, by ID.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Pick {
     Midi(String),
     Audio(String),
 }
 
-/// A drag in progress. Esc or a lost pointer drops it, and nothing saves.
 enum Drag {
-    /// Draw previews an empty bar until release.
-    Place { track: u16, tick: u64 },
-    /// Clips moving, or with Shift their copies, as far as the pointer
-    /// went from the press.
+    Place {
+        track: u16,
+        tick: u64,
+    },
     Move {
         picks: Vec<Pick>,
         anchor: Pick,
@@ -221,7 +195,6 @@ enum Drag {
         at: Pos2,
         copy: bool,
     },
-    /// Clips trimmed from their left or right edge.
     Resize {
         picks: Vec<Pick>,
         anchor: Pick,
@@ -229,48 +202,46 @@ enum Drag {
         press: Pos2,
         at: Pos2,
     },
-    /// Clips whose internal offset is slipping horizontally.
     Slip {
         picks: Vec<Pick>,
         press: Pos2,
         at: Pos2,
     },
-    /// One empty clip per bar crossed.
-    Paint { track: u16, start: u64, to: f64 },
-    /// The clips the Delete tool or a right drag crossed, and where the
-    /// pointer last was.
-    Erase { hit: BTreeSet<Pick>, last: Pos2 },
-    /// The clips the Mute tool crossed, and the mute state being painted.
+    Paint {
+        track: u16,
+        start: u64,
+        to: f64,
+    },
+    Erase {
+        hit: BTreeSet<Pick>,
+        last: Pos2,
+    },
     Mute {
         target: bool,
         hit: BTreeSet<Pick>,
         last: Pos2,
     },
-    /// A cut line from `from` to `to`; right-drag deletes the shorter side.
     Slice {
         from: Pos2,
         to: Pos2,
         delete_shorter: bool,
     },
-    /// A zoom marquee rectangle.
-    Zoom { from: Pos2, to: Pos2 },
-    /// Live playback audition from the pointer (Playback tool or Alt+right-drag).
+    Zoom {
+        from: Pos2,
+        to: Pos2,
+    },
     Audition {
         button: PointerButton,
         last_frame: u64,
     },
-    /// Middle-click pan across time and tracks.
-    Pan { last: Pos2 },
-    /// A box of clips to select, from the press to the pointer, in ticks
-    /// and points down the tracks.
+    Pan {
+        last: Pos2,
+    },
     Lasso {
         from: [f64; 2],
         to: [f64; 2],
         add: bool,
     },
-    /// The ruler moving the song position, or with Ctrl selecting a range,
-    /// in frames, and the position before the drag. `live` while the song
-    /// plays and follows the marker.
     Ruler {
         range: bool,
         from: u64,
@@ -278,7 +249,6 @@ enum Drag {
         before: u64,
         live: bool,
     },
-    /// A marker moving along the ruler from its tick, held at a point.
     Marker {
         name: String,
         tick: u64,
@@ -287,14 +257,12 @@ enum Drag {
     },
 }
 
-/// What a text field in the Playlist renames.
 #[derive(Clone, Debug)]
 enum Named {
     Marker(String),
     Clip(String),
 }
 
-/// A name being typed where its marker or clip is.
 struct Rename {
     what: Named,
     text: String,
@@ -302,7 +270,6 @@ struct Rename {
     focus: bool,
 }
 
-/// What a clip's menu asked for.
 enum Menu {
     Edit(String),
     Properties(String),
@@ -315,7 +282,6 @@ enum Menu {
     Delete(Pick),
 }
 
-/// Modal clip properties dialog modeled on FL Studio's `TPLCLIPPROPFORM`.
 #[derive(Clone, Debug)]
 struct ClipProps {
     id: String,
@@ -335,8 +301,6 @@ struct ClipProps {
     track: String,
 }
 
-/// Where the Playlist's parts were drawn, and how the grid maps time and
-/// tracks to points.
 #[derive(Clone, Copy, Debug)]
 struct View {
     body: Rect,
@@ -346,14 +310,10 @@ struct View {
     grid: Rect,
     hbar: Rect,
     vbar: Rect,
-    /// The tick at the grid's left edge, and points per tick.
     scroll: f64,
     ppt: f64,
-    /// How far down the tracks are scrolled, in points.
     top: f32,
-    /// Height of one Playlist track row in points.
     track_h: f32,
-    /// The ticks between the finest grid lines that show.
     line: u64,
 }
 
@@ -386,19 +346,16 @@ impl View {
     fn y(&self, track: u16) -> f32 {
         self.grid.top() - self.top + f32::from(track.max(1) - 1) * self.track_h
     }
-    /// A one-based grid row. Anything past the last track is the drop area.
     fn track(&self, y: f32) -> u16 {
         let n = ((y - self.grid.top() + self.top) / self.track_h).floor() as i64 + 1;
         n.clamp(1, i64::from(u16::MAX)) as u16
     }
-    /// Points down the tracks, which scrolling leaves in place.
     fn down(&self, y: f32) -> f64 {
         f64::from(y - self.grid.top() + self.top)
     }
     fn tracks(&self) -> std::ops::RangeInclusive<u16> {
         self.track(self.grid.top())..=self.track(self.grid.bottom())
     }
-    /// A clip's rect: its ticks on its track, a point in from the lines.
     fn clip(&self, track: u16, span: [f64; 2]) -> Rect {
         let y = self.y(track);
         let left = self.x(span[0]);
@@ -409,7 +366,6 @@ impl View {
     }
 }
 
-/// A clip as the Playlist draws it: what it is, its track and its ticks.
 #[derive(Clone, Debug)]
 struct Item {
     pick: Pick,
@@ -417,41 +373,28 @@ struct Item {
     span: [f64; 2],
 }
 
-/// What the Playlist keeps between frames.
 pub(crate) struct State {
     tool: Tool,
     snap: Snap,
-    /// Points per quarter note, FL Studio's horizontal zoom.
     zoom: f64,
-    /// The leftmost tick and the vertical scroll offset.
     scroll: f64,
     top: f32,
     track_h: f32,
-    /// Cut can remove the last copy from the song.
     copied_notes: BTreeMap<String, Pattern>,
-    /// Select-tool double-click on an empty lane opens the new clip after projection.
     pending_open: Option<String>,
-    /// The release frame still shows the old score. Resolve the new
-    /// clips' track and focus when their projected rows arrive.
     pending_selection: Option<BTreeSet<Pick>>,
     last_click: Option<Pos2>,
     refusal: Option<(&'static str, std::time::Instant)>,
-    /// Whether selecting/editing a grouped clip acts on its whole group (`Shift+Alt+G`).
     groups_enabled: bool,
-    /// The clips picked with Ctrl, a box or the Select tool.
     selected: BTreeSet<Pick>,
     drag: Option<Drag>,
     rename: Option<Rename>,
     props: Option<ClipProps>,
-    /// Context menu opened by right-clicking a clip in Select tool.
     clip_menu: Option<(Pick, Pos2, bool)>,
-    /// Where a right click on the ruler asked for a marker.
     marker_at: Option<u64>,
     rows: Rows,
     header_drag: Option<String>,
-    /// The window as last drawn, for drops and rehearsals.
     view: View,
-    /// The workspace of the song these belong to.
     song: PathBuf,
 }
 
@@ -484,12 +427,10 @@ impl Default for State {
     }
 }
 
-/// The default color of a MIDI or audio clip.
 fn tint(id: &str) -> Color32 {
     COLORS[id.bytes().map(usize::from).sum::<usize>() % COLORS.len()]
 }
 
-/// A MIDI clip's explicit color, falling back to its deterministic tint.
 fn pattern_color(d: &Pages, id: &str) -> Color32 {
     d.playlist
         .patterns
@@ -499,7 +440,6 @@ fn pattern_color(d: &Pages, id: &str) -> Color32 {
         .unwrap_or_else(|| tint(id))
 }
 
-/// An audio clip's explicit color, falling back to its take's tint.
 fn audio_color(a: &philoop::AudioClip) -> Color32 {
     a.color
         .as_deref()
@@ -507,30 +447,24 @@ fn audio_color(a: &philoop::AudioClip) -> Color32 {
         .unwrap_or_else(|| tint(&a.take))
 }
 
-/// A frame's place in ticks, through the tempo map.
 fn tick_of(d: &Pages, frame: u64) -> f64 {
     d.clock.display_beat(frame).unwrap_or_default() * PPQ as f64
 }
 
-/// A tick's frame, through the tempo map.
 fn frame_of(d: &Pages, tick: u64) -> u64 {
     d.clock
         .position(&json!({ "beat": beat(tick) }))
         .unwrap_or(u64::MAX)
 }
 
-/// The snap line at or before a tick, as FL Studio puts a clip in the cell
-/// you click, or the tick itself without snap.
 fn floor(tick: f64, unit: Option<u64>) -> u64 {
     let tick = tick.max(0.);
     match unit {
-        // Half a tick of slack, so a point drawn on a line stays on it.
         Some(u) => ((tick + 0.5) / u as f64).floor() as u64 * u,
         None => tick.round() as u64,
     }
 }
 
-/// The nearest snap line, or the tick itself without snap.
 fn nearest(tick: f64, unit: Option<u64>) -> u64 {
     let tick = tick.max(0.);
     match unit {
@@ -539,8 +473,6 @@ fn nearest(tick: f64, unit: Option<u64>) -> u64 {
     }
 }
 
-/// The grid's spacings in ticks, finest first: halvings of a beat down to
-/// a step, doublings of the beat within a bar, then bars, doubling.
 fn spacings(meter: Meter) -> Vec<u64> {
     let (bar, pulse) = (meter.bar(), meter.pulse());
     let doubled = |n: u64| std::iter::successors(Some(n), |n| n.checked_mul(2));
@@ -551,7 +483,6 @@ fn spacings(meter: Meter) -> Vec<u64> {
         .collect()
 }
 
-/// The finest spacing with lines at least `gap` points apart.
 fn spacing(meter: Meter, ppt: f64, gap: f64) -> u64 {
     let all = spacings(meter);
     all.iter()
@@ -560,7 +491,6 @@ fn spacing(meter: Meter, ppt: f64, gap: f64) -> u64 {
         .unwrap_or(*all.last().unwrap_or(&meter.bar()))
 }
 
-/// One bar at a time, including both bars touched by the pointer.
 fn painted(start: u64, length: u64, to: f64) -> Vec<u64> {
     let length = length.max(1);
     if to >= start as f64 {
@@ -574,7 +504,6 @@ fn painted(start: u64, length: u64, to: f64) -> Vec<u64> {
     }
 }
 
-/// Which edge of a clip rectangle `at` falls on, if any.
 fn clip_edge(r: Rect, at: Pos2, allow_left: bool) -> Option<ClipEdge> {
     if r.width() < 12. {
         return None;
@@ -589,8 +518,6 @@ fn clip_edge(r: Rect, at: Pos2, allow_left: bool) -> Option<ClipEdge> {
     }
 }
 
-/// Where segment `a..=b` crosses `r`: returns the midpoint X of the clipped
-/// segment inside `r`, or `None` when the segment misses `r`.
 fn segment_rect_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
@@ -629,8 +556,6 @@ fn segment_rect_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     Some(a.x + dx * tm)
 }
 
-/// The grid counts visible rows from one. A move counts the whole tree
-/// from zero, including folded members. Both directions use this same map.
 #[derive(Default)]
 struct Rows {
     indices: Vec<usize>,
@@ -670,7 +595,6 @@ impl Rows {
     }
 }
 
-/// First row past a track and all its descendants, folded or open.
 fn block_end(d: &Pages, t: &philoop::TrackView) -> usize {
     t.index
         + 1
@@ -689,7 +613,6 @@ fn track_color(track: &philoop::TrackView) -> Color32 {
         .unwrap_or_else(|| tint(&track.id))
 }
 
-/// An audio clip's waveform, peaks across its body.
 fn wave(p: &Painter, r: Rect, peaks: &[f32], color: Color32) {
     if peaks.is_empty() || !r.is_positive() {
         return;
@@ -704,9 +627,6 @@ fn wave(p: &Painter, r: Rect, peaks: &[f32], color: Color32) {
     }
 }
 
-/// Several operations as one edit, each planned on the score the ones
-/// before it leave, so a gesture over many clips undoes at once. None when
-/// nothing would change.
 fn combine(d: &Pages, ops: &[Value]) -> anyhow::Result<Option<Value>> {
     let mut score = d.score.clone();
     let mut edits = vec![];
@@ -718,7 +638,6 @@ fn combine(d: &Pages, ops: &[Value]) -> anyhow::Result<Option<Value>> {
     Ok((!edits.is_empty()).then(|| json!({"op":"arrange","edits":edits})))
 }
 
-/// The bar, beat and step of a tick, counted from 1 as FL Studio shows them.
 fn when(meter: Meter, tick: f64) -> String {
     let tick = tick.max(0.) as u64;
     let bar = tick / meter.bar();
@@ -727,7 +646,6 @@ fn when(meter: Meter, tick: f64) -> String {
     format!("{}:{}:{:02}", bar + 1, beat + 1, step + 1)
 }
 
-/// Whether an individual clip is muted (independent of track mute).
 fn is_clip_muted(d: &Pages, pick: &Pick) -> bool {
     match pick {
         Pick::Midi(id) => d.playlist.placements.get(id).is_some_and(|p| p.mute),
@@ -740,7 +658,6 @@ fn is_clip_muted(d: &Pages, pick: &Pick) -> bool {
     }
 }
 
-/// The group ID a clip belongs to, if any.
 fn group_of<'a>(d: &'a Pages, pick: &Pick) -> Option<&'a str> {
     match pick {
         Pick::Midi(id) => d
@@ -757,7 +674,6 @@ fn group_of<'a>(d: &'a Pages, pick: &Pick) -> Option<&'a str> {
     }
 }
 
-/// First unused clip group ID.
 fn fresh_group_id(d: &Pages) -> String {
     let used: BTreeSet<&str> = d
         .playlist
@@ -772,7 +688,6 @@ fn fresh_group_id(d: &Pages) -> String {
         .unwrap()
 }
 
-/// Reserve a clip ID in a multi-clip gesture before any of it is saved.
 fn fresh_placement_id(d: &Pages, track: &str, taken: &mut BTreeSet<String>) -> String {
     let mut end = track.len().min(80);
     while !track.is_char_boundary(end) {
@@ -791,7 +706,6 @@ fn fresh_placement_id(d: &Pages, track: &str, taken: &mut BTreeSet<String>) -> S
     id
 }
 
-/// First unused audio clip ID derived from `base`, avoiding `taken`.
 fn fresh_audio_id(d: &Pages, base: &str, taken: &mut BTreeSet<String>) -> String {
     let clips = d.score["clips"].as_object();
     let id = (2..)
@@ -802,8 +716,6 @@ fn fresh_audio_id(d: &Pages, base: &str, taken: &mut BTreeSet<String>) -> String
     id
 }
 
-/// Source frames advanced per song frame for an audio clip (signed), matching
-/// `SampleClock` (`speed * source_rate / song_rate`).
 fn audio_src_rate(d: &Pages, a: &philoop::AudioClip) -> f64 {
     let song_rate = d.clock.rate().max(1);
     let src_rate = if a.source_rate > 0 {
@@ -814,8 +726,6 @@ fn audio_src_rate(d: &Pages, a: &philoop::AudioClip) -> f64 {
     a.speed * (src_rate as f64 / song_rate as f64)
 }
 
-/// Known source length in frames for an audio clip, falling back to sibling
-/// clips of the same take or the clip's own span.
 fn audio_source_frames(d: &Pages, a: &philoop::AudioClip) -> u64 {
     if a.source_frames > 0 {
         return a.source_frames;
@@ -833,7 +743,6 @@ fn audio_source_frames(d: &Pages, a: &philoop::AudioClip) -> u64 {
     a.offset.saturating_add(span_src).max(1)
 }
 
-/// Emits `arrange` edits to mute/unmute an audio clip (omitting no-ops).
 fn audio_mute_op(d: &Pages, id: &str, mute: bool) -> Option<Value> {
     let raw = d.score["clips"].get(id)?;
     let is_muted = raw["mute"] == true;
@@ -850,8 +759,6 @@ fn audio_mute_op(d: &Pages, id: &str, mute: bool) -> Option<Value> {
     Some(json!({"op":"arrange","edits":[edit]}))
 }
 
-/// Emits `arrange` edits to toggle reverse on an audio clip, mirroring its
-/// source offset using `source_frames`.
 fn audio_reverse_op(d: &Pages, id: &str) -> Option<Value> {
     let a = d.view.audio.iter().find(|a| a.id == id)?;
     let raw = d.score["clips"].get(id)?;
@@ -894,7 +801,6 @@ fn audio_reverse_op(d: &Pages, id: &str) -> Option<Value> {
     (!edits.is_empty()).then(|| json!({"op":"arrange","edits":edits}))
 }
 
-/// Emits `arrange` edits to pitch an audio clip by `semitones` (`+1` or `-1`).
 fn audio_pitch_op(d: &Pages, id: &str, semitones: i32) -> Option<Value> {
     let a = d.view.audio.iter().find(|a| a.id == id)?;
     let raw = d.score["clips"].get(id)?;
@@ -924,7 +830,6 @@ fn audio_pitch_op(d: &Pages, id: &str, semitones: i32) -> Option<Value> {
     Some(json!({"op":"arrange","edits":[edit]}))
 }
 
-/// Clamps `fade_in` and `fade_out` edits if an audio clip shrinks below them.
 fn clamp_audio_fades(raw: &Value, id: &str, len: u64, edits: &mut Vec<Value>) {
     let fi = raw["fade_in"].as_u64().unwrap_or(0);
     let fo = raw["fade_out"].as_u64().unwrap_or(0);
@@ -952,8 +857,6 @@ fn clamp_audio_fades(raw: &Value, id: &str, len: u64, edits: &mut Vec<Value>) {
 }
 
 impl Studio {
-    /// Draws the Playlist pane: its title with the snap menu and the
-    /// tools, the ruler and the tracks with their clips.
     pub(super) fn playlist(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         self.playlist_song(s, d);
         if let Some(picks) = self.fl.playlist.pending_selection.take() {
@@ -969,8 +872,6 @@ impl Studio {
             self.playlist_cancel();
             return;
         }
-        // Esc, a score reload or a pointer the window lost drops a drag where
-        // it began, and one the window never saw end goes too.
         let ended = self.suppressed
             || self.reloading
             || self.pages.needs_refresh
@@ -1007,9 +908,6 @@ impl Studio {
         }
     }
 
-    /// A song that opened in place of another starts the Playlist afresh,
-    /// keeping the tool, snap, zoom and group setting. Picked clips the song
-    /// lost go.
     fn playlist_song(&mut self, s: &Song, d: &Pages) {
         if self.fl.playlist.song != s.workspace {
             if !self.fl.playlist.song.as_os_str().is_empty() {
@@ -1058,7 +956,6 @@ impl Studio {
             if exists(pick) {
                 return true;
             }
-            // Don't leave a request aimed at a picked clip that's now hidden.
             if matches!((&self.fl.focus, pick),
                 (Focus::Clip(a), Pick::Midi(b)) | (Focus::Audio(a), Pick::Audio(b)) if a == b)
             {
@@ -1095,8 +992,6 @@ impl Studio {
         }
     }
 
-    /// Drops a drag where it began. A drag on the ruler gives the song
-    /// position back; an audition drag stops playback.
     fn playlist_cancel(&mut self) {
         self.fl.playlist.header_drag = None;
         match self.fl.playlist.drag.take() {
@@ -1116,8 +1011,6 @@ impl Studio {
         }
     }
 
-    /// Expands a set of picks to include every member of any clip group they
-    /// belong to when **Enable groups** (`Shift+Alt+G`) is active.
     fn expand_groups(&self, d: &Pages, picks: impl IntoIterator<Item = Pick>) -> BTreeSet<Pick> {
         let mut set: BTreeSet<Pick> = picks.into_iter().collect();
         if !self.fl.playlist.groups_enabled {
@@ -1140,7 +1033,6 @@ impl Studio {
         set
     }
 
-    /// The clips acted upon when dragging/slipping/resizing `anchor`.
     fn drag_picks(&self, d: &Pages, anchor: &Pick) -> Vec<Pick> {
         if self.fl.playlist.selected.contains(anchor) {
             self.expand_groups(d, self.fl.playlist.selected.iter().cloned())
@@ -1153,7 +1045,6 @@ impl Studio {
         }
     }
 
-    /// The tools, snap settings and pane menu.
     fn playlist_bar(&mut self, ui: &Ui, bar: &mut TitleBar, d: &Pages) {
         bar.title("Playlist - Arrangement");
         let snap = self.fl.playlist.snap;
@@ -1340,8 +1231,6 @@ impl Studio {
         }
     }
 
-    /// The Playlist's parts in the window's body, with the scroll held to
-    /// the song and the last drop area.
     fn playlist_layout(&mut self, body: Rect, s: &Song, d: &Pages) -> View {
         let st = &mut self.fl.playlist;
         if st.zoom <= 0. {
@@ -1353,7 +1242,6 @@ impl Studio {
         st.track_h = st.track_h.clamp(TRACK_MIN, TRACK_MAX);
         let ppt = st.zoom / PPQ as f64;
         let left = body.left();
-        // Keep the name and controls usable and the timeline still when folding.
         let levels = d.view.tracks.iter().map(|t| t.depth).max().unwrap_or(0) as f32;
         let indent = if levels > 0. {
             FOLD.min(body.width() * 0.25 / levels)
@@ -1405,9 +1293,6 @@ impl Studio {
         }
     }
 
-    /// The clips in the order they draw: later ones over earlier ones, and
-    /// picked ones over the rest, as FL Studio brings the clip in focus to
-    /// the top.
     fn playlist_items(&self, d: &Pages) -> Vec<Item> {
         let rows = &self.fl.playlist.rows.number;
         let mut items: Vec<Item> = d
@@ -1439,7 +1324,6 @@ impl Studio {
         items
     }
 
-    /// The snap unit, or none while Alt is held.
     fn playlist_unit(&self, s: &Song, v: &View, alt: bool) -> Option<u64> {
         if alt {
             None
@@ -1451,13 +1335,10 @@ impl Studio {
         }
     }
 
-    /// The song position in ticks, as a marker or a clip there would take.
     fn position_tick(&self, d: &Pages) -> u64 {
         tick_of(d, self.position).round().max(0.) as u64
     }
 
-    /// Zooms the horizontal view to fit the active range (when `selection` and
-    /// a range exists) or the full song.
     fn playlist_zoom_fit(&mut self, s: &Song, d: &Pages, v: &View, selection: bool) {
         if v.grid.width() <= 0. {
             return;
@@ -1478,7 +1359,6 @@ impl Studio {
         self.fl.playlist.top = 0.;
     }
 
-    /// Zooms horizontally around the center of the visible grid.
     fn playlist_zoom_center(&mut self, v: &View, factor: f64) {
         if v.grid.width() <= 0. {
             return;
@@ -1491,8 +1371,6 @@ impl Studio {
         st.scroll = (tick - f64::from(center_x - v.grid.left()) / ppt).max(0.);
     }
 
-    /// The tracks with their clips: FL Studio's tools, the playhead and
-    /// whatever a drag is doing.
     fn playlist_grid(&mut self, ui: &mut Ui, s: &Song, d: &Pages, v: &View, items: &[Item]) {
         let response = ui.interact(
             v.grid,
@@ -1547,7 +1425,6 @@ impl Studio {
                 Color32::from_white_alpha(12),
             );
         }
-        // Keep the drop position visible below the last track too.
         let bottom = v.y(self.fl.playlist.rows.drop_area());
         if bottom < v.grid.bottom() {
             p.block(
@@ -1556,7 +1433,6 @@ impl Studio {
                 rgb(0x191c21),
             );
         }
-        // The clips, with what a drag does to them.
         let mut erased = BTreeSet::new();
         let mut moving = BTreeSet::new();
         let mut mute_preview: Option<(bool, BTreeSet<Pick>)> = None;
@@ -1605,7 +1481,6 @@ impl Studio {
         }
         self.playlist_gestures(ui, &response, s, d, v, items);
         self.playlist_ghosts(ui, &p, s, d, v, items);
-        // Visual drop target while OS audio files hover over the Playlist grid.
         if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
             let hover_at = crate::drop_point(ui.ctx()).or_else(|| ui.ctx().pointer_latest_pos());
             if let Some(at) = hover_at.filter(|q| v.grid.contains(*q)) {
@@ -1627,7 +1502,6 @@ impl Studio {
         for menu in menus {
             self.apply_clip_menu(d, menu);
         }
-        // Song position on the Playlist ruler.
         let x = v.x(tick_of(d, self.position));
         p.rule(pos2(x, v.grid.top()), pos2(x, v.grid.bottom()), ACCENT);
     }
@@ -1673,7 +1547,6 @@ impl Studio {
         }
     }
 
-    /// The grid lines in a band: bars, beats and steps, as many as fit.
     fn playlist_lines(&self, p: &Painter, s: &Song, v: &View, top: f32, bottom: f32) {
         let (bar, pulse) = (s.meter.bar(), s.meter.pulse());
         let first = (v.tick(v.grid.left()) / v.line as f64).floor() as u64;
@@ -1692,10 +1565,6 @@ impl Studio {
         }
     }
 
-    /// Draws a clip with its name in its color over a miniature of
-    /// its notes, or its sample's name over the waveform, see-through as
-    /// FL Studio draws overlapping clips. The menu icon at the top left
-    /// opens the clip's menu.
     #[allow(clippy::too_many_arguments)]
     fn playlist_clip(
         &mut self,
@@ -1868,7 +1737,6 @@ impl Studio {
         } else {
             p.outline(r, 2, fade(color, 0.6));
         }
-        // The clip's menu, from its icon, as in FL Studio.
         let icon = Rect::from_min_size(r.min, vec2(13., HEAD)).intersect(v.grid);
         if icon.width() < 6. || icon.height() < 6. {
             return None;
@@ -1959,7 +1827,6 @@ impl Studio {
         chosen
     }
 
-    /// Floating context menu opened by right-clicking a clip in Select tool.
     fn playlist_clip_context_menu(&mut self, ui: &Ui, d: &Pages) {
         let Some((pick, at, just_opened)) = self.fl.playlist.clip_menu.clone() else {
             return;
@@ -1987,7 +1854,6 @@ impl Studio {
         }
     }
 
-    /// Live slip delta in ticks during a `Drag::Slip` (0 when not slipping `pick`).
     fn live_slip_delta(&self, s: &Song, v: &View, pick: &Pick, alt: bool) -> i64 {
         let Some(Drag::Slip {
             picks, press, at, ..
@@ -1998,8 +1864,6 @@ impl Studio {
         if !picks.contains(pick) {
             return 0;
         }
-        // Dragging right slides content right (earlier content enters -> offset decreases);
-        // dragging left slides content left (later content enters -> offset increases).
         let raw = v.tick(press.x) - v.tick(at.x);
         match self.playlist_unit(s, v, alt) {
             Some(u) => (raw / u as f64).round() as i64 * u as i64,
@@ -2007,7 +1871,6 @@ impl Studio {
         }
     }
 
-    /// Auto-scrolls the grid when a drag nears or crosses its edges.
     fn playlist_autoscroll(&mut self, ui: &Ui, v: &View, at: Pos2) {
         let st = &mut self.fl.playlist;
         let mut scrolled = false;
@@ -2034,7 +1897,6 @@ impl Studio {
         }
     }
 
-    /// What a press, click or drag on the tracks does, by FL Studio's tool.
     fn playlist_gestures(
         &mut self,
         ui: &Ui,
@@ -2067,7 +1929,6 @@ impl Studio {
             )
         });
         let tool = self.fl.playlist.tool;
-        // Immediate press handling for Playback tool (`Y`) and Alt+right-click audition.
         if self.fl.playlist.drag.is_none()
             && (response.hovered() || response.is_pointer_button_down_on())
         {
@@ -2121,7 +1982,6 @@ impl Studio {
             }
             return;
         }
-        // Middle-click pan across time and tracks.
         if self.fl.playlist.drag.is_none() && middle_pressed {
             if let Some(at) = pointer.filter(|p| v.grid.contains(*p)) {
                 self.fl.playlist.drag = Some(Drag::Pan { last: at });
@@ -2195,8 +2055,6 @@ impl Studio {
                 (None, _) => format!("{track}   {}   {}", when(s.meter, tick), tool.name()),
             });
         }
-        // The grid is one widget. Two rapid clicks in different cells
-        // should still draw two clips.
         let double = (response.double_clicked() || response.triple_clicked())
             && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select)
             && !(mods.command || mods.ctrl)
@@ -2229,8 +2087,6 @@ impl Studio {
                 || tool == Tool::Select
                 || (matches!(tool, Tool::Draw | Tool::Paint) && under.is_some())
             {
-                // A click picks a clip (and its group), Shift adds or removes
-                // it, and a click on empty space lets go of every clip.
                 let mut picked = if mods.shift {
                     self.fl.playlist.selected.clone()
                 } else {
@@ -2311,7 +2167,6 @@ impl Studio {
                         let picks = self.expand_groups(d, [item.pick.clone()]);
                         self.playlist_delete(d, picks);
                     }
-                    // FL Studio lets go of every clip on a right click in empty space.
                     (_, None) => self.playlist_select(d, BTreeSet::new()),
                     _ => {}
                 }
@@ -2456,7 +2311,6 @@ impl Studio {
         }
     }
 
-    /// Follows the pointer with the drag on the tracks.
     fn playlist_drag_to(
         &mut self,
         s: &Song,
@@ -2479,7 +2333,6 @@ impl Studio {
             Some(Drag::Paint { to, .. }) => *to = v.tick(at.x),
             Some(Drag::Slice { to, .. }) | Some(Drag::Zoom { to, .. }) => *to = at,
             Some(Drag::Erase { hit, last }) | Some(Drag::Mute { hit, last, .. }) => {
-                // Every clip on the way, however fast the pointer went.
                 let from = *last;
                 let steps = ((at - from).length() / 3.).ceil().max(1.) as usize;
                 let mut touched = vec![];
@@ -2521,9 +2374,6 @@ impl Studio {
         }
     }
 
-    /// Where the clips of a move or copy land, with the pointer at `at`:
-    /// each clip's track and start in ticks. The clip under the press snaps
-    /// and the others keep their distance from it.
     #[allow(clippy::too_many_arguments)]
     fn playlist_landing(
         &self,
@@ -2564,7 +2414,6 @@ impl Studio {
             .collect()
     }
 
-    /// Computes resized spans for a `Drag::Resize` (returns `(item, new_start_tick, new_end_tick)`).
     #[allow(clippy::too_many_arguments)]
     fn playlist_resized(
         &self,
@@ -2628,7 +2477,6 @@ impl Studio {
             .collect()
     }
 
-    /// Computes every clip crossed by a slice drag and its snapped cut tick.
     fn slice_targets(
         &self,
         s: &Song,
@@ -2654,7 +2502,6 @@ impl Studio {
         out
     }
 
-    /// The edit a drag on the tracks makes when the button comes up.
     fn playlist_drop_drag(
         &mut self,
         s: &Song,
@@ -2958,8 +2805,6 @@ impl Studio {
         }
     }
 
-    /// Builds operations to slice a single clip at `cut_tick` (and delete its
-    /// shorter half when `delete_shorter` is true).
     fn build_slice_ops(
         &self,
         d: &Pages,
@@ -2986,7 +2831,6 @@ impl Studio {
                         "id": right_id
                     })])
                 } else if left_len < right_len {
-                    // Delete shorter left half -> trim left edge to cut_tick.
                     let new_len = c.length_override.map(|_| right_len);
                     Some(vec![json!({
                         "op": "trim_clip",
@@ -2996,7 +2840,6 @@ impl Studio {
                         "length": new_len
                     })])
                 } else {
-                    // Delete right half -> trim right edge to cut_tick.
                     Some(vec![json!({
                         "op": "trim_clip",
                         "clip": id,
@@ -3070,9 +2913,6 @@ impl Studio {
         }
     }
 
-    /// Draws what a drag would do: the clips where they would land, the
-    /// copies a paint would make, a new clip, resize ghost, slice cut line,
-    /// zoom box or lasso.
     fn playlist_ghosts(&self, ui: &Ui, p: &Painter, s: &Song, d: &Pages, v: &View, items: &[Item]) {
         let mods = ui.input(|i| i.modifiers);
         let alt = mods.alt;
@@ -3178,10 +3018,6 @@ impl Studio {
         }
     }
 
-    /// One edit from the operations a gesture asks for: the operation
-    /// itself for one, else one arrange of what each would do. Checked
-    /// against the shown score first, so a refusal explains itself and
-    /// never fails a save. True when it was queued.
     fn playlist_send(&mut self, d: &Pages, ops: Vec<Value>) -> bool {
         let op = match ops.len() {
             0 => return false,
@@ -3209,7 +3045,6 @@ impl Studio {
         }
     }
 
-    /// Deletes clips as one edit, and lets go of them.
     fn playlist_delete(&mut self, d: &Pages, picks: impl IntoIterator<Item = Pick>) {
         let picks: Vec<Pick> = picks.into_iter().collect();
         let ops = picks
@@ -3229,7 +3064,6 @@ impl Studio {
         }
     }
 
-    /// Mutes or unmutes a set of clips in one edit.
     fn playlist_mute_picks(
         &mut self,
         d: &Pages,
@@ -3263,7 +3097,6 @@ impl Studio {
         self.playlist_mute_picks(d, picks, mute);
     }
 
-    /// Groups (`group == true`) or ungroups (`group == false`) the selection.
     fn playlist_group(&mut self, d: &Pages, group: bool) {
         let picks = if group {
             self.fl.playlist.selected.clone()
@@ -3297,7 +3130,6 @@ impl Studio {
         );
     }
 
-    /// Join selected MIDI clips into one independent clip.
     fn playlist_merge(&mut self, d: &Pages) {
         let pats: Vec<String> = self
             .fl
@@ -3323,8 +3155,6 @@ impl Studio {
         }
     }
 
-    /// If the entire family is selected, the final clip is independent
-    /// already once all of the others have been unlinked.
     fn playlist_unlink(&mut self, d: &Pages) {
         let mut remaining = BTreeMap::new();
         for clip in &d.view.clips {
@@ -3348,7 +3178,6 @@ impl Studio {
         self.playlist_send(d, ops);
     }
 
-    /// Duplicate the selected phrase immediately after its end, as one edit.
     fn playlist_duplicate(&mut self, d: &Pages, linked: bool) {
         let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
         if picks.is_empty() || (linked && picks.iter().any(|p| matches!(p, Pick::Audio(_)))) {
@@ -3409,7 +3238,6 @@ impl Studio {
         }
     }
 
-    /// Copies selected clips into `self.fl.clipboard` (`Ctrl+C`).
     fn playlist_copy(&mut self, d: &Pages) {
         let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
         if picks.is_empty() {
@@ -3466,7 +3294,6 @@ impl Studio {
         }
     }
 
-    /// Cuts selected clips (`Ctrl+X`).
     fn playlist_cut(&mut self, d: &Pages) {
         let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
         if picks.is_empty() {
@@ -3476,7 +3303,6 @@ impl Studio {
         self.playlist_delete(d, picks);
     }
 
-    /// Pastes clips from `self.fl.clipboard` at the playhead (`Ctrl+V`).
     fn playlist_paste(&mut self, d: &Pages) {
         let clips = self.fl.clipboard.clips.clone();
         let audio = self.fl.clipboard.audio_clips.clone();
@@ -3580,7 +3406,6 @@ impl Studio {
         }
     }
 
-    /// Nudges selected clips left or right by `delta_ticks`.
     fn playlist_nudge(&mut self, d: &Pages, delta_ticks: i64) {
         let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
         if picks.is_empty() || delta_ticks == 0 {
@@ -3630,7 +3455,6 @@ impl Studio {
         self.playlist_send(d, ops);
     }
 
-    /// Select clips sharing the selected notes or audio take.
     fn playlist_select_by_source(&mut self, d: &Pages) {
         let mut pats = BTreeSet::new();
         let mut take_set = BTreeSet::new();
@@ -3663,8 +3487,6 @@ impl Studio {
         self.playlist_select(d, picked);
     }
 
-    /// Inserts blank timeline space matching `[ra, rb]` (`Ctrl+Ins`, or
-    /// `Ctrl+Alt+Ins` when `slice_first` is true).
     fn playlist_insert_space(&mut self, d: &Pages, ra: u64, rb: u64, slice_first: bool) {
         if ra >= rb {
             return;
@@ -3735,8 +3557,6 @@ impl Studio {
         self.playlist_send(d, ops);
     }
 
-    /// Deletes timeline space `[ra, rb]`, slicing/removing clips inside it and
-    /// shifting later clips and markers left (`Ctrl+Del`).
     fn playlist_delete_space(&mut self, d: &Pages, ra: u64, rb: u64) {
         if ra >= rb {
             return;
@@ -3861,9 +3681,6 @@ impl Studio {
         }
     }
 
-    /// Picks clips, and the first of them in time is what a request to the
-    /// agent is about. Letting go of them all gives a request back to the
-    /// whole song or the range, unless another window's pick has it.
     fn playlist_select(&mut self, d: &Pages, mut picked: BTreeSet<Pick>) {
         picked.retain(|pick| self.fl.playlist.rows.contains(d, pick));
         let first = picked
@@ -3903,7 +3720,6 @@ impl Studio {
         }
     }
 
-    /// Opens the modal Clip Properties dialog for an audio clip.
     fn open_audio_props(&mut self, d: &Pages, id: &str) {
         let Some(a) = d.view.audio.iter().find(|a| a.id == id) else {
             return;
@@ -3939,7 +3755,6 @@ impl Studio {
         });
     }
 
-    /// Draws and commits the modal Clip Properties dialog (`TPLCLIPPROPFORM`).
     fn playlist_clip_props(&mut self, ui: &Ui, d: &Pages) {
         let Some(mut props) = self.fl.playlist.props.take() else {
             return;
@@ -4221,14 +4036,11 @@ impl Studio {
         }
     }
 
-    /// Where rehearsals find a note of a clip's miniature. Outside tests it
-    /// does nothing.
     fn mini_probe(&mut self, _clip: &str, _event: &str, _at: Pos2) {
         #[cfg(test)]
         self.pages.probe(&format!("mini-{_clip}-{_event}"), _at);
     }
 
-    /// The name of a MIDI clip or audio take.
     fn pick_name(&self, d: &Pages, pick: &Pick) -> String {
         match pick {
             Pick::Midi(id) => clip_name(d, id),
@@ -4249,8 +4061,6 @@ impl Studio {
             .label(corner.center(), Align2::CENTER_CENTER, "Tracks", 13., QUIET);
         p.block(v.heads, 0, PANEL);
         p.rule(v.heads.right_top(), v.heads.right_bottom(), LINE);
-        // Join each member to the parent's arrow. Draw the guides behind
-        // the headers, including those that cross the viewport edge.
         let rows = &self.fl.playlist.rows;
         let left = v.heads.left() + 2. + if v.indent > 0. { FOLD } else { 0. };
         let guide = blend(PANEL, QUIET, 0.5);
@@ -4261,7 +4071,6 @@ impl Studio {
             let x = left + t.depth as f32 * v.indent;
             let y = v.y(i as u16 + 1) + v.track_h / 2.;
             let branch = x - v.indent - FOLD / 2.;
-            // A single vertical from the last direct child up to the bus.
             if drawn.insert(parent) {
                 let top = v.y(rows.number[parent]) + v.track_h / 2.;
                 p.rule(pos2(branch, top), pos2(branch, y), guide);
@@ -4522,8 +4331,6 @@ impl Studio {
         }
     }
 
-    /// A bus header takes a new last member. A gap lands before the
-    /// next visible row, counted in the full tree without the dragged block.
     fn playlist_header_drag(&mut self, ui: &Ui, d: &Pages, v: &View, p: &Painter) {
         let (pointer, released) =
             ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_released()));
@@ -4769,11 +4576,6 @@ impl Studio {
         }
     }
 
-    /// The ruler: bar numbers, the markers, the range and the
-    /// song position. A click or a drag moves the song position, Ctrl+drag
-    /// selects a range, a double-click or Ctrl+click clears it, and a
-    /// right-click moves the playhead without altering the range and offers
-    /// marker/space actions.
     fn playlist_ruler(&mut self, ui: &mut Ui, s: &Song, d: &Pages, v: &View) {
         let response = ui.interact(
             v.ruler,
@@ -4788,7 +4590,6 @@ impl Studio {
         );
         let marks = Rect::from_min_max(v.ruler.min, pos2(v.ruler.right(), numbers.top()));
         p.rule(v.ruler.left_bottom(), v.ruler.right_bottom(), LINE);
-        // Bar numbers, as many as fit, bold every four bars as in FL Studio.
         let bar = s.meter.bar();
         let every = spacing(s.meter, v.ppt, 26.).max(bar) / bar;
         let first = (v.tick(v.ruler.left()) / bar as f64).floor() as u64;
@@ -4814,7 +4615,6 @@ impl Studio {
                 }
             }
         }
-        // The range, during a Ctrl+drag the one it would make.
         let range = match &self.fl.playlist.drag {
             Some(Drag::Ruler {
                 range: true,
@@ -4834,8 +4634,6 @@ impl Studio {
             self.pages
                 .probe("playlist-range", pos2((a + b) / 2., numbers.center().y));
         }
-        // The markers. A click goes to one, a drag moves it and a right
-        // click renames or deletes it.
         let unit = self.playlist_unit(s, v, ui.input(|i| i.modifiers.alt));
         let mut marker_menu = None;
         let press = ui.input(|i| i.pointer.press_origin());
@@ -4890,7 +4688,6 @@ impl Studio {
                 });
             }
             if r.dragged() || r.drag_stopped() {
-                // It keeps where it was held, and lands on the nearest line.
                 if let (
                     Some(Drag::Marker {
                         tick, from, press, ..
@@ -4940,7 +4737,6 @@ impl Studio {
             }
             None => {}
         }
-        // The song position.
         let x = v.x(tick_of(d, self.position));
         p.add(Shape::convex_polygon(
             vec![
@@ -4952,8 +4748,6 @@ impl Studio {
             Stroke::NONE,
         ));
         self.pages.probe("playhead", pos2(x, numbers.center().y));
-        // Where the pointer puts the song position: on the nearest snap
-        // line, held to the last frame there can be.
         let (mods, pointer, press) = ui.input(|i| {
             (
                 i.modifiers,
@@ -4966,8 +4760,6 @@ impl Studio {
         if response.hovered() {
             self.hint("Click or drag to move the song position   Ctrl+drag selects a range   double-click clears it");
         }
-        // While the song plays, FL Studio moves the song position as the
-        // ruler is pressed, and the song follows the marker as it moves.
         if self.playing
             && !self.playing_file
             && !mods.command
@@ -4987,7 +4779,6 @@ impl Studio {
                 self.scrub(to);
             }
         }
-        // That press already moved it. Its release moves nothing.
         let following = matches!(self.fl.playlist.drag, Some(Drag::Ruler { live: true, .. }));
         if response.double_clicked()
             || response.triple_clicked()
@@ -5058,8 +4849,6 @@ impl Studio {
             }
         }
         if following {
-            // Each step of the pointer moves the playing song, and letting
-            // go leaves it playing from there.
             let down = ui.input(|i| i.pointer.primary_down());
             let mut step = None;
             if let (true, Some(at), Some(Drag::Ruler { to, .. })) =
@@ -5098,7 +4887,6 @@ impl Studio {
                 }
                 _ => None,
             };
-            // While stopped the playhead follows a plain drag.
             if let Some(to) = live.filter(|_| !self.playing) {
                 self.position = self.in_range(to);
             }
@@ -5111,7 +4899,6 @@ impl Studio {
                 if !range {
                     self.song_position(to);
                 } else if from != to {
-                    // The range is what a request to the agent is about.
                     self.set_range(Some([from.min(to), from.max(to)]));
                     self.focus(Focus::None);
                 }
@@ -5119,17 +4906,12 @@ impl Studio {
         }
     }
 
-    /// Moves the playing song to `to` as the ruler is pressed or dragged.
-    /// The playhead shows there before the move is heard.
     fn scrub(&mut self, to: u64) {
         let at = self.in_range(to);
         self.song_position(to);
         self.position = at;
     }
 
-    /// Clears the range and plays on through the whole song, as a
-    /// double-click on FL Studio's ruler does. Like a click on the ruler,
-    /// the new start takes over from one still being prepared.
     fn release_range(&mut self) {
         if !self.playing || self.playing_file {
             return self.set_range(None);
@@ -5142,7 +4924,6 @@ impl Studio {
         }
     }
 
-    /// A marker named as FL Studio numbers them, at a tick.
     fn playlist_marker(&mut self, d: &Pages, tick: u64) {
         let name = (1..)
             .map(|n| format!("Marker {n}"))
@@ -5153,9 +4934,6 @@ impl Studio {
         );
     }
 
-    /// FL Studio's scroll bars: time along the top, the tracks down the
-    /// right. Scrolling right keeps finding empty bars, up to the last
-    /// frame there can be.
     fn playlist_scrollbars(&mut self, ui: &mut Ui, s: &Song, d: &Pages, v: &View) {
         let p = ui.painter();
         let shown = f64::from(v.grid.width()) / v.ppt;
@@ -5214,9 +4992,6 @@ impl Studio {
         }
     }
 
-    /// The wheel scrolls the tracks, Shift+wheel scrolls time (or reorders
-    /// the hovered track over track headers), and Ctrl+wheel zooms time
-    /// around the pointer, as in FL Studio.
     fn playlist_wheel(&mut self, ui: &Ui, _s: &Song, d: &Pages, v: &View) {
         let (at, wheel, raw_wheel, zoom, shift) = ui.input(|i| {
             let shift = i.modifiers.shift
@@ -5237,7 +5012,6 @@ impl Studio {
         let Some(at) = at else {
             return;
         };
-        // Shift+wheel over track header reorders that track up/down.
         if shift && ui.rect_contains_pointer(v.heads) && raw_wheel != Vec2::ZERO {
             let dir = if raw_wheel.y != 0. {
                 raw_wheel.y
@@ -5269,9 +5043,6 @@ impl Studio {
         }
     }
 
-    /// The Playlist's own keys while it has focus: tools, clipboard, groups,
-    /// merge, duplicate, nudge, audio pitch/reverse, space insert/delete,
-    /// track reorder/clone, zoom presets and markers.
     fn playlist_keys(&mut self, ui: &Ui, bar: &TitleBar, s: &Song, d: &Pages, v: &View) {
         if !bar.focused()
             || self.editing_paused()
@@ -5304,16 +5075,13 @@ impl Studio {
         let cmd_alt: fn(Modifiers) -> bool = |m| (m.command || m.ctrl) && m.alt && !m.shift;
         let shift_alt: fn(Modifiers) -> bool = |m| m.shift && m.alt && !m.command && !m.ctrl;
 
-        // Tool hotkeys (P, B, D, T, S, C, E, Z, Y).
         if let Some(tool) = Tool::ALL.into_iter().find(|t| pressed(t.key(), plain)) {
             self.fl.playlist.tool = tool;
         }
-        // Delete selected clips (with groups).
         if pressed(Key::Delete, plain) && !self.fl.playlist.selected.is_empty() {
             let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
             self.playlist_delete(d, picks);
         }
-        // Audio clip quick actions: 9 reverse, 7 pitch -1st, 8 pitch +1st.
         if pressed(Key::Num9, plain) {
             let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
             let ops: Vec<Value> = picks
@@ -5337,7 +5105,6 @@ impl Studio {
                 .collect();
             self.playlist_send(d, ops);
         }
-        // Horizontal zoom: PgUp / PgDn and Shift+1..Shift+5.
         if pressed(Key::PageUp, plain) {
             self.playlist_zoom_center(v, 1.5);
         }
@@ -5355,7 +5122,6 @@ impl Studio {
         } else if pressed(Key::Num5, shift_only) {
             self.playlist_zoom_fit(s, d, v, true);
         }
-        // Selection operations: Ctrl+A, Esc, Shift+I, Shift+C.
         if pressed(Key::A, cmd_only) {
             let mut all = BTreeSet::new();
             all.extend(d.view.clips.iter().map(|c| Pick::Midi(c.id.clone())));
@@ -5412,13 +5178,12 @@ impl Studio {
         if pressed(Key::X, cmd_only) || cut_ev {
             self.playlist_cut(d);
         }
-        // Some platforms deliver the clipboard event without a Key event.
+        // EXTERNAL: Some platforms deliver the clipboard event without a Key event.
         let unlink =
             pressed(Key::V, cmd_shift) || (paste_ev && ui.input(|i| cmd_shift(i.modifiers)));
         if !unlink && (pressed(Key::V, cmd_only) || paste_ev) {
             self.playlist_paste(d);
         }
-        // Groups: Shift+G, Alt+G, Shift+Alt+G.
         if pressed(Key::G, shift_only) {
             self.playlist_group(d, true);
         }
@@ -5442,14 +5207,12 @@ impl Studio {
         if unlink {
             self.playlist_unlink(d);
         }
-        // Mute / Unmute selected clips: Alt+M / Shift+Alt+M.
         if pressed(Key::M, alt_only) {
             self.playlist_mute_selected(d, true);
         }
         if pressed(Key::M, shift_alt) {
             self.playlist_mute_selected(d, false);
         }
-        // Nudge selected clips by one snap step: Shift+Left / Shift+Right.
         if pressed(Key::ArrowLeft, shift_only) || pressed(Key::ArrowRight, shift_only) {
             let step = self.playlist_unit(s, v, false).unwrap_or(STEP) as i64;
             let delta = if pressed(Key::ArrowRight, shift_only) {
@@ -5459,7 +5222,6 @@ impl Studio {
             };
             self.playlist_nudge(d, delta);
         }
-        // Loop Selection and Ctrl+Enter both set the ruler range in frames.
         if pressed(Key::L, cmd_only) || pressed(Key::Enter, cmd_only) {
             let mut min_f = u64::MAX;
             let mut max_f = 0u64;
@@ -5483,7 +5245,6 @@ impl Studio {
                 self.set_range(Some([min_f, max_f]));
             }
         }
-        // Shift time selection (or seek bar): Ctrl+Left / Ctrl+Right.
         if pressed(Key::ArrowLeft, cmd_only) || pressed(Key::ArrowRight, cmd_only) {
             let forward = pressed(Key::ArrowRight, cmd_only);
             if let Some([a, b]) = self.range {
@@ -5513,7 +5274,6 @@ impl Studio {
                 self.song_position(f);
             }
         }
-        // Insert space (Ctrl+Ins), Slice & insert space (Ctrl+Alt+Ins), Delete space (Ctrl+Del).
         if pressed(Key::Insert, cmd_only) {
             if let Some([a, b]) = self.range {
                 self.playlist_insert_space(d, a, b, false);
@@ -5529,7 +5289,6 @@ impl Studio {
                 self.playlist_delete_space(d, a, b);
             }
         }
-        // Marker at playhead (or time selection start): Alt+T.
         if pressed(Key::T, alt_only) {
             let tick = self.range.map_or_else(
                 || self.position_tick(d),
@@ -5537,7 +5296,6 @@ impl Studio {
             );
             self.playlist_marker(d, tick);
         }
-        // Reorder selected track (Alt+Up / Alt+Down) and Clone track (Ctrl+Shift+B).
         if let Some(t) = d.view.tracks.iter().find(|t| t.id == self.fl.track) {
             if pressed(Key::ArrowUp, alt_only) || pressed(Key::ArrowDown, alt_only) {
                 self.playlist_move_track(d, t, pressed(Key::ArrowDown, alt_only));
@@ -5548,8 +5306,6 @@ impl Studio {
         }
     }
 
-    /// The name being typed for a marker or a clip. Enter renames, and
-    /// Esc or a click elsewhere leaves the name.
     fn playlist_rename(&mut self, ui: &Ui, d: &Pages) {
         let Some(mut rename) = self.fl.playlist.rename.take() else {
             return;
@@ -5608,7 +5364,6 @@ impl Studio {
         self.fl.playlist.refusal = Some((message, std::time::Instant::now()));
     }
 
-    /// A wrong-kind drop still reaches the Playlist to explain the refusal.
     pub(super) fn playlist_accepts_drop(&self, d: &Pages, item: &browser::Item, at: Pos2) -> bool {
         let v = &self.fl.playlist.view;
         match item {
@@ -5619,8 +5374,6 @@ impl Studio {
         }
     }
 
-    /// Both the browser and file manager use the same targets, snapping
-    /// and replacement rules.
     pub(super) fn playlist_load(&mut self, s: &Song, d: &Pages, item: browser::Item, at: Pos2) {
         use browser::Item as Load;
         let v = self.fl.playlist.view;
@@ -5669,8 +5422,6 @@ impl Studio {
         }
     }
 
-    /// Multiple files start on successive rows. Below the last row each
-    /// import creates its own track.
     pub(super) fn playlist_drop(
         &mut self,
         s: &Song,
@@ -5693,8 +5444,6 @@ impl Studio {
     }
 }
 
-/// A copy of an audio clip on a Playlist track from a frame, returning the
-/// new clip ID and its `arrange` op.
 fn audio_copy_with_id(
     d: &Pages,
     id: &str,
@@ -5717,8 +5466,6 @@ fn audio_copy_with_id(
     ))
 }
 
-/// An audio clip moved to another Playlist track, to another start frame
-/// keeping its length, or both, as `arrange` does it.
 fn audio_move(d: &Pages, id: &str, track: Option<&str>, start: Option<u64>) -> Option<Value> {
     let a = d.view.audio.iter().find(|a| a.id == id)?;
     let mut edits = vec![];
@@ -5733,22 +5480,17 @@ fn audio_move(d: &Pages, id: &str, track: Option<&str>, start: Option<u64>) -> O
 
 #[cfg(test)]
 impl Studio {
-    /// Where a tick on a Playlist track shows, at the middle of the track,
-    /// as last drawn.
     pub(crate) fn playlist_spot(&self, track: u16, tick: f64) -> Pos2 {
         let v = &self.fl.playlist.view;
         pos2(v.x(tick), v.y(track) + v.track_h / 2.)
     }
-    /// Where a tick shows on the ruler's bar numbers.
     pub(crate) fn playlist_ruler_spot(&self, tick: f64) -> Pos2 {
         let v = &self.fl.playlist.view;
         pos2(v.x(tick), v.ruler.bottom() - NUMBERS / 2.)
     }
-    /// The Playlist's tool and snap, by name.
     pub(crate) fn playlist_mode(&self) -> (&'static str, &'static str) {
         (self.fl.playlist.tool.name(), self.fl.playlist.snap.name())
     }
-    /// The picked clips, by ID.
     pub(crate) fn playlist_picked(&self) -> Vec<String> {
         self.fl
             .playlist
@@ -5759,16 +5501,12 @@ impl Studio {
             })
             .collect()
     }
-    /// Points per quarter note, and the tick at the grid's left edge.
     pub(crate) fn playlist_zoom(&self) -> (f64, f64) {
         (self.fl.playlist.zoom, self.fl.playlist.scroll)
     }
-    /// Whether Clip groups (`Shift+Alt+G`) are currently enabled.
     pub(crate) fn playlist_groups_enabled(&self) -> bool {
         self.fl.playlist.groups_enabled
     }
-    /// The text a rename field holds (inline or shared Rename & color dialog),
-    /// for a rehearsal to type.
     pub(crate) fn playlist_typing(&mut self) -> Option<&mut String> {
         if let Some(r) = &mut self.fl.playlist.rename {
             Some(&mut r.text)
@@ -5778,11 +5516,9 @@ impl Studio {
             None
         }
     }
-    /// Whether the Clip properties dialog is open.
     pub(crate) fn playlist_props_open(&self) -> bool {
         self.fl.playlist.props.is_some()
     }
-    /// Sets the numeric fields of an open audio Clip properties dialog for rehearsals.
     pub(crate) fn playlist_set_audio_props(
         &mut self,
         gain_db: f64,
@@ -5819,7 +5555,6 @@ mod tests {
         );
         assert_eq!(&spacings(meter(3, 4))[..5], [240, 480, 960, 2880, 5760]);
         assert_eq!(&spacings(meter(6, 8))[..5], [240, 480, 1440, 2880, 5760]);
-        // Line snap follows the finest lines at least eight points apart.
         assert_eq!(spacing(meter(4, 4), 12. / 960., GAP), 960);
         assert_eq!(spacing(meter(4, 4), 48. / 960., GAP), 240);
         assert_eq!(spacing(meter(4, 4), 1. / 960., GAP), 7680);
@@ -5828,7 +5563,6 @@ mod tests {
     #[test]
     fn a_click_snaps_into_its_cell_and_a_drag_to_the_nearest_line() {
         assert_eq!(floor(1919.4, Some(960)), 960);
-        // A point drawn on a line stays on it despite rounding.
         assert_eq!(floor(1919.7, Some(960)), 1920);
         assert_eq!(nearest(1440., Some(960)), 1920);
         assert_eq!(nearest(1439., Some(960)), 960);

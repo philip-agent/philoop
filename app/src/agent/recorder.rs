@@ -1,7 +1,3 @@
-//! Record the musician's audio note through the separate audio helper. Only a
-//! click on the microphone opens the input device. The note stays in a private
-//! temporary folder until the musician deletes it, opens another song or quits.
-//! A folder left by a crash goes at the next start.
 use philoop::note::{Folder, Note, NOTE_FOLDER, SECONDS};
 use philoop_engine::batch::session;
 use serde_json::{json, Value};
@@ -13,16 +9,12 @@ use std::{
     time::Instant,
 };
 
-/// One waveform bar covers this many milliseconds.
 const BAR_MS: u64 = 50;
 
-/// Where a take comes from.
 #[derive(Clone, Default)]
 pub enum Input {
-    /// The default microphone, opened by the audio helper.
     #[default]
     Microphone,
-    /// A file played in real time by a given helper, for device-free checks.
     #[cfg(test)]
     Rehearsal { helper: PathBuf, source: PathBuf },
 }
@@ -32,7 +24,6 @@ struct Take {
     path: PathBuf,
     channels: usize,
     rate: u32,
-    // Start of the WAV samples once the helper has written its header.
     data: Option<u64>,
     read: u64,
     peaks: Vec<f32>,
@@ -51,7 +42,6 @@ pub struct AudioNote {
     dir: Folder,
     pub note: Note,
     pub file: PathBuf,
-    // The original file's name, for audio attached from outside Philoop.
     pub name: Option<String>,
     peaks: Vec<f32>,
     state: State,
@@ -62,8 +52,6 @@ fn control(token: &str, action: &str, timeout: f64) -> anyhow::Result<Value> {
     session::run(&json!({"token":token,"control":action,"timeout":timeout}))
 }
 
-/// Ask the helper for the default input's own rate and width. Recording at
-/// these values never changes the device settings other programs rely on.
 fn microphone(helper: &Path) -> anyhow::Result<(Value, u32, usize)> {
     let found = session::run(&json!({"mode":"devices","binary":helper}))?;
     let inputs = found["inputs"].as_array().cloned().unwrap_or_default();
@@ -88,7 +76,6 @@ fn microphone(helper: &Path) -> anyhow::Result<(Value, u32, usize)> {
 
 fn start(input: Input, path: PathBuf, room: (usize, u32)) -> anyhow::Result<Take> {
     let token = format!("philoop-note-{}", uuid::Uuid::new_v4().simple());
-    // A crashed desktop closes the pipe, which ends the take.
     let mut request = json!({"token":token,"wait":false,"take":path,"stop_on_eof":true});
     let (rate, channels) = match input {
         Input::Microphone => {
@@ -116,7 +103,6 @@ fn start(input: Input, path: PathBuf, room: (usize, u32)) -> anyhow::Result<Take
             (wave.rate as u32, wave.channels)
         }
     };
-    // Leave room for the rest of the note at its existing rate.
     let (left, note_rate) = room;
     let frames = if note_rate == 0 {
         SECONDS * rate as u64
@@ -147,8 +133,6 @@ fn start(input: Input, path: PathBuf, room: (usize, u32)) -> anyhow::Result<Take
 }
 
 impl Take {
-    // The helper writes float samples, checkpointing its header about once a
-    // second. Read whole frames beyond the last checkpoint for live levels.
     fn level(&mut self) {
         let Ok(mut file) = fs::File::open(&self.path) else {
             return;
@@ -229,8 +213,6 @@ impl AudioNote {
         })
     }
 
-    /// Attach a copy of an audio file, mixed and limited like a recording.
-    /// Only reads the original.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let name = path
             .file_name()
@@ -255,8 +237,6 @@ impl AudioNote {
         Ok(copy)
     }
 
-    /// Start a take, or continue the note with another one. Device discovery
-    /// and startup run off the UI thread.
     pub fn record(&mut self, input: Input) -> Result<(), String> {
         if !matches!(self.state, State::Idle) {
             return Ok(());
@@ -285,7 +265,6 @@ impl AudioNote {
             State::Starting(_, stop) => *stop = true,
             State::Recording(take) if !take.stopping => {
                 take.stopping = true;
-                // Returns at once. The helper finalizes the take on its own.
                 let _ = control(&take.token, "stop", 0.);
             }
             _ => {}
@@ -306,7 +285,6 @@ impl AudioNote {
         }
     }
 
-    /// Seconds including the take in progress.
     pub fn seconds(&self) -> f64 {
         let take = match &self.state {
             State::Recording(t) => t.started.elapsed().as_secs_f64(),
@@ -315,7 +293,6 @@ impl AudioNote {
         (self.note.seconds() + take).min(SECONDS as f64)
     }
 
-    /// The bars to draw, oldest first, including any live take.
     pub fn bars(&self) -> Vec<f32> {
         let mut bars = self.peaks.clone();
         if let State::Recording(take) = &self.state {
@@ -324,7 +301,6 @@ impl AudioNote {
         bars
     }
 
-    /// Advance a take. Returns an error the musician should see.
     pub fn poll(&mut self) -> Option<String> {
         let state = std::mem::replace(&mut self.state, State::Idle);
         let (state, error) = match state {
@@ -352,7 +328,6 @@ impl AudioNote {
         error
     }
 
-    /// Stop now and wait for the helper, for example before switching takes.
     pub fn finish(&mut self) -> Option<String> {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Starting(worker, _) => match worker.join() {
@@ -376,10 +351,7 @@ impl AudioNote {
         self.finalize(&take.path, report)
     }
 
-    /// Add a finished take to the note with the helper's report, then delete
-    /// the take. A take with input glitches still keeps what it recorded.
     fn finalize(&mut self, take: &Path, report: anyhow::Result<Value>) -> Result<(), String> {
-        // A device error still leaves the finalized audio from before it.
         let kept = match &report {
             Ok(r) if !r.is_object() => Err(anyhow::anyhow!("The recording did not finish")),
             Ok(r) if r["frames"].as_u64() == Some(0) => Ok(false),
@@ -399,7 +371,6 @@ impl AudioNote {
         }
     }
 
-    /// Add a finished take. Reports whether it held any audio.
     fn keep(&mut self, take: &Path) -> anyhow::Result<bool> {
         let more = Note::read(take)?;
         if more.samples.is_empty() {
@@ -416,7 +387,6 @@ impl AudioNote {
 
 impl Drop for AudioNote {
     fn drop(&mut self) {
-        // Close the microphone before the folder and its take disappear.
         let _ = self.finish();
     }
 }
@@ -456,7 +426,6 @@ mod tests {
         assert_eq!(std::fs::read(&note.file).unwrap(), note.note.wav().unwrap());
         assert!(!note.bars().is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        // Attached audio never records.
         assert!(note.record(Input::Microphone).is_err() && !note.recording());
     }
 
@@ -494,12 +463,9 @@ mod tests {
         let expected = Note::read(&take).unwrap();
         let mut sidecar = take.clone().into_os_string();
         sidecar.push(".json");
-        // The helper's report for a whole take without gaps that lost some
-        // input in one device glitch.
         let report = json!({"requested_frames":4800,"frames":4800,"gaps":[],
             "input_xruns":1,"output_xruns":0,"complete":false});
         fs::write(&sidecar, report.to_string()).unwrap();
-        // A spoken note keeps its audio and shows no error.
         assert_eq!(note.finalize(&take, Ok(report)), Ok(()));
         assert_eq!(note.note, expected);
         assert_eq!(fs::read(&note.file).unwrap(), expected.wav().unwrap());
@@ -510,8 +476,6 @@ mod tests {
     fn the_next_start_deletes_notes_a_crash_left_but_keeps_live_ones() {
         const ROOT: &str = "PHILOOP_TEST_NOTE_ROOT";
         if let Some(root) = std::env::var_os(ROOT) {
-            // A desktop with a recorded note, in its own temporary folder.
-            // It quits when its input closes, unless it is killed first.
             let mut note = AudioNote::new().unwrap();
             let take = note.dir.path().join("take-1.wav");
             write(&take, 48000, 1, 4800);
@@ -557,12 +521,9 @@ mod tests {
         let orphan = notes().pop().unwrap();
         let mut live = start();
         let kept = notes().into_iter().find(|n| *n != orphan).unwrap();
-        // Killing a program runs none of its cleanup, as in a crash.
         crashed.kill().unwrap();
         crashed.wait().unwrap();
         assert!(orphan.join("note.wav").is_file());
-        // A note's name alone never makes a file or folder Philoop's, and a
-        // crashed note's files stay under another name.
         let unrelated = [
             root.join(format!("{NOTE_FOLDER}idea.wav")),
             root.join(format!("{NOTE_FOLDER}unlocked")).join("note.wav"),
@@ -577,7 +538,7 @@ mod tests {
             let file = file.unwrap();
             fs::copy(file.path(), copy.join(file.file_name())).unwrap();
         }
-        // The system frees a stopped program's locks soon after it ends.
+        // EXTERNAL: The system frees a stopped program's locks soon after it ends.
         let begin = Instant::now();
         while orphan.exists() {
             assert!(
@@ -596,7 +557,6 @@ mod tests {
         for child in [&crashed, &live] {
             assert!(root.join(format!("{}.ready", child.id())).is_file());
         }
-        // A Philoop that quits normally deletes its own notes.
         drop(live.stdin.take());
         assert!(live.wait().unwrap().success());
         assert!(!kept.exists());

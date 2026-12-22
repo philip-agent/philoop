@@ -1,4 +1,3 @@
-//! The path is the CLI argument. Fields belong in one JSON request.
 use serde_json::{json, Value};
 
 fn signatures(rows: &[(&str, &str, &str)]) -> Value {

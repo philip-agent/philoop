@@ -25,7 +25,7 @@ pub struct Clock {
 }
 
 impl Clock {
-    // Only the output thread publishes these ranges. Read after stream shutdown.
+    // SAFETY: Only the output thread publishes these ranges. Read after stream shutdown.
     fn missing(&self, first: u64, stop: u64) {
         if first == stop {
             return;
@@ -67,7 +67,7 @@ impl Input {
         let src = &data[..frames * self.channels];
         self.capture.push(src);
         if let Some(tx) = &mut self.monitor {
-            // Commit only complete frames. The consumer can only increase free space.
+            // SAFETY: Commit only complete frames. The consumer can only increase free space.
             let accepted = frames.min(tx.slots() / self.channels);
             for &x in &src[..accepted * self.channels] {
                 let _ = tx.push(x);
@@ -173,7 +173,6 @@ pub fn connect(
     let (tx, rx) = if let Some((tx, rx)) = effects {
         (Some(tx), Some(rx))
     } else if capture.is_some() && plan.output && (req.monitor_gain != 0.0 || graph.is_some()) {
-        // Independent of the disk queue. Never wait for a slow monitor.
         let (tx, rx) = RingBuffer::new(plan.channels * req.block * req.slots.min(8));
         (Some(tx), Some(rx))
     } else {

@@ -1,6 +1,4 @@
-//! Adapted from the item 136 independent offscreen review fixture.
 use super::*;
-// Test-only software playback of the actual offscreen egui meshes.
 pub(in crate::rehearsal) struct Film(
     pub(in crate::rehearsal) &'static str,
     pub(in crate::rehearsal) usize,
@@ -18,7 +16,6 @@ impl Film {
                 shape,
             })
         };
-        // A still without a caption shows the frame alone.
         if !label.is_empty() {
             add(Shape::rect_filled(
                 rect(0., 873., 1536., 40.),

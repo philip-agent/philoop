@@ -1,4 +1,3 @@
-//! One Rust authoring worker. Session gestures and Stop bypass it.
 use eframe::egui::Context;
 use serde::Deserialize;
 use serde_json::Value;
@@ -18,13 +17,9 @@ pub struct Song {
     #[serde(default)]
     pub saved_path: Option<PathBuf>,
     pub rate: u64,
-    /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
-    /// The song and eight empty bars after it, as Fit shows them. For the
-    /// Playlist window.
     #[allow(dead_code)]
     pub room: u64,
-    /// The last frame the timeline, playhead and ranges can reach.
     pub horizon: u64,
     pub bpm: String,
     #[serde(default)]
@@ -39,10 +34,7 @@ pub struct Song {
     pub pages: Option<Pages>,
 }
 
-/// Sixteenth-note grid lines at exact frames anywhere on the timeline,
-/// including the empty bars after the end, and the tempo map they follow.
 pub struct Grid(philoop_music::Clock, Value);
-// The sixteenth grid is for the Playlist and Piano roll windows.
 #[allow(dead_code)]
 impl Grid {
     #[cfg(test)]
@@ -53,22 +45,17 @@ impl Grid {
             tempo.clone(),
         ))
     }
-    /// The score's tempo map.
     pub fn tempo(&self) -> &Value {
         &self.1
     }
-    /// The frame at the same beat on another grid, so a position stays on
-    /// its bar when the tempo changes.
     pub fn follow(&self, frame: u64, next: &Grid) -> u64 {
         self.0.follow(frame, &next.0).unwrap_or(frame)
     }
-    /// The frame of sixteenth `i`.
     pub fn frame(&self, i: u64) -> u64 {
         self.0
             .position(&serde_json::json!({"beat":format!("{i}/4")}))
             .unwrap_or(u64::MAX)
     }
-    /// The last sixteenth at or before a frame.
     pub fn index(&self, frame: u64) -> u64 {
         let guess = self.0.display_beat(frame).unwrap_or_default() * 4.;
         let mut i = guess.max(0.) as u64;
@@ -80,7 +67,6 @@ impl Grid {
         }
         i
     }
-    /// The nearest line every `step` sixteenths, or the frame itself.
     pub fn snap(&self, frame: u64, step: usize) -> u64 {
         if step == 0 {
             return frame;
@@ -107,14 +93,11 @@ fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
         .map_err(serde::de::Error::custom)
 }
 
-/// The score projection shared by the Playlist, Piano roll and Mixer.
-/// The song's timeline tracks also hold the audio waveforms.
 #[derive(Deserialize)]
 #[serde(try_from = "PageProjection")]
 pub struct Pages {
     pub playlist: philoop_music::playlist::Playlist,
     pub clock: philoop_music::Clock,
-    /// The partial score the desktop previews an edit on.
     pub score: Value,
     pub view: philoop::PlaylistView,
 }
@@ -157,8 +140,6 @@ pub struct Region {
     pub end: u64,
 }
 
-/// A mixer strip of a Playlist song: Master, then tracks in Playlist order,
-/// with the notes and audio clips that play through it.
 #[derive(Default, Deserialize)]
 pub struct Track {
     pub id: String,
@@ -187,7 +168,6 @@ pub struct Note {
     pub velocity: i32,
 }
 
-/// An audio clip as the Playlist window draws it, with its waveform.
 #[derive(Deserialize)]
 #[allow(dead_code)]
 pub struct Clip {
@@ -375,7 +355,6 @@ pub struct Event {
     pub error: Option<String>,
     pub exported: bool,
     pub opened: bool,
-    /// The song opened from its last backup, so its changes are unsaved.
     pub reverted: bool,
     pub created: Vec<String>,
     pub receipt: Option<Value>,
@@ -385,14 +364,11 @@ pub struct Event {
     pub refresh: bool,
     #[serde(skip)]
     pub save_finished: bool,
-    // The answer to a message check, prepared or refused.
     #[serde(skip)]
     pub reviewed: bool,
     pub review: Option<Value>,
     pub reply: Option<String>,
-    // The harness's activity and standard error, kept apart from its reply.
     pub log: Option<String>,
-    // What a running harness is doing now.
     pub step: Option<String>,
     pub listening: Option<String>,
     pub started: bool,
@@ -476,9 +452,6 @@ impl Bridge {
         self.requested != self.received
     }
 
-    /// The authoring pipe replies to loads in order. Only expose a workspace
-    /// once its following requests have settled. A failed load leaves the worker
-    /// on the last successful workspace, so retain that exact reply.
     pub fn settle(&mut self, mut event: Event) -> Option<Event> {
         if event.completed {
             self.pending -= 1;
@@ -553,7 +526,6 @@ fn author(
             sent
         };
     loop {
-        // Check a running harness often enough for its reply to read as live.
         let wait = if harness.running() { 50 } else { 160 };
         match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
             Ok(cmd) => {

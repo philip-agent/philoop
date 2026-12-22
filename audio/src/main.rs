@@ -88,8 +88,6 @@ fn rehearse(
     Ok(())
 }
 
-// Drain a malformed command without growing memory with it. Keep protocol
-// errors separate from I/O failure so the next edit (or stop) still works.
 fn read_message(
     reader: &mut impl BufRead,
     limit: usize,
@@ -120,8 +118,8 @@ fn first_message(limit: usize) -> Result<String> {
 
 fn clap_monitor() -> Result<()> {
     use std::io::{stdin, stdout, BufReader};
-    // Keep private copies of the PCM pipes. Redirect both descriptors before
-    // loading any native library so a plugin's diagnostics never become audio.
+    // SAFETY: Keep private copies of the PCM pipes. Redirect both descriptors before
+    //   loading any native library so a plugin's diagnostics never become audio.
     #[cfg(unix)]
     let (source, sink, null) = {
         use std::os::fd::AsFd;
@@ -141,7 +139,7 @@ fn clap_monitor() -> Result<()> {
         )
     };
     // SAFETY: This is a new worker's single thread. No stdio references
-    // survive the redirection and all private pipes are independently owned.
+    //   survive the redirection and all private pipes are independently owned.
     unsafe {
         let fd = libc::open(null.as_ptr(), libc::O_RDWR);
         ensure!(fd >= 2, "cannot open null device");
@@ -153,7 +151,7 @@ fn clap_monitor() -> Result<()> {
             use windows_sys::Win32::System::Console::{
                 SetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
             };
-            // Also redirect DLLs using Win32 instead of the process C runtime.
+            // EXTERNAL: Also redirect DLLs using Win32 instead of the process C runtime.
             for (id, fd) in [(STD_INPUT_HANDLE, 0), (STD_OUTPUT_HANDLE, 1)] {
                 let handle = libc::get_osfhandle(fd);
                 ensure!(
@@ -175,7 +173,6 @@ fn commands(
     let mut input = std::io::stdin().lock();
     loop {
         let Ok(Some(line)) = read_message(&mut input, LINE_LIMIT) else {
-            // A bounded take normally outlives its host's pipe.
             if stop_on_eof {
                 stop.store(true, Relaxed);
             }
@@ -201,7 +198,6 @@ fn commands(
     }
 }
 
-/// The transport fields of a report, once both streams have closed.
 fn outcome(
     plan: &Plan,
     clock: &Clock,
@@ -213,7 +209,6 @@ fn outcome(
     let played = clock.played.load(Relaxed);
     let frames = take.map_or(played, |t| t.frames);
     let gaps = take.map(|t| t.gaps.as_slice()).unwrap_or_default();
-    // A device glitch can lose input the dry take cannot place.
     let input_xruns = clock.input_xruns.load(Relaxed);
     json!({
         "version":1, "mode":plan.req.mode, "rate":plan.rate,
@@ -237,14 +232,12 @@ fn run(req: Request) -> Result<String> {
     );
     let mut plan = Plan::prepare(req)?;
     let clock = Arc::new(Clock::default());
-    // Validate and allocate the graph before opening a take or any devices.
     let (graph, controller, stats) = if plan.req.graph.is_some() {
         let (graph, controller, stats) = control::prepare(&mut plan, &clock)?;
         (Some(graph), Some(controller), Some(stats))
     } else {
         (None, None, None)
     };
-    // Executables are explicit launch arguments, never selected by file data.
     let (mut effects, ports) = if plan.req.effects.is_some() {
         let mut args = std::env::args_os().skip(2);
         let (worker, ports) = match args.next().as_deref().and_then(|v| v.to_str()) {
@@ -295,7 +288,6 @@ fn run(req: Request) -> Result<String> {
         _ => unreachable!(),
     };
     finished.store(true, Relaxed);
-    // All capture handles have been dropped, including on a device error.
     let saved = writer.map(record::Writer::finish).transpose();
     let mut report = outcome(&plan, &clock, &saved, result.is_err(), stop.load(Relaxed));
     if let Some(stats) = stats {
@@ -345,7 +337,6 @@ fn execute() -> Result<String> {
             })?;
             stream.play()?;
             receiver.ready();
-            // Closing the parent's lifetime pipe also terminates orphaned streams.
             let closed = Arc::new(AtomicBool::new(false));
             let eof = closed.clone();
             std::thread::spawn(move || {
@@ -369,16 +360,12 @@ fn execute() -> Result<String> {
         Some("devices") => Ok(device::devices()?.to_string()),
         #[cfg(not(feature = "devices"))]
         Some("devices") => bail!("built without audio device support"),
-        // A replay contains both the initial graph and the applied journal.
         Some("process") => Ok(process::process(&first_message(4 * LINE_LIMIT)?)?.to_string()),
         Some("run") => {
             let req = serde_json::from_str(&first_message(LINE_LIMIT)?)?;
             run(req)
         }
         Some("plugin-probe") => {
-            // Bounded disposable probe worker used by PluginCatalog::scan_with_worker.
-            // Wait for EOF on stdin so the parent's job object / rlimits are active
-            // before loading any third-party dynamic library.
             let mut sink = Vec::new();
             let _ = std::io::stdin().read_to_end(&mut sink);
             let mut args = std::env::args_os().skip(2);
@@ -422,7 +409,6 @@ fn an_input_glitch_leaves_a_whole_take_incomplete() -> Result<()> {
         "mode":"record","take":dir.path().join("take.wav"),"rate":48000,"channels":1,"frames":48000,
         "output_channels":2,"monitor_gain":0,"backing_gain":1,"block":256,"slots":128
     }))?)?;
-    // Every frame the device delivered reached the disk.
     let saved = Ok(Some(record::Summary {
         frames: 48000,
         gaps: vec![],

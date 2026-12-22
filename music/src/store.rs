@@ -1,4 +1,3 @@
-//! One writer and follower per session. Never touch SQLite on the control thread.
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
@@ -20,8 +19,6 @@ pub struct Group {
 }
 #[derive(Default)]
 pub struct History {
-    // The latest competing write per literal score object. Unknown structure
-    // fences every older operation, even if a later edit restores the value.
     fence: u64,
     touched: BTreeMap<(String, String), u64>,
     solo: u64,
@@ -40,9 +37,6 @@ fn soloed(tracks: &Value) -> BTreeSet<String> {
         .collect()
 }
 impl History {
-    // Compare solo membership at transaction boundaries. A whole-row
-    // replacement may preserve a solo, clear it, or create an ordinary
-    // backing track. A missing flag and an explicit false sound the same.
     fn apply_solos(&mut self, edits: &[Value]) -> bool {
         let mut before = BTreeMap::new();
         for e in edits {
@@ -51,7 +45,6 @@ impl History {
                 continue;
             }
             let Some(key) = p[1].as_str() else {
-                // A structural replacement already fences all older groups.
                 self.soloed = soloed(&e["value"]);
                 continue;
             };
@@ -174,9 +167,9 @@ struct Db {
     generation: u64,
 }
 
-// SQLite's read-only connection can observe a rollback journal during
-// the short interval in which a peer releases its lock. Retry just that
-// read on this background worker. Never retry a write or a stale token.
+// EXTERNAL: SQLite's read-only connection can observe a rollback journal during
+//   the short interval in which a peer releases its lock. Retry just that
+//   read on this background worker. Never retry a write or a stale token.
 pub(crate) fn needs_rollback(e: &anyhow::Error) -> bool {
     e.downcast_ref::<rusqlite::Error>()
         .and_then(|err| err.sqlite_error())
@@ -226,8 +219,8 @@ pub(crate) const SCHEMA: &str = "philoop.workspace/1";
 pub(crate) const APP_ID: u32 = u32::from_be_bytes(*b"PHLP");
 pub(crate) const VERSION: u32 = 1;
 
-// Even a read-only SQLite connection can create WAL sidecars. Inspect the
-// file first, without asking SQLite to interpret a foreign journal.
+// EXTERNAL: Even a read-only SQLite connection can create WAL sidecars. Inspect the
+//   file first, without asking SQLite to interpret a foreign journal.
 pub(crate) fn check_header(path: &Path) -> Result<()> {
     use std::io::Read;
     for suffix in ["-wal", "-shm"] {
@@ -251,7 +244,6 @@ pub(crate) fn check_header(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// Recheck after opening and when reading the head under the transaction.
 pub(crate) fn check_schema(db: &Connection, name: &str) -> Result<()> {
     let pragma =
         |key: &str| db.query_row(&format!("PRAGMA {name}.{key}"), [], |r| r.get::<_, u32>(0));
@@ -273,8 +265,6 @@ pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
 
 fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
     let mut h = History::default();
-    // Seed replay from the original checkpoint, not today's cursor. Only
-    // extract solo IDs on this cold path, even for a very large initial score.
     let mut initial = db.prepare(
         "SELECT t.key FROM history h, json_each(h.score,'$.tracks') t
         WHERE h.position=0 AND json_extract(t.value,'$.solo')=1",
@@ -338,8 +328,6 @@ impl Db {
             self.identity.is_empty() || self.identity == identity,
             "workspace replaced"
         );
-        // Other writers may advance the head during expensive verification.
-        // Keep the imported token and follow its suffix, never relabel the snapshot.
         let imported = data["token"]
             .as_str()
             .and_then(|s| s.strip_prefix(&format!("{identity}.")))
@@ -403,8 +391,6 @@ impl Db {
             ensure!(checked == *edits, "take inverse changed");
         }
         let encoded = serde_json::to_string(edits)?;
-        // Targeted Undo/Redo are conditional inverse edits. Never move the
-        // global cursor backwards over another editor's disjoint operation.
         tx.execute("DELETE FROM history WHERE position>?", [cursor])?;
         let position = cursor + 1;
         ensure!(
@@ -518,8 +504,6 @@ impl Db {
         loop {
             let event = match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(Work::Reload(seq)) => {
-                    // A structural reset can already be in flight. Avoid
-                    // invalidating edits made against that verified snapshot.
                     if verified >= seq {
                         continue;
                     }
@@ -574,8 +558,6 @@ pub struct Store {
 }
 impl Drop for Store {
     fn drop(&mut self) {
-        // Closing is a cold operation. Drain released writes and close SQLite
-        // before callers move, reopen or remove a workspace.
         self.tx.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -590,7 +572,6 @@ impl Store {
     }
     pub fn reload(&self, sequence: u64) {
         if let Some(tx) = &self.tx {
-            // If the thread has exited, it has already reported a fatal error.
             let _ = tx.send(Work::Reload(sequence));
         }
     }
@@ -607,9 +588,6 @@ impl Store {
         }
         Ok(Value::Null)
     }
-    // Called only at a file-only client command boundary. A successful
-    // commit may precede its channel notification. Admit precisely the
-    // current writer's matching prefix, never intervening peer changes.
     pub fn monitor_head(
         &self,
         pending: &std::collections::VecDeque<crate::Pending>,

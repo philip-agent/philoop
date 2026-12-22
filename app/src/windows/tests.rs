@@ -1,18 +1,11 @@
-//! Synthetic pointer and key input to a bare egui context, as the desktop
-//! sends it, with a placeholder body in each window. A stand-in for the OS
-//! gives detached windows their own windows: it runs each viewport's pass
-//! with the input waiting for that window and does what egui asks of it.
 use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// The toolbar's height in these tests.
 const TOP: f32 = 66.;
-/// Where the inside of the main window sits on screen.
 const ROOT_AT: Vec2 = vec2(160., 90.);
-/// Two monitors side by side, each with a taskbar along its bottom.
 const MONITORS: [Rect; 2] = [
     Rect {
         min: pos2(0., 0.),
@@ -32,14 +25,9 @@ struct Rig {
     modifiers: Modifiers,
     time: f64,
     shown: Shown,
-    /// Every menu arrow click so far.
     menus: Vec<(Win, Rect)>,
-    /// A text field in the Bass instrument, while set.
     text: Option<String>,
-    /// The OS of the detached windows, and whether the main window has
-    /// keyboard focus.
     os: Rc<RefCell<Os>>,
-    /// Files dropped on the main window in the next frame.
     files: Vec<DroppedFile>,
 }
 
@@ -50,7 +38,6 @@ impl Rig {
     fn with(windows: Windows) -> Self {
         Self::build(windows, false)
     }
-    /// Detached windows get OS windows, and the main window has focus.
     fn detached() -> Self {
         Self::detached_with(plugins())
     }
@@ -77,7 +64,6 @@ impl Rig {
             os,
             files: vec![],
         };
-        // Egui sizes a new area in its first frame and shows it in the next.
         rig.idle();
         rig.idle();
         rig
@@ -142,7 +128,6 @@ impl Rig {
         self.frame(taps(key, self.modifiers));
     }
     fn button(&mut self, at: Pos2, pressed: bool) {
-        // A press activates the main window, where the OS is played.
         if pressed && self.os.borrow().main.is_some() {
             self.os.borrow_mut().focus(ViewportId::ROOT);
         }
@@ -157,7 +142,6 @@ impl Rig {
             },
         ]);
     }
-    /// A click, then a pause so egui never joins it to the next one.
     fn click(&mut self, at: Pos2) {
         self.button(at, true);
         self.button(at, false);
@@ -169,8 +153,6 @@ impl Rig {
         }
         self.time += 1.;
     }
-    /// Presses and moves, by way of a detour so even a short move counts
-    /// as a drag.
     fn hold(&mut self, from: Pos2, to: Pos2) {
         self.frame(vec![Event::PointerMoved(from)]);
         self.button(from, true);
@@ -189,8 +171,6 @@ impl Rig {
     fn focused(&self) -> Option<Win> {
         self.windows.focused().cloned()
     }
-    /// The open windows in the workspace back to front, as egui stacks
-    /// them. Ours agree.
     fn stack(&self) -> Vec<Win> {
         let ours = self.windows.in_workspace();
         let layers: Vec<LayerId> = self.ctx.memory(|m| m.layer_ids().collect());
@@ -201,18 +181,14 @@ impl Rig {
         assert_eq!(egui, ours);
         ours
     }
-    /// A point on a window's title bar, `x` in from its left.
     fn title(&self, win: &Win, x: f32) -> Pos2 {
         let r = self.rect(win);
         pos2(r.left() + x, r.top() + BAR / 2.)
     }
-    /// A title bar button, counting from the right: close is 0.
     fn button_at(&self, win: &Win, n: usize) -> Pos2 {
         let r = self.rect(win);
         pos2(r.right() - 18. - 24. * n as f32, r.top() + BAR / 2.)
     }
-    /// The Detached checkbox in the open window menu, which egui shows a
-    /// frame after it opens.
     fn detached_item(&mut self) -> Pos2 {
         self.idle();
         self.ctx
@@ -221,14 +197,11 @@ impl Rig {
             .center()
     }
 
-    /// Detaches a window and waits out its OS window's first frame, which
-    /// egui spends sizing it.
     fn detach(&mut self, win: &Win) {
         self.windows.detach(win);
         self.idle();
         self.idle();
     }
-    /// A detached window's OS window as it is now.
     fn native(&self, win: &Win) -> Native {
         self.os
             .borrow()
@@ -240,13 +213,10 @@ impl Rig {
     fn has_native(&self, win: &Win) -> bool {
         self.os.borrow().natives.contains_key(&win.viewport())
     }
-    /// What egui asked of a detached window's OS window since last asked
-    /// here.
     fn commands(&self, win: &Win) -> Vec<ViewportCommand> {
         let mut os = self.os.borrow_mut();
         std::mem::take(&mut os.natives.get_mut(&win.viewport()).unwrap().commands)
     }
-    /// The musician changes a detached window's OS window, for a frame.
     fn os_does(&mut self, win: &Win, change: impl FnOnce(&mut Native)) {
         change(
             self.os
@@ -257,8 +227,6 @@ impl Rig {
         );
         self.idle();
     }
-    /// Gives an OS window keyboard focus, the main window's for None, as
-    /// a click there does, for a frame.
     fn os_focus(&mut self, win: Option<&Win>) {
         self.idle();
         self.os
@@ -266,8 +234,6 @@ impl Rig {
             .focus(win.map_or(ViewportId::ROOT, Win::viewport));
         self.idle();
     }
-    /// Input to a detached window's OS window, in its own points, in a
-    /// frame.
     fn frame_in(&mut self, win: &Win, events: Vec<Event>) {
         self.os
             .borrow_mut()
@@ -279,7 +245,6 @@ impl Rig {
         self.idle();
     }
     fn button_in(&mut self, win: &Win, at: Pos2, pressed: bool) {
-        // A press activates the OS window under it.
         if pressed {
             self.os.borrow_mut().focus(win.viewport());
         }
@@ -321,30 +286,22 @@ impl Rig {
         let modifiers = self.modifiers;
         self.frame_in(win, taps(key, modifiers));
     }
-    /// A title bar button of a detached window, in its own points,
-    /// counting from the right: close is 0.
     fn button_of(&self, win: &Win, n: usize) -> Pos2 {
         let w = self.native(win).rect.width();
         pos2(w - 18. - 24. * n as f32, BAR / 2.)
     }
 }
 
-/// The OS of the detached windows: each viewport's window, and the main
-/// window's keyboard focus.
 #[derive(Default)]
 struct Os {
     natives: HashMap<ViewportId, Native>,
-    /// Each OS window's title as it was made, in order.
     made: Vec<String>,
-    /// Whether the main window has keyboard focus, if known.
     main: Option<bool>,
     time: f64,
     modifiers: Modifiers,
 }
 
 impl Os {
-    /// Does what a frame asked of each OS window, as eframe does after
-    /// it, and closes those egui no longer shows.
     fn apply(&mut self, output: &FullOutput) {
         self.natives
             .retain(|id, _| output.viewport_output.contains_key(id));
@@ -359,7 +316,6 @@ impl Os {
             }
         }
     }
-    /// Gives an OS window keyboard focus, from all the others.
     fn focus(&mut self, id: ViewportId) {
         self.main = Some(id == ViewportId::ROOT);
         for (other, native) in &mut self.natives {
@@ -368,24 +324,18 @@ impl Os {
     }
 }
 
-/// A detached window's OS window, without decorations, so its outer and
-/// inner rects are one.
 #[derive(Clone)]
 struct Native {
     title: String,
     builder: ViewportBuilder,
     rect: Rect,
-    /// What a maximized window restores to, as Windows keeps it.
     normal: Rect,
     maximized: bool,
     focused: bool,
     min: Vec2,
-    /// Input for its next pass.
     events: Vec<Event>,
     files: Vec<DroppedFile>,
-    /// The musician pressed Alt+F4 there.
     closing: bool,
-    /// Every command egui gave it.
     commands: Vec<ViewportCommand>,
 }
 
@@ -413,7 +363,6 @@ impl Native {
         }
         native
     }
-    /// Fills the work area of its monitor, or restores.
     fn maximize(&mut self, on: bool) {
         if on && !self.maximized {
             self.normal = self.rect;
@@ -423,8 +372,6 @@ impl Native {
         }
         self.maximized = on;
     }
-    /// Does what egui asks, as Windows does. Moves and resizes the musician
-    /// starts are the OS's own, so they wait for the test to make them.
     fn command(&mut self, command: &ViewportCommand) {
         self.commands.push(command.clone());
         match command {
@@ -442,7 +389,6 @@ impl Native {
             _ => {}
         }
     }
-    /// What egui hears of it before its pass.
     fn info(&self, closing: bool) -> ViewportInfo {
         ViewportInfo {
             parent: Some(ViewportId::ROOT),
@@ -463,8 +409,6 @@ impl Native {
     }
 }
 
-/// The work area, a monitor but its taskbar, nearest a point: what the OS
-/// maximizes a window there to.
 fn work(at: Pos2) -> Rect {
     let m = MONITORS
         .iter()
@@ -476,8 +420,6 @@ fn work(at: Pos2) -> Rect {
     Rect::from_min_max(m.min, m.max - vec2(0., TASKBAR))
 }
 
-/// Lets the context make OS windows, played by `os`: each viewport's pass
-/// runs at once with the input waiting for its window, as eframe's does.
 fn play(ctx: &Context, os: &Rc<RefCell<Os>>) {
     ctx.set_embed_viewports(false);
     let os = os.clone();
@@ -526,7 +468,6 @@ fn taps(key: Key, modifiers: Modifiers) -> Vec<Event> {
         .to_vec()
 }
 
-/// The keys pressed in these events, with their modifiers.
 fn pressed(events: &[Event]) -> Vec<(Key, Modifiers)> {
     events
         .iter()
@@ -542,7 +483,6 @@ fn pressed(events: &[Event]) -> Vec<(Key, Modifiers)> {
         .collect()
 }
 
-/// The effect adds its own menu item. Bass has a focusable widget.
 fn body(win: &Win, ui: &mut Ui, bar: &mut TitleBar, text: &mut Option<String>) {
     bar.title(win.name());
     let tools = [ph::SLIDERS_HORIZONTAL];
@@ -572,8 +512,6 @@ fn body(win: &Win, ui: &mut Ui, bar: &mut TitleBar, text: &mut Option<String>) {
     }
 }
 
-/// Writes the frame as RGB when PHILOOP_TRACE_DIR is set, with the pointer
-/// marked. Adapted from the rasterizer in rehearsal/pages/motion.rs.
 fn film(rig: &mut Rig, name: &str) {
     let Some(folder) = std::env::var_os("PHILOOP_TRACE_DIR") else {
         return;
@@ -661,7 +599,6 @@ fn ids() -> [Win; 3] {
     [bass(), echo(), lead()]
 }
 
-/// Three overlapping plugins with exposed corners for pointer tests.
 fn plugins() -> Windows {
     let mut w = Windows::default();
     for (win, r) in ids().into_iter().zip([
@@ -702,10 +639,8 @@ fn a_click_anywhere_in_a_window_raises_and_focuses_it() {
     let effect = rig.rect(&echo());
     rig.click(pos2(effect.right() - 30., effect.top() + 60.));
     assert_eq!(rig.stack(), [lead(), bass(), echo()]);
-    // The empty workspace takes no focus.
     rig.click(pos2(1., 300.));
     assert_eq!(rig.focused(), Some(echo()));
-    // Nothing moved.
     assert_eq!(ids().map(|w| rig.rect(&w)), before);
 }
 
@@ -718,7 +653,6 @@ fn drag_a_title_bar_to_move_a_window_but_not_from_its_buttons_or_tools() {
     let synth = synth.translate(vec2(-100., 40.));
     assert_eq!(rig.rect(&lead()), synth);
     assert!(rig.shown.changed);
-    // The menu arrow, a tool, minimize and close.
     for x in [17., 42., synth.width() - 42., synth.width() - 18.] {
         let at = rig.title(&lead(), x);
         rig.drag(at, at + vec2(-80., 60.));
@@ -736,7 +670,6 @@ fn moving_snaps_to_the_workspace_and_to_other_windows_unless_alt_is_held() {
     rig.windows.open(&lead());
     rig.idle();
     let synth = rig.rect(&lead());
-    // Left 5 points from the workspace's edge, it lands on the edge.
     let at = rig.title(&lead(), 300.);
     rig.drag(at, at - vec2(synth.left() - 5., 0.));
     assert_eq!(rig.rect(&lead()), synth.translate(vec2(-synth.left(), 0.)));
@@ -745,7 +678,6 @@ fn moving_snaps_to_the_workspace_and_to_other_windows_unless_alt_is_held() {
     rig.drag(at, at + vec2(5., 0.));
     assert_eq!(rig.rect(&lead()).left(), 5.);
     rig.modifiers = Modifiers::NONE;
-    // Move an Instrument window alongside the Lead instrument and snap their edges.
     let win = Win::Instrument("keys".into());
     rig.windows.open(&win);
     rig.windows.place_mut(&win).unwrap().rect = rect(0.68, 0.15, 0.25, 0.42);
@@ -767,7 +699,6 @@ fn resize_from_an_edge_or_a_corner_down_to_the_minimum_size() {
     let mut rig = Rig::new();
     let synth = rig.rect(&lead());
     let y = synth.center().y;
-    // Short of the Echo effect's right edge, which a right edge would snap to.
     rig.drag(pos2(synth.right() - 2., y), pos2(synth.right() + 38., y));
     let wider = Rect::from_min_max(synth.min, synth.max + vec2(40., 0.));
     assert_eq!(rig.rect(&lead()), wider);
@@ -775,7 +706,6 @@ fn resize_from_an_edge_or_a_corner_down_to_the_minimum_size() {
     rig.drag(corner, corner - vec2(50., 30.));
     let smaller = Rect::from_min_max(wider.min, wider.max - vec2(50., 30.));
     assert_eq!(rig.rect(&lead()), smaller);
-    // Far past the minimum, the left and top edges stop there.
     rig.drag(pos2(smaller.left() + 2., y), pos2(1500., y));
     let r = rig.rect(&lead());
     rig.drag(pos2(r.center().x, r.top() + 2.), pos2(r.center().x, 950.));
@@ -784,7 +714,6 @@ fn resize_from_an_edge_or_a_corner_down_to_the_minimum_size() {
         rig.rect(&lead()),
         Rect::from_min_max(smaller.max - min, smaller.max)
     );
-    // And the right edge stops at the workspace's.
     let r = rig.rect(&lead());
     rig.drag(
         pos2(r.right() - 2., r.center().y),
@@ -806,16 +735,13 @@ fn minimize_leaves_the_title_bar_under_the_old_top_right_corner() {
     );
     assert_eq!(rig.rect(&bass()), bar);
     assert_eq!(rig.focused(), Some(bass()));
-    // Minimize again restores it, in front.
     rig.click(rig.button_at(&bass(), 1));
     assert_eq!(rig.rect(&bass()), instrument);
     assert_eq!(rig.windows.state(&bass()), Some(State::Normal));
     assert_eq!(rig.stack().last(), Some(&bass()));
-    // So does a double click on the bar.
     rig.click(rig.button_at(&bass(), 1));
     rig.double_click(rig.title(&bass(), 120.));
     assert_eq!(rig.rect(&bass()), instrument);
-    // A bar moved while minimized takes the window's top-right corner.
     rig.click(rig.button_at(&bass(), 1));
     let at = rig.title(&bass(), 120.);
     rig.drag(at, at - vec2(300., 100.));
@@ -876,8 +802,8 @@ fn f12_closes_every_window() {
 #[test]
 fn windows_raised_together_settle_in_order_a_frame_each() {
     let mut rig = Rig::new();
-    // Egui keeps its own order among layers raised in the same frame, and
-    // puts a new one last.
+    // EXTERNAL: Egui keeps its own order among layers raised in the same frame, and
+    //   puts a new one last.
     for win in [bass(), echo()] {
         rig.windows.open(&win);
     }
@@ -908,8 +834,6 @@ fn text_fields_and_dialogs_keep_their_keys() {
     };
     rig.windows.keys(&rig.ctx, &mut raw);
     assert_eq!(raw.events.len(), 2);
-    // Out of the field, F12 is the window manager's again. It leaves the
-    // release.
     rig.key(Key::Escape);
     assert!(!rig.ctx.wants_keyboard_input());
     rig.windows.keys(&rig.ctx, &mut raw);
@@ -918,7 +842,6 @@ fn text_fields_and_dialogs_keep_their_keys() {
     rig.windows = plugins();
     rig.windows.raise(&echo());
     rig.idle();
-    // Other chords stay with the app.
     let mut raw = RawInput {
         events: taps(Key::F9, Modifiers::CTRL),
         ..Default::default()
@@ -927,13 +850,11 @@ fn text_fields_and_dialogs_keep_their_keys() {
     assert_eq!(raw.events.len(), 2);
     rig.idle();
     assert_eq!(rig.stack().last(), Some(&echo()));
-    // While a dialog is open, windows take no keys and no clicks.
     rig.windows.paused = true;
     rig.key(Key::F12);
     rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
     assert_eq!(rig.stack().len(), 3);
     assert_eq!(rig.focused(), Some(echo()));
-    // Egui takes a frame to let the pointer back in.
     rig.windows.paused = false;
     rig.idle();
     rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
@@ -985,7 +906,6 @@ fn the_layout_round_trips_through_settings_and_survives_bad_values() {
         assert_eq!(copy.windows.state(&win), rig.windows.state(&win));
         assert_eq!(copy.rect(&win), rig.rect(&win), "{win:?}");
     }
-    // A damaged or hand-edited layout is data. Out of range comes back in.
     let bad = serde_json::json!({"windows": [
         {"win": {"Instrument":"Bass"}, "open": true, "state": "Maximized", "rect": [2.0, -1.0, 0.5, 1e39],
             "restore": "Minimized", "bar": [9.0, -3.0]},
@@ -1032,10 +952,8 @@ fn an_instrument_window_minimizes_but_never_maximizes() {
     rig.double_click(rig.title(&kick, 150.));
     rig.idle();
     assert_eq!(rig.rect(&kick), r);
-    // Its buttons are minimize and close.
     rig.click(rig.button_at(&kick, 1));
     assert_eq!(rig.windows.state(&kick), Some(State::Minimized));
-    // A second Instrument window cascades from the first.
     let pad = Win::Instrument("Pad".into());
     rig.windows.open(&pad);
     rig.idle();
@@ -1060,7 +978,6 @@ fn film_the_windows() {
     rig.frame(vec![Event::PointerGone]);
     film(&mut rig, "windows-minimized");
     rig.click(rig.button_at(&bass(), 1));
-    // The Instrument window in mid-drag, snapped to the Lead instrument.
     let win = Win::Instrument("Keys".into());
     rig.windows.open(&win);
     rig.idle();
@@ -1077,7 +994,6 @@ fn film_the_windows() {
 #[test]
 fn every_window_menu_ends_with_detached() {
     let mut rig = Rig::new();
-    // The Echo effect's own item comes first.
     rig.click(rig.title(&echo(), 17.));
     let snap = rig
         .ctx
@@ -1085,8 +1001,6 @@ fn every_window_menu_ends_with_detached() {
         .unwrap();
     assert!(rig.detached_item().y > snap.bottom());
     rig.key(Key::Escape);
-    // A window whose content adds nothing has Detached alone, under its
-    // arrow.
     let instrument = rig.rect(&bass());
     rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
     rig.ctx
@@ -1095,7 +1009,6 @@ fn every_window_menu_ends_with_detached() {
     rig.click(arrow);
     let item = rig.detached_item();
     assert!(item.y > arrow.y && item.y < arrow.y + 60., "{item:?}");
-    // A click elsewhere closes it, and the window stays in the workspace.
     rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
     rig.ctx
         .data_mut(|d| d.remove::<Rect>(Id::new("detached-item")));
@@ -1118,33 +1031,24 @@ fn detached_keeps_its_place_on_screen_and_unchecked_comes_back_inside_the_worksp
     assert!(rig.windows.is_detached(&bass()));
     assert!(rig.shown.changed);
     rig.idle();
-    // Its own OS window, at the same rect on screen, has FL's title bar
-    // and no other: no frame and no taskbar button.
     let native = rig.native(&bass());
     assert_eq!(native.rect, instrument.translate(ROOT_AT));
     assert_eq!(native.builder.decorations, Some(false));
     assert_eq!(native.builder.taskbar, Some(false));
     assert_eq!(native.builder.min_inner_size, Some(bass().min_size()));
     assert_eq!(native.title, "Bass - Instrument - Philoop");
-    // It had focus, and its OS window took it.
     assert!(native.focused);
     assert_eq!(rig.os.borrow().main, Some(false));
     assert_eq!(rig.focused(), Some(bass()));
-    // The workspace no longer draws it.
     assert_eq!(rig.stack(), [echo(), lead()]);
-    // The musician moves it, half off the main window.
     let moved = native.rect.translate(vec2(700., 200.));
     rig.os_does(&bass(), |n| n.rect = moved);
     assert_eq!(rig.rect(&bass()), moved.translate(-ROOT_AT));
-    // Its menu opens in its own OS window, and closes when the musician
-    // goes back to the main window.
     let menu = |rig: &Rig| rig.ctx.memory(|m| m.is_popup_open(bass().menu()));
     rig.click_in(&bass(), pos2(17., BAR / 2.));
     assert!(menu(&rig));
     rig.os_focus(None);
     assert!(!menu(&rig));
-    // Unchecked there, it comes back where it is on screen, moved inside
-    // the workspace.
     rig.click_in(&bass(), pos2(17., BAR / 2.));
     let item = rig.detached_item();
     rig.click_in(&bass(), item);
@@ -1163,11 +1067,9 @@ fn dragging_a_detached_title_bar_hands_the_move_to_the_os() {
     let mut rig = Rig::detached();
     rig.detach(&lead());
     rig.commands(&lead());
-    // The OS moves the window from there, to any monitor.
     let at = pos2(300., BAR / 2.);
     rig.drag_in(&lead(), at, at + vec2(400., 120.));
     assert_eq!(rig.commands(&lead()), [ViewportCommand::StartDrag]);
-    // Not from the menu arrow, a tool or a button.
     let w = rig.native(&lead()).rect.width();
     for x in [17., 42., w - 18., w - 42.] {
         let at = pos2(x, BAR / 2.);
@@ -1176,7 +1078,6 @@ fn dragging_a_detached_title_bar_hands_the_move_to_the_os() {
     }
     assert_eq!(rig.windows.state(&lead()), Some(State::Normal));
     assert!(rig.windows.is_visible(&lead()));
-    // A maximized one stays put.
     rig.os_does(&lead(), |n| n.maximize(true));
     rig.idle();
     rig.commands(&lead());
@@ -1208,7 +1109,6 @@ fn edges_and_corners_of_a_detached_window_hand_the_resize_to_the_os() {
             "{direction:?}"
         );
     }
-    // Minimized or maximized, it does not resize.
     let resizes = |commands: Vec<ViewportCommand>| {
         commands
             .iter()
@@ -1250,13 +1150,10 @@ fn minimize_collapses_a_detached_window_to_its_title_bar_and_back() {
     rig.idle();
     let bar = Rect::from_min_size(before.right_top() - vec2(MINI, 0.), vec2(MINI, BAR));
     assert_eq!(rig.native(&bass()).rect, bar);
-    // The same button restores it.
     rig.click_in(&bass(), rig.button_of(&bass(), 1));
     rig.idle();
     assert_eq!(rig.native(&bass()).rect, before);
     assert_eq!(rig.windows.state(&bass()), Some(State::Normal));
-    // A bar the musician moved takes the window's top-right corner along,
-    // and a double click on it restores too.
     rig.click_in(&bass(), rig.button_of(&bass(), 1));
     rig.idle();
     rig.os_does(&bass(), |n| n.rect = n.rect.translate(vec2(-300., 120.)));
@@ -1278,7 +1175,6 @@ fn close_hides_a_detached_window_which_comes_back_detached() {
     assert!(rig.windows.is_detached(&bass()));
     rig.idle();
     assert!(!rig.has_native(&bass()));
-    // Open shows it again in its own OS window, as it was, with focus.
     rig.windows.open(&bass());
     rig.idle();
     assert_eq!(rig.native(&bass()).rect, at);
@@ -1287,7 +1183,6 @@ fn close_hides_a_detached_window_which_comes_back_detached() {
         rig.os.borrow().made,
         ["Bass - Instrument - Philoop", "Bass - Instrument - Philoop"]
     );
-    // Alt+F4 there hides it too.
     rig.os_does(&bass(), |n| n.closing = true);
     assert!(!rig.windows.is_visible(&bass()));
     assert!(rig.windows.is_detached(&bass()));
@@ -1318,10 +1213,8 @@ fn other_keys_typed_in_a_detached_window_reach_the_callers_shortcuts() {
         rig.key_in(&bass(), key);
         assert_eq!(pressed(&rig.shown.keys), [(key, Modifiers::NONE)]);
     }
-    // The main window's keys stay in its own input.
     rig.key(Key::Space);
     assert!(rig.shown.keys.is_empty());
-    // A text field there keeps every key.
     rig.text = Some(String::new());
     rig.idle();
     rig.click_in(&bass(), pos2(100., BAR + 30.));
@@ -1337,29 +1230,23 @@ fn other_keys_typed_in_a_detached_window_reach_the_callers_shortcuts() {
 fn the_window_whose_os_window_has_keyboard_focus_is_focused() {
     let mut rig = Rig::detached();
     rig.detach(&bass());
-    // Detached without focus, its OS window leaves the main window focused.
     assert_eq!(rig.focused(), Some(lead()));
     assert!(!rig.native(&bass()).focused);
-    // The musician clicks into it, and back into the main window, where
-    // the window on top has focus.
     rig.os_focus(Some(&bass()));
     assert_eq!(rig.shown.focused, Some(bass()));
     rig.os_focus(None);
     assert_eq!(rig.shown.focused, Some(lead()));
-    // Raising the plugin gives its OS window focus.
     rig.windows.open(&bass());
     rig.idle();
     assert_eq!(rig.focused(), Some(bass()));
     assert!(rig.native(&bass()).focused);
     assert_eq!(rig.os.borrow().main, Some(false));
-    rig.idle(); // The detached viewport reports the OS focus change.
-                // Giving a pane focus returns keyboard input to the main window.
+    rig.idle();
     rig.windows.blur();
     rig.idle();
     assert_eq!(rig.focused(), None);
     assert_eq!(rig.os.borrow().main, Some(true));
     assert!(!rig.native(&bass()).focused);
-    // In another program, Philoop takes no focus.
     rig.os
         .borrow_mut()
         .focus(ViewportId::from_hash_of("another program"));
@@ -1380,7 +1267,6 @@ fn files_dropped_on_a_window_reach_the_caller_with_it() {
         path: Some("kick.wav".into()),
         ..Default::default()
     };
-    // On the detached Echo effect, where the pointer is.
     rig.os
         .borrow_mut()
         .natives
@@ -1395,7 +1281,6 @@ fn files_dropped_on_a_window_reach_the_caller_with_it() {
     assert_eq!(dropped.win, echo());
     assert_eq!(dropped.files, std::slice::from_ref(&wav));
     assert_eq!(dropped.at, Some(pos2(120., 300.)));
-    // On the Lead instrument in the workspace.
     let roll = rig.rect(&lead());
     rig.files.push(wav.clone());
     rig.frame(vec![Event::PointerMoved(roll.center())]);
@@ -1404,7 +1289,6 @@ fn files_dropped_on_a_window_reach_the_caller_with_it() {
     };
     assert_eq!(dropped.win, lead());
     assert_eq!(dropped.at, Some(roll.center()));
-    // Off the windows, the main window keeps it.
     rig.files.push(wav);
     rig.frame(vec![Event::PointerMoved(pos2(300., 20.))]);
     assert!(rig.shown.dropped.is_empty());
@@ -1420,7 +1304,6 @@ fn the_layout_round_trips_with_detached_windows() {
     rig.os_does(&lead(), |n| n.maximize(true));
     rig.windows.minimize(&bass());
     rig.idle();
-    // The musician put the Echo effect on the second monitor.
     let effect = rig.native(&echo()).rect.translate(vec2(1920., 0.));
     rig.os_does(&echo(), |n| n.rect = effect);
     rig.idle();
@@ -1444,7 +1327,6 @@ fn the_layout_round_trips_with_detached_windows() {
         .iter()
         .all(|w| w.get("detached").is_some()));
     let natives: Vec<Native> = detached.iter().map(|w| rig.native(w)).collect();
-    // Another OS makes each window again as it was.
     let copy = Rig::detached_with(serde_json::from_value(json.clone()).unwrap());
     assert_eq!(serde_json::to_value(&copy.windows).unwrap(), json);
     for (win, native) in detached.iter().zip(natives) {
@@ -1454,7 +1336,6 @@ fn the_layout_round_trips_with_detached_windows() {
         assert_eq!(made.rect, native.rect, "{win:?}");
         assert_eq!(made.maximized, native.maximized, "{win:?}");
     }
-    // A detached rect that is not whole comes back in the workspace.
     let bad = serde_json::json!({"windows": [
         {"win": {"Instrument":"Bass"}, "open": true, "state": "Normal", "rect": [0.0, 0.5, 1.0, 1.0],
             "restore": "Normal", "bar": null,
@@ -1475,7 +1356,6 @@ fn a_detached_window_whose_monitor_is_gone_comes_back_on_screen() {
             "detached": {"rect": [2000.0, 100.0, 3000.0, 900.0], "bar": null}}
     ]});
     let mut windows: Windows = serde_json::from_value(layout).unwrap();
-    // The Bass instrument was on a third monitor, which is gone.
     windows.screens = MONITORS.to_vec();
     let rig = Rig::detached_with(windows);
     let instrument = rig.native(&bass()).rect;
@@ -1484,12 +1364,10 @@ fn a_detached_window_whose_monitor_is_gone_comes_back_on_screen() {
         "{instrument:?}"
     );
     assert_eq!(instrument.size(), vec2(800., 400.));
-    // A window on a monitor still there stays put.
     assert_eq!(
         rig.native(&echo()).rect,
         Rect::from_min_max(pos2(2000., 100.), pos2(3000., 900.))
     );
-    // It saves where it came back.
     let json = serde_json::to_value(&rig.windows).unwrap();
     let saved = json["windows"]
         .as_array()
@@ -1516,7 +1394,6 @@ fn reattaching_a_plugin_restores_its_size_inside_the_workspace() {
     for win in &detached {
         rig.detach(win);
     }
-    // One went to the second monitor, and one is maximized.
     let far = rig.native(&echo()).rect.translate(vec2(1920., 0.));
     rig.os_does(&echo(), |n| n.rect = far);
     rig.os_does(&lead(), |n| n.maximize(true));
@@ -1524,7 +1401,6 @@ fn reattaching_a_plugin_restores_its_size_inside_the_workspace() {
     for win in &detached {
         rig.windows.attach(win);
     }
-    // Egui raises the three a frame each.
     rig.idle();
     rig.idle();
     rig.idle();
@@ -1541,7 +1417,7 @@ fn reattaching_a_plugin_restores_its_size_inside_the_workspace() {
 
 #[test]
 fn without_viewports_a_detached_window_stays_in_the_workspace() {
-    // Egui embeds viewports by default, as where a backend has none.
+    // EXTERNAL: Egui embeds viewports by default, as where a backend has none.
     let mut rig = Rig::new();
     let instrument = rig.rect(&bass());
     rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
@@ -1553,8 +1429,6 @@ fn without_viewports_a_detached_window_stays_in_the_workspace() {
     assert_eq!(output.viewport_output.len(), 1);
     assert_eq!(rig.rect(&bass()), instrument);
     assert_eq!(rig.stack().last(), Some(&bass()));
-    // It moves and hides as any window in the workspace. Alt keeps its
-    // left edge from snapping to the workspace's.
     let at = rig.title(&bass(), 300.);
     rig.modifiers = Modifiers::ALT;
     rig.drag(at, at - vec2(0., 50.));
@@ -1567,13 +1441,11 @@ fn without_viewports_a_detached_window_stays_in_the_workspace() {
     rig.windows.open(&bass());
     rig.idle();
     assert_eq!(rig.rect(&bass()), moved);
-    // Unchecked, it stays where it is.
     rig.click(rig.title(&bass(), 17.));
     let item = rig.detached_item();
     rig.click(item);
     assert!(!rig.windows.is_detached(&bass()));
     assert_eq!(rig.rect(&bass()), moved);
-    // Without a renderer, egui embeds the viewport too.
     let mut bare = Rig::new();
     bare.ctx.set_embed_viewports(false);
     let instrument = bare.rect(&bass());

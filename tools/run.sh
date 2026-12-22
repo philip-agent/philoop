@@ -1,11 +1,4 @@
 #!/bin/sh
-# Run one build or test command line for an agent: tools/run.sh "<command line>".
-# On Windows, Git Bash runs the line inside run.ps1's job, which ends every
-# process the line starts when the run ends, is stopped or loses its caller.
-# Elsewhere the line runs at lower priority. Stop a run by stopping the task
-# that started it, never by process name: every worktree runs the same cargo,
-# rustc and test programs. Plain sh starts this script, so Git Bash adds no
-# helper of its own between it and its caller.
 [ "$#" -eq 1 ] || { echo 'Usage: tools/run.sh "<command line>"' >&2; exit 2; }
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 if [ -e /proc/self/winpid ]; then

@@ -1,4 +1,3 @@
-//! Batch execution of the same compiled graph and sample clock used by Live.
 use crate::{control, plan::Audio};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -46,7 +45,6 @@ pub fn process(line: &str) -> Result<Value> {
         rate > 0 && rate.checked_mul(4 * channels as u32).is_some(),
         "invalid WAV byte rate"
     );
-    // The 512 MiB decoded limit also keeps the output within classic RIFF.
     ensure!(
         frames > 0 && frames <= (128 * 1024 * 1024) / channels as u64,
         "empty output or over 512 MiB decoded"
@@ -138,7 +136,7 @@ mod tests {
             process(&request.to_string()).unwrap(),
             json!({"rate":48000,"frames":2,"channels":2})
         );
-        assert!(process(&request.to_string()).is_err()); // Never overwrite a source.
+        assert!(process(&request.to_string()).is_err());
         let mut patch = json!({
             "graph":{"nodes":{"x":{"op":"input","channel":1},"y":{"op":"backing","channel":0},
                               "z":{"op":"sub","a":"y","b":"x"}},"outputs":["z","x"]},

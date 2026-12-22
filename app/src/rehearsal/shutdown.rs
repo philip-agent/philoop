@@ -26,7 +26,6 @@ fn stop_on_space_stays_silent_until_a_fresh_physical_press() {
     assert_eq!(d.pull(128)[0][0], 0.25);
     d.frame(vec![space(true, true)]);
     assert!(d.app.playing);
-    // Losing focus can also lose the release. A fresh press must still work.
     d.frame(vec![Input::WindowFocused(false)]);
     d.frame(vec![Input::WindowFocused(true)]);
     d.frame(vec![space(true, false)]);
@@ -66,7 +65,6 @@ fn repeated_space_down_cannot_restart_a_queued_play() {
     d.frame(vec![space(true, true)]);
     assert!(!d.app.playing);
     resume.send(()).unwrap();
-    // The Play that Stop overtook never starts.
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.frame(vec![space(false, false)]);
     d.space();
@@ -78,8 +76,6 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
     const ROOT: &str = "PHILOOP_TEST_CLOSE_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let mut d = Desktop::open_in("0", Output::Manual, tempfile::tempdir_in(parent).unwrap());
-        // Master's fader, held, moves to 0.32 and lets go just as the
-        // window is closed.
         d.grab();
         d.ride("backing", 0.125);
         d.ride("backing", 0.32);
@@ -93,7 +89,6 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         assert!(d.draw_frame(vec![], true));
         resume.send(()).unwrap();
         d.saved();
-        // Now the gesture is settled in the working copy, so Close asks to save.
         assert!(d.draw_frame(vec![], true));
         assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
         (0..3).for_each(|_| d.frame(vec![]));
@@ -103,7 +98,6 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         let _ = d.dir.keep();
         return;
     }
-    // End the actual test process before opening an independent reader.
     let parent = tempfile::tempdir().unwrap();
     let mut child = bridge::background_command(std::env::current_exe().unwrap());
     let status = child
@@ -152,9 +146,6 @@ fn accepted_export_and_section_survive_process_exit() {
         d.app
             .send(json!({"op":"section","span":[123,456],"name":"Return"}));
         assert!(d.draw_frame(vec![], true) || !d.app.bridge.unsettled());
-        // The section reaches the desktop as the session follower's update
-        // and the refresh it starts. Until the song shows it, Close waits
-        // and Save asks to wait.
         d.wait(|a| {
             !a.exporting
                 && !a.pending()

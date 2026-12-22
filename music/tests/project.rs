@@ -1,4 +1,3 @@
-//! Native workspace and exact playback/export proof. No device or Python.
 use anyhow::{ensure, Result};
 use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
@@ -170,7 +169,6 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
         f.write_sample(if i == 0 { 16384i16 } else { 0 })?;
     }
     f.finalize()?;
-    // Two decimal spellings of one JS Number straddle the rounding boundary.
     let exact: Value = serde_json::from_str("0.0088124999999999992")?;
     let js = json!(0.0088125);
     assert_eq!(exact.as_f64(), js.as_f64());
@@ -244,7 +242,6 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
         json!({"path":["tracks","clicks","gain"],"value":0.25}),
     )?;
     check(&mut s, &exact, 211)?;
-    // The unchanged endpoint of a genuinely different span is still exact.
     commit(&mut s, "shorten", span(&js, 212))?;
     check(&mut s, &exact, 211)?;
     let boundary = json!("141/16000");
@@ -325,8 +322,6 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
         &db,
         json!({"op":"undo","actor":"a","expected":next["token"]}),
     )?;
-    // Simulate missing archived media after an Undo.
-    // Only a fresh explicit reactivation may retain the returned bytes.
     rusqlite::Connection::open(&db)?.execute("DELETE FROM evidence", [])?;
     let prior = project(
         &db,
@@ -401,7 +396,6 @@ fn timing_controls() -> Result<()> {
 fn empty_philoop_graph_identity() -> Result<()> {
     let d = tempfile::tempdir()?;
     let v = project(&d.path().join("w.phlp"), json!({"op":"create"}))?;
-    // An empty song is one bar long.
     assert_eq!(v["frames"], 96000);
     assert_eq!(
         v["project_sha256"],
@@ -480,8 +474,6 @@ fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
     let expected = std::fs::read(&path)?;
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE workspace SET cursor=888; UPDATE evidence SET data=randomblob(length(data))")?;
-    // A small page cache only encourages a spill. Flush dirty pages while
-    // the transaction is still open so the copied pair needs real rollback.
     db.cache_flush()?;
     let hot = dir.path().join("hot.phlp");
     let log = dir.path().join("hot.phlp-journal");

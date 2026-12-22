@@ -1,5 +1,3 @@
-//! Cold project operations. Compilation, input checks and auditions precede
-//! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
 mod asset_lock;
 mod follow;
@@ -75,9 +73,6 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
             .as_array()
             .filter(|p| !p.is_empty() && p.iter().all(Value::is_string))
             .context("invalid edit path")?;
-        // Playlist maps are optional until the first row. Materialize just
-        // that collection, so the inverse removes it again on Undo. Never
-        // fabricate a missing instrument, clip or event for a field edit.
         if score["playlist"].is_object() && e.get("value").is_some() {
             let kind = path[0].as_str().unwrap();
             if (path.len() == 2 || (path.len() == 3 && kind == "tracks" && path[1] == "backing"))
@@ -100,9 +95,6 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 }
             }
         }
-        // Master is always there, but its row only once a field differs
-        // from its default. Writing any field a track row holds makes the
-        // row, and the score's checks refuse one Master cannot hold.
         if path.len() == 3
             && path[0] == "tracks"
             && path[1] == "backing"
@@ -130,10 +122,10 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
     Ok(())
 }
 
-// Decimal beat arithmetic integrates exact digits. A JSON Number client may
-// return a different spelling of the same binary64 float. If a field will
-// be omitted from history, its replacement must not reach the score. Recurse
-// even into a changed span so editing one endpoint preserves the other.
+// EXTERNAL: Decimal beat arithmetic integrates exact digits. A JSON Number client may
+//   return a different spelling of the same binary64 float. If a field will
+//   be omitted from history, its replacement must not reach the score. Recurse
+//   even into a changed span so editing one endpoint preserves the other.
 fn preserve_numbers(before: &Value, after: &mut Value) {
     match (before, after) {
         (Value::Object(old), Value::Object(new)) => {
@@ -157,13 +149,8 @@ fn preserve_numbers(before: &Value, after: &mut Value) {
     }
 }
 
-// Compute the same net fields as a cold transaction on just the touched
-// rows. A control gesture needs only its parameter map, never module bytes.
 pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     if edits.iter().any(crate::score::routing) {
-        // A monitor can bypass or reconnect one existing patch. Derive the
-        // same parking slot as the graph editor. Never trust caller-supplied
-        // bypass metadata, even on a private audition.
         let e = &edits[0];
         let track = e["path"][1].as_str().context("Expected track")?;
         ensure!(
@@ -227,8 +214,6 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
     gesture_receipt(before, edits)
 }
 
-// A rollback log must run in reverse execution order. A receipt describes
-// the resulting score, independently of the order controls were touched.
 fn gesture_receipt(before: Value, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut next = before.clone();
     apply(&mut next, edits)?;
@@ -236,11 +221,6 @@ fn gesture_receipt(before: Value, edits: &[Value]) -> Result<(Vec<Value>, Vec<Va
     Ok((difference(&before, &next), difference(&next, &before)))
 }
 
-// Log what actually changed, including implicit parents. Followers must be
-// able to replay this list on the unmodified score. Preserve whole processor
-// changes as a unit, but keep ordinary control edits incremental. Existing
-// playlist rows are independently editable down to each hit's fields. New
-// or deleted rows retain their whole identity for conflict checks.
 pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
     fn visit(old: &Value, new: &Value, path: &mut Vec<String>, edits: &mut Vec<Value>) {
         let keys = old
@@ -271,10 +251,6 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 3 => processor && key == "params",
                 _ => false,
             };
-            // The optional panel collection carries no musical identity of
-            // its own. Record the first and last instruments as rows too.
-            // A final deletion follows the rows to replay an omitted map
-            // exactly, including in projects which distinguish it from {}.
             let panels = path.len() == 2 && path[0] == "playlist" && key == "panels";
             if panels && b.is_none() && old[key].is_object() {
                 visit(&old[key], &json!({}), path, edits);
@@ -411,7 +387,6 @@ pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;
     let (mut v, _, base) = read_base(&path, 0)?;
     import(&mut v, &root(&path)?)?;
-    // A live session moves the end itself and needs the same floor.
     v["floor"] = json!(crate::length::floor(&base["project"])?);
     Ok(v)
 }
@@ -546,7 +521,9 @@ pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE, no deletion
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
     let file = options.open(name)?;
     file.try_lock()
@@ -615,7 +592,6 @@ pub fn save_snapshot(
     };
     check_target()?;
 
-    // Take a consistent point-in-time snapshot into a private temporary folder.
     let stage_dir = tempfile::tempdir()?;
     let snap = stage_dir.path().join("snapshot.phlp");
     {
@@ -623,8 +599,6 @@ pub fn save_snapshot(
         db.execute("VACUUM INTO ?1", [snap.to_str().context("snapshot path")?])?;
     }
 
-    // Verify the snapshot and read every pinned asset it knows about.
-    // Keep the folder guard outside the closure so rollback is protected too.
     let mut assets = None;
     let mut created_files = vec![];
     let mut created_dirs: Vec<PathBuf> = vec![];
@@ -635,11 +609,9 @@ pub fn save_snapshot(
             admission::verify(&tx, 0)?;
             let pins = evidence::pins(&tx)?;
             let pins = object(&pins)?;
-            // Keep the directory nonempty while waiting. A failed first
-            // save may otherwise remove it and split Unix directory locks.
             let staged = staged_file(&dest_dir, shared)?;
-            // Take the song reservation first (for overwrite), then the folder.
-            // Even different song names can adopt each other's staged inputs.
+            // SAFETY: Take the song reservation first (for overwrite), then the folder.
+            //   Even different song names can adopt each other's staged inputs.
             if !pins.is_empty() {
                 assets = Some(asset_lock::acquire(&dest_dir)?);
                 ensure!(root(dest)? == dest_dir, "Song folder changed. Try again.");
@@ -735,7 +707,6 @@ pub fn save_snapshot(
     })();
     if let Err(mut e) = sync {
         for (file, name, digest) in created_files.into_iter().rev() {
-            // A non-cooperating program may have replaced our copy.
             if !(file.symlink_metadata().is_ok_and(|m| m.is_file())
                 && evidence::verify(None, &dest_dir, &name, &digest, &mut [0; 65536])
                     .unwrap_or(false))
@@ -772,8 +743,6 @@ fn save(
     inverse: Option<&[Value]>,
 ) -> Result<Value> {
     let actor = string(r, "actor")?;
-    // Detect a path replacement during preflight/render, even on a
-    // retained asset. Re-read through the same immutable file pins.
     check_files(&v["project"], &root(path)?, &v["files"])?;
     let _reservation = reserve(&path.canonicalize()?)?;
     let mut db = connect(path, true)?;
@@ -803,8 +772,6 @@ fn save(
     };
     let action = if shift == 0 {
         tx.execute("DELETE FROM history WHERE position>?", [pos])?;
-        // Consecutive cold drag samples share one cursor position. Keep
-        // every durable delta, token and receipt in the append-only log.
         let extend =
             if let Some(label) = gesture {
                 pos>0 && tx.query_row(
@@ -943,7 +910,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
             "Keep the Playlist. Remove individual clips or tracks instead."
         );
-        // A bypassed patch can still be compiled before accepting its source.
         if raw.get("playlist").is_some() {
             let mut connected = BTreeSet::new();
             for (_, track) in rows(&raw, "tracks")? {
@@ -969,8 +935,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             } else {
                 pins[name] = hash.clone();
             }
-            // A historical pin may have no retained evidence. Only
-            // archive reintroduced bytes when this writer supplies their pin.
             if v["files"].get(name).is_none() {
                 added[name] = hash.clone();
             }
@@ -1126,12 +1090,10 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
             return arrange(&r["project"], &r["score"]);
         }
         "create" => {
-            // The song grows and shrinks with its content. There is no length to set.
             ensure!(
                 r.get("frames").is_none(),
                 "A song has no fixed length. It ends after its last note or clip."
             );
-            // Without a project the song starts from one frame of silence.
             let p = if r.get("project").is_some() && r.get("score") == Some(&Value::Null) {
                 let base = r["project"].clone();
                 ensure!(
@@ -1188,8 +1150,6 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
         _ => {}
     }
     let path = path.canonicalize()?;
-    // Playlist undo always appends a checked inverse. Resolve the receipt
-    // again under the expected head.
     if matches!(op, "undo" | "redo") {
         let (current, _) = read(&path, 0)?;
         exact(&current, &r)?;
@@ -1237,7 +1197,6 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
             let audio = render(&path, string(&r, "expected")?, start, stop, registry)?;
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
-        // The whole song or a range keeps, cuts or wraps its tail.
         "export" => playback::export(
             &path,
             &v,

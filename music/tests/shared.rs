@@ -1,10 +1,8 @@
-//! A shared request applies only to newly created workspace and saved files.
 use anyhow::Result;
 use philoop_music::{project, render, save_workspace, Registry};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-/// A synthetic mono take: a rising ramp at 48 kHz.
 fn take(path: &Path) -> Result<()> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -58,7 +56,6 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
             "clips":{"n":{"take":"t","span":[{"beat":beat},512]}}
         }}),
     )?;
-    // No loose origin JSON files are created beside the workspace.
     assert!(fs::read_dir(root)?
         .filter_map(|e| e.ok())
         .all(|e| e.path().extension().is_none_or(|x| x != "json")));
@@ -91,12 +88,10 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     same_access(&reopened, &copy_ordinary)?;
     same_access(&copy_dir.path().join("take.wav"), &copy_ordinary)?;
 
-    // Refuses to clobber an occupied file when overwrite is false.
     assert!(save_workspace(&db, &source, false, true).is_err());
     assert_eq!(before, fs::metadata(&source)?.permissions());
     assert_eq!(fs::read(&source)?, bytes);
 
-    // Overwriting an existing saved song succeeds atomically and preserves access.
     let edited = project(
         &db,
         json!({"op":"edit","actor":"musician","expected":v["token"],"edits":[
@@ -108,9 +103,6 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     assert_eq!(updated["score"]["tracks"]["backing"]["gain"], 0.5);
     same_access(&reopened, &copy_ordinary)?;
 
-    // A rollback journal beside the song belongs to another writer or a
-    // crash. SQLite would roll it back onto a new file, so saving over the
-    // song stops and leaves both as they were.
     let journal = copy_dir.path().join("saved.phlp-journal");
     fs::write(&journal, b"another writer's journal")?;
     let saved = fs::read(&reopened)?;

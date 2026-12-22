@@ -1,4 +1,3 @@
-//! PACT admission, edit atomicity and playback. Synthetic, file-only, no device.
 use anyhow::Result;
 use philoop_agent::Desk;
 use philoop_engine::{
@@ -32,7 +31,6 @@ voice {
 const FX: &str = r#"
 plugin "Level" { id: "org.philoop.test.level", kind: effect, }
 "#;
-// Every output affects the stereo signal on its own. No dependence on render mode.
 const CONTROLS: &str = r#"
 param tone: pct = 0.25 (0.0..1.0)
 param bright: bool = false
@@ -47,8 +45,6 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 "#;
 
 fn matching(plugin: &str) -> Result<PluginBundle> {
-    // Extend the shared fixture's single readonly flag to bool and enum too.
-    // Keep the padded descriptor's size and rebuild the checksum from real Wasm.
     let mut bundle = readonly::bundle(&format!("{plugin}{CONTROLS}"), "tone");
     let mut wasm = bundle.decode_wasm().unwrap();
     let old = serde_json::to_vec(&bundle.manifest)?;
@@ -156,8 +152,6 @@ fn gain() -> Value {
     json!({"mode":"step","points":[[23,0.5],[129,1.0],[256,0.25]]})
 }
 
-// Read both paths from the current revision, even when a supposedly forbidden
-// edit succeeded. Never let a stale-token error stand in for a sound comparison.
 struct Audio {
     preview: Stereo,
     batch: Stereo,
@@ -322,7 +316,6 @@ fn blocked(fx: bool, key: &str, numeric: bool, mixed: bool) -> Result<()> {
     before.assert_rejected(&mut song.desk, &result, "read-only")
 }
 
-// Each case gets its own workspace and assertion, even on a broken revision.
 macro_rules! blocked_cases {
     ($($name:ident, $fx:literal, $key:literal, $numeric:literal, $mixed:literal;)*) => {
         $(
@@ -424,7 +417,6 @@ fn control(fx: bool) -> Result<()> {
     let named = arrange(&mut song.desk, &before.view, json!([by_name]))?;
     let changed = Audio::read(&song.desk, &named)?;
     before.audio.changed(&changed);
-    // Implicit hold, then the two steps straddling block boundaries.
     for (a, b, g) in [(0, 129, 0.5), (129, 256, 1.0), (256, FRAMES, 0.25)] {
         let expected: Stereo = before.audio.preview[a..b]
             .iter()
@@ -461,8 +453,6 @@ fn writable_fx_key_id_undo_redo_reopen() -> Result<()> {
     control(true)
 }
 
-// Build pinned sequence-zero songs independently of arrange, like an older file.
-// The valid gain lane must still play when an obsolete output lane is present.
 fn legacy(fx: bool) -> Result<()> {
     let mut song = Song::new()?;
     let base = Snapshot::take(&mut song.desk)?;
@@ -527,8 +517,6 @@ fn legacy_fx_plays_only_writable_steps() -> Result<()> {
     legacy(true)
 }
 
-// Test the two playback defenses independently. Filtering in either one alone
-// would otherwise hide a broken lower or higher layer in the legacy mix test.
 #[test]
 fn expansion_keeps_only_known_writable_steps() -> Result<()> {
     let b = matching(SYNTH)?;
@@ -594,8 +582,6 @@ fn host_filters_changes_without_losing_writable_events() -> Result<()> {
     Ok(())
 }
 
-// Only the OUTER tone flag changes. Decode checks packaging and the checksum.
-// A bundle that passes those checks must still agree with pact_describe.
 fn pair(guest_readonly: bool, tag: &str) -> (PluginBundle, PluginBundle) {
     let source = format!("{SYNTH}{CONTROLS}").replace("test.signal", &format!("test.signal-{tag}"));
     let good = if guest_readonly {
@@ -620,7 +606,6 @@ fn pair(guest_readonly: bool, tag: &str) -> (PluginBundle, PluginBundle) {
 fn host_checks_each_wrapper_in_both_directions() -> Result<()> {
     let mut failures = Vec::new();
     for guest in [true, false] {
-        // Distinct modules keep cache order independent of test order.
         let (good, bad) = pair(guest, "cache");
         let engine = pact::shared_engine()?;
         for warm in [false, true] {

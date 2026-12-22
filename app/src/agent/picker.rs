@@ -51,8 +51,6 @@ impl Agent {
         self.scanning = false;
     }
 
-    /// Initialize transient New session modal state without changing the
-    /// active harness selection or any existing session.
     pub fn prepare_new_session(&mut self) {
         self.draft_session = NewSession {
             provider: self.selected.as_ref().map(|p| p.id.clone()),
@@ -320,7 +318,6 @@ impl Studio {
             .max_height(max_height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 5.;
-                // Show detected tools first, with stable ordering within both groups.
                 let mut rows = self.agent.catalog.items.clone();
                 rows.sort_by_key(|p| p.entry.is_none());
                 for item in rows {
@@ -600,10 +597,8 @@ impl Studio {
         stay
     }
 
-    /// Modal for creating a new agent session: pick harness (or offline
-    /// file-only mode), model, reasoning effort and an optional name.
     pub fn new_session_dialog(&mut self, ui: &mut Ui) -> bool {
-        // Consume Ctrl+Enter before any singleline TextEdit consumes Enter.
+        // EXTERNAL: Consume Ctrl+Enter before any singleline TextEdit consumes Enter.
         let submit_key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let busy = self.agent.installing.is_some() || self.agent.scanning;
         let mut rows = self.agent.catalog.items.clone();
@@ -774,7 +769,6 @@ impl Studio {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
 
-        // Unified Orca-style Agent / Model / Effort popover.
         let mut picked_harness: Option<Option<String>> = None;
         let mut picked_model: Option<(String, String)> = None;
         let mut picked_effort: Option<(String, String)> = None;
@@ -796,7 +790,6 @@ impl Studio {
                 ui.set_max_width(pop_w);
                 ui.spacing_mut().item_spacing = vec2(6., 6.);
 
-                // Search bar across all harnesses & models.
                 let (search_rect, _) = ui.allocate_exact_size(vec2(pop_w, 30.), Sense::hover());
                 {
                     let p = ui.painter();
@@ -996,7 +989,6 @@ impl Studio {
                     return;
                 }
 
-                // 3-column Orca layout: Harness icon rail | Models | Effort.
                 let rail_w = 38.;
                 let gap = 8.;
                 let effort_w = 136.;
@@ -1005,7 +997,6 @@ impl Studio {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
 
-                    // Column 1: Vertical harness icon rail.
                     ui.vertical(|ui| {
                         ui.set_width(rail_w);
                         ui.spacing_mut().item_spacing.y = 4.;
@@ -1066,7 +1057,6 @@ impl Studio {
                         }
                     });
 
-                    // Column 2: Models list card.
                     Frame::new()
                         .fill(BG)
                         .stroke(Stroke::new(1_f32, LINE))
@@ -1240,7 +1230,6 @@ impl Studio {
                             });
                         });
 
-                    // Column 3: Reasoning / Effort card.
                     Frame::new()
                         .fill(BG)
                         .stroke(Stroke::new(1_f32, LINE))
@@ -1357,7 +1346,6 @@ impl Studio {
             self.agent.set_draft_custom_model(&provider_id, draft);
         }
 
-        // Recompute the resolved item & readiness after any click in the popover.
         let active_item = if self.agent.draft_session.offline {
             None
         } else {
@@ -1770,7 +1758,6 @@ mod tests {
         assert_eq!(req["model"], "gemini-4-neon");
         assert_eq!(req["effort"], "xhigh");
         assert!(req.get("custom_model").is_none());
-        // Refreshing with the same catalog preserves both model and reasoning effort.
         agent.detected(Catalog {
             items: vec![agy.clone()],
             ..Default::default()
@@ -1779,7 +1766,6 @@ mod tests {
             agent.program_name(),
             "Antigravity   ·   Gemini Neon (XHigh)"
         );
-        // Switching to a fixed-reasoning model clears effort cleanly.
         agent.set_model("agy", "gemini-pro-orchestrator-neon");
         assert_eq!(
             agent.program_name(),
@@ -1790,7 +1776,6 @@ mod tests {
             .unwrap()
             .get("effort")
             .is_none());
-        // Dropping the chosen preset model from the catalog clears the selection.
         agent.set_model("agy", "gemini-4-neon");
         let mut narrowed = agy.clone();
         narrowed.models.retain(|m| m.id != "gemini-4-neon");
@@ -1803,7 +1788,6 @@ mod tests {
             agent.chosen_model(&narrowed),
             ("gemini-helium".into(), "Gemini Helium".into(), false)
         );
-        // Custom model IDs and reasoning effort work on Codex too, survive refresh, and reject invalid IDs.
         let codex = example(Some("/app/codex"));
         agent.choose(codex.clone());
         agent.set_effort("codex", "high");
@@ -1822,7 +1806,6 @@ mod tests {
         assert_eq!(req["custom_model"], true);
         assert_eq!(req["effort"], "high");
         agent.set_custom_model("codex", "--bad flag".into());
-        // An invalid custom draft leaves the last valid selection intact.
         assert_eq!(
             agent.program_name(),
             "Codex   ·   gpt-6.3-astra-fast (High)"
@@ -1866,7 +1849,6 @@ mod tests {
         let first = agent.create_session("Drums".into(), Some(high.clone()));
         agent.selected = Some(high);
         assert_eq!(agent.program_name(), "Codex   ·   GPT-6.3 Astra (High)");
-        // Changing effort in the New session draft leaves the existing session at High.
         agent.prepare_new_session();
         agent.set_draft_effort("codex", "low");
         assert_eq!(agent.program_name(), "Codex   ·   GPT-6.3 Astra (High)");
@@ -1875,7 +1857,6 @@ mod tests {
         let second = agent.create_session(String::new(), Some(configured));
         assert_eq!(agent.program_name(), "Codex   ·   GPT-6.3 Astra (Low)");
         assert_eq!(agent.shown().unwrap().title(), "Codex · GPT-6.3 Astra");
-        // Switching back preserves the first session's High effort.
         agent.show(first);
         assert_eq!(agent.program_name(), "Codex   ·   GPT-6.3 Astra (High)");
         agent.show(second);

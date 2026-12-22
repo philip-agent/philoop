@@ -321,7 +321,6 @@ mod tests {
         assert_eq!(parsed, bundle);
         assert_eq!(parsed.decode_wasm().unwrap(), wasm);
 
-        // Missing mandatory `theme` or legacy unknown fields (e.g. `views`) are rejected strictly.
         let mut missing_theme: serde_json::Value = serde_json::from_str(&text).unwrap();
         missing_theme.as_object_mut().unwrap().remove("theme");
         assert!(serde_json::from_value::<PluginBundle>(missing_theme).is_err());
@@ -330,12 +329,10 @@ mod tests {
         legacy_views["views"] = json!([]);
         assert!(serde_json::from_value::<PluginBundle>(legacy_views).is_err());
 
-        // Invalid modular theme is rejected on bundle verification.
         let mut bad_theme = parsed.clone();
         bad_theme.theme.palette.accent = "bad".into();
         assert!(bad_theme.decode_wasm().is_err());
 
-        // Tampering with checksum fails cleanly.
         parsed.wasm_sha256 = "0".repeat(64);
         assert!(parsed.decode_wasm().is_err());
     }

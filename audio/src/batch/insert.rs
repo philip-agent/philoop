@@ -14,14 +14,13 @@ fn ordered(changes: Value, frames: usize, vst3: bool) -> Result<Vec<Change>> {
         );
     }
     if vst3 {
-        // One normalized step per parameter and frame; last occurrence wins ties.
         let mut steps = BTreeMap::new();
         for (frame, id, value) in points {
             steps.insert((frame, id), value);
         }
         Ok(steps.into_iter().map(|((at, id), v)| (at, id, v)).collect())
     } else {
-        // CLAP receives all events, retaining the caller's order within ties.
+        // EXTERNAL: CLAP receives all events, retaining the caller's order within ties.
         points.sort_by_key(|c| c.0);
         Ok(points)
     }

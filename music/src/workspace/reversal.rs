@@ -1,5 +1,3 @@
-//! Durable inverse adoptions. A receipt names one committed change, never
-//! a movable history position. Reverting it creates another ordinary edit.
 use super::{apply, connect, difference, store, string};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction};
@@ -17,8 +15,6 @@ pub(crate) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()
     Ok(())
 }
 
-// Remember only explicit, validated inverses. A later hand edit that happens
-// to restore the old value is still an overlapping edit, even on a playlist.
 pub(crate) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
     let (_, target) = target.rsplit_once('.').context("invalid target token")?;
     let target = target.parse::<u64>()?;
@@ -33,8 +29,6 @@ pub(crate) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
 fn paired(tx: &Transaction, seq: u64, last: u64) -> Result<BTreeSet<u64>> {
     let mut cancelled = BTreeSet::new();
     {
-        // A redo cancels its undo. Never skip a reversal of the requested
-        // edit itself, or one whose target predates the requested edit.
         let mut q=tx.prepare("SELECT sequence,target FROM playlist_reversals WHERE target>? AND sequence<=? ORDER BY sequence DESC")?;
         let mut rows = q.query(params![seq, last])?;
         while let Some(row) = rows.next()? {
@@ -59,8 +53,6 @@ pub(super) fn controls(edits: &[Value], score: &Value) -> bool {
     })
 }
 
-// Control ranges, source and parameter settings form a single conflict
-// domain. Other edits conflict only at the same path or one of its parents.
 fn key(e: &Value) -> Result<Vec<&str>> {
     let mut path = e["path"]
         .as_array()
@@ -89,8 +81,6 @@ fn removes_panel(edit: &Value) -> bool {
         && edit.get("value").is_none()
 }
 
-// A trailing removal of an empty collection is needed for exact replay,
-// but neither owns other instruments nor belongs in a selective inverse.
 fn separate_cleanup(edits: &mut Vec<Value>) -> bool {
     if !edits.iter().any(removes_panel) {
         return false;
@@ -100,9 +90,6 @@ fn separate_cleanup(edits: &mut Vec<Value>) -> bool {
     edits.len() != len
 }
 
-// A later pin may be the last one left after selectively undoing the
-// first. Recover how this group of pins started, including an explicitly
-// saved empty map. Only needed when a different row has since gone away.
 fn started_without_panels(tx: &Transaction, seq: u64) -> Result<bool> {
     let mut prior: Value = serde_json::from_str(&tx.query_row(
         "SELECT score FROM history WHERE position=0",
@@ -175,9 +162,6 @@ pub(crate) fn resolve(
     separate_cleanup(&mut original);
     let omitted = separate_cleanup(&mut inverse);
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
-    // Undoing Unlink, or bringing back a deleted linked copy, must not
-    // silently expose the clip to notes its shared pattern took on while
-    // the clip played notes of its own or was gone.
     let reattach = inverse
         .iter()
         .filter_map(|e| {
@@ -231,7 +215,6 @@ pub(crate) fn resolve(
         }
     }
     ensure!(pos == last, "incomplete workspace history");
-    // Refuse a damaged receipt or state inconsistent with the change log.
     let mut prior = current.clone();
     apply(&mut prior, &inverse)?;
     ensure!(
@@ -239,8 +222,6 @@ pub(crate) fn resolve(
             && matches_edits(difference(current, &prior), &inverse),
         "sound receipt no longer matches the current score"
     );
-    // If the first pin was undone out of order, the last remaining
-    // instrument now carries the job of restoring the original omission.
     if inverse.iter().any(removes_panel)
         && prior["playlist"]["panels"]
             .as_object()

@@ -1,4 +1,3 @@
-//! Exercise the real importer in a separate process with its DB commit blocked.
 use anyhow::Result;
 use philoop_agent::{hash, listen, Desk};
 use philoop_music::{project, save_workspace, Output, Registry, Session, Stop};

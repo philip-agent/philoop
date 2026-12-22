@@ -1,4 +1,3 @@
-//! Exercise the real transport and replay its files in Batch without opening any devices.
 mod common;
 
 use anyhow::{ensure, Result};
@@ -40,7 +39,7 @@ fn start(root: &Path, options: Value) -> Result<Child> {
 }
 
 fn rehearse(root: &Path, options: Value) -> Result<Value> {
-    // wait_with_output closes stdin immediately. Even a paced take must finish.
+    // EXTERNAL: wait_with_output closes stdin immediately. Even a paced take must finish.
     let result = start(root, options)?.wait_with_output()?;
     ensure!(
         result.status.success(),
@@ -54,7 +53,6 @@ fn rehearse(root: &Path, options: Value) -> Result<Value> {
     );
     assert_eq!(report["complete"], true);
     assert_eq!(report["gaps"], json!([]));
-    // Only a device can glitch.
     assert_eq!(
         (&report["input_xruns"], &report["output_xruns"]),
         (&json!(0), &json!(0))
@@ -276,7 +274,6 @@ fn opted_in_eof_ends_a_take_like_stop() -> Result<()> {
     let input = signal(96000);
     write(&dir.path().join("source.wav"), 1, &input)?;
     let paced = json!({"paced":true,"block":128,"stop_on_eof":true});
-    // The host closes its pipe at once, as a crashed desktop would.
     let result = start(dir.path(), paced)?.wait_with_output()?;
     ensure!(
         result.status.success(),
@@ -475,7 +472,6 @@ fn scheduled_edits_taps_crossfade_and_partial_stop_replay() -> Result<()> {
         }
         Ok(message["reply"].clone())
     };
-    // Schedule from the acknowledged output clock. Wait for applied edits, not a fixed sleep.
     let status = json!({"op":"status"});
     let first = command(status.clone(), "")?["played_frames"]
         .as_u64()
@@ -540,7 +536,7 @@ fn scheduled_edits_taps_crossfade_and_partial_stop_replay() -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    command(set(x.len() - 1, -0.25), "")?; // Queued, but stopped before it plays.
+    command(set(x.len() - 1, -0.25), "")?;
     writeln!(input, "stop")?;
     let report: Value = serde_json::from_str(&output.next().expect("missing report")?)?;
     assert!(child.wait()?.success());

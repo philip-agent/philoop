@@ -1,5 +1,3 @@
-//! Song length through the rule, cold edits, export and a live session.
-//! Synthetic WAVs only; no device or compiler.
 use anyhow::Result;
 use philoop_music::{length, project, render, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
@@ -8,11 +6,8 @@ use std::path::Path;
 const RATE: u32 = 48000;
 const BEAT: u64 = 24000;
 const BAR: u64 = 4 * BEAT;
-/// The echo the tail tests put on the lead insert repeats its input once,
-/// half as loud, a second and a half later.
 const ECHO: u64 = RATE as u64 * 3 / 2;
 
-/// A song whose clips play the tone on the lead insert.
 fn song(extra: Value) -> Value {
     let mut score = json!({
         "tempo":[[0,120]],
@@ -25,18 +20,15 @@ fn song(extra: Value) -> Value {
     }
     score
 }
-/// The tone on the lead insert, in beats.
 fn clip(start: f64, stop: f64) -> Value {
     json!({"take":"tone","track":"lead","span":[{"beat":start},{"beat":stop}]})
 }
-/// The song with these notes for the bell, a caller's native instrument.
 fn notes(notes: Value) -> Value {
     song(json!({"instruments":{"bell":{"op":"native","source":"bell.rs"}},"notes":notes}))
 }
 fn note(start: f64, stop: f64) -> Value {
     json!({"instrument":"bell","pitch":60,"velocity":90,"span":[{"beat":start},{"beat":stop}]})
 }
-/// The song with the echo on the lead insert.
 fn echoing(mut score: Value) -> Value {
     score["tracks"]["lead"]["effects"] = json!(["echo"]);
     score["effects"] = json!({"echo":{"op":"patch","graph":{"nodes":{
@@ -48,7 +40,6 @@ fn echoing(mut score: Value) -> Value {
     },"outputs":["echo","echo"]}}});
     score
 }
-/// Write the tone into `dir`, a bar of a steady level, and return its pin.
 fn tone(dir: &Path) -> Result<Value> {
     let path = dir.join("tone.wav");
     if !path.exists() {
@@ -72,9 +63,7 @@ fn end(score: &Value) -> Result<u64> {
 
 #[test]
 fn the_song_ends_on_the_bar_line_after_its_last_note() -> Result<()> {
-    // An empty song is one bar long.
     assert_eq!(end(&song(json!({})))?, BAR);
-    // A note's release is not part of the song. Beat 5 ends in bar 2.
     assert_eq!(end(&notes(json!({"n":note(4., 5.)})))?, 2 * BAR);
     assert_eq!(end(&notes(json!({"n":note(4., 8.)})))?, 2 * BAR);
     let audio =
@@ -92,13 +81,10 @@ fn the_song_ends_on_the_bar_line_after_its_last_note() -> Result<()> {
     assert_eq!(end(&automated)?, 7 * BAR);
     automated["effects"]["warm"]["graph"]["nodes"]["Brightness"]["events"][0]["ramp"] = json!(2);
     assert_eq!(end(&automated)?, 8 * BAR);
-    // Bar lines follow the tempo map. Beats 8 to 12 take two bars at 60 BPM.
     let mut slow = notes(json!({"n":note(8., 9.)}));
     slow["tempo"] = json!([[0, 120], [8, 60]]);
     assert_eq!(end(&slow)?, 4 * BAR);
-    // An audible original project keeps its own length.
     assert_eq!(length::end(&song(json!({})), RATE, 5 * BAR + 1)?, 6 * BAR);
-    // The longest song is a day.
     let mut far = notes(json!({"n":note(0., 1.)}));
     far["notes"]["n"]["span"][1] = json!({"beat": 24 * 60 * 60 * 2 + 1});
     assert!(end(&far).is_err());
@@ -110,8 +96,6 @@ fn the_song_ends_on_the_bar_line_after_its_last_note() -> Result<()> {
 fn event(tick: u64, duration: u64) -> Value {
     json!({"tick":tick,"duration":duration,"pitch":60,"velocity":90})
 }
-/// A Playlist song with the tone on an audio track, empty Bell and Kick
-/// Samplers on instrument tracks, a muted instrument track and these clips.
 fn playlist(patterns: Value, placements: Value, markers: Value) -> Value {
     song(json!({
         "tracks":{
@@ -138,8 +122,6 @@ fn clips_and_markers_extend_a_playlist() -> Result<()> {
         "empty":{"name":"Empty","events":{}}
     });
     let list = |placements: Value, markers: Value| playlist(patterns.clone(), placements, markers);
-    // A one-bar clip at bar 3 ends the song after bar 3, also on a muted
-    // track.
     for track in ["bell", "quiet"] {
         let keys = list(
             json!({"p":{"pattern":"keys","tick":7680,"track":track}}),
@@ -147,8 +129,6 @@ fn clips_and_markers_extend_a_playlist() -> Result<()> {
         );
         assert_eq!(end(&keys)?, 3 * BAR);
     }
-    // An empty clip is one bar long. A note held into bar 2 makes its clip
-    // two bars long.
     let empty = list(
         json!({"p":{"pattern":"empty","tick":3840,"track":"bell"}}),
         json!({}),
@@ -159,8 +139,6 @@ fn clips_and_markers_extend_a_playlist() -> Result<()> {
         json!({}),
     );
     assert_eq!(end(&held)?, 3 * BAR);
-    // A sample on beat 4 rings into bar 2, but like a release it is no
-    // part of the song, which ends with its clip.
     let mut kick = list(
         json!({"p":{"pattern":"beat","tick":0,"track":"kick"}}),
         json!({}),
@@ -168,7 +146,6 @@ fn clips_and_markers_extend_a_playlist() -> Result<()> {
     kick["takes"]["Kick"] = json!("kick.wav");
     kick["playlist"]["samplers"]["kick"] = json!({"take":"Kick","frames":30000});
     assert_eq!(end(&kick)?, BAR);
-    // A marker counts too. One on a bar line ends the song there.
     let marked = list(json!({}), json!({"End": 5 * 3840 + 1}));
     assert_eq!(end(&marked)?, 6 * BAR);
     let turn = list(json!({}), json!({"Turn": 4 * 3840}));
@@ -180,7 +157,6 @@ fn clips_and_markers_extend_a_playlist() -> Result<()> {
 fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
-    // "Turn" sits on bar 5, after four bars of the keys.
     let score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 960)}}}),
         json!({"p":{"pattern":"keys","tick":0,"track":"bell"}}),
@@ -190,8 +166,6 @@ fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
     assert_eq!(v["frames"], 4 * BAR);
     let turn = |v: &Value| philoop_music::playlist::frame(&v["score"], RATE, 4 * 3840);
     assert_eq!(turn(&v)?, 4 * BAR);
-    // At half the tempo from bar 3, the marker is still on bar 5, which
-    // comes later, and the song still ends there.
     let slow = edit(
         &db,
         &v,
@@ -217,7 +191,6 @@ fn a_clip_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
     );
     let v = create(&db, score)?;
     assert_eq!(v["frames"], BAR);
-    // A note in bar 2 makes the clip, and each linked copy, two bars.
     let note = |tick| json!([{"path":["playlist","patterns","keys","events","b"],"value":event(tick, 240)}]);
     let longer = edit(&db, &v, note(4000))?;
     assert_eq!(longer["frames"], 2 * BAR);
@@ -227,7 +200,6 @@ fn a_clip_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
         json!([{"path":["playlist","placements","q"],"value":{"pattern":"keys","tick":3 * 3840,"track":"quiet"}}]),
     )?;
     assert_eq!(placed["frames"], 5 * BAR);
-    // Without it the clip is one bar again, and so is its copy.
     let shorter = edit(
         &db,
         &placed,
@@ -265,8 +237,6 @@ fn read(wav: &Path) -> Result<Vec<[f32; 2]>> {
 fn loud(x: &[f32; 2]) -> bool {
     x.iter().any(|s| s.abs() > length::SILENCE)
 }
-/// Whether `looped` is `kept` with everything after its first `looped.len()`
-/// frames added back onto the start. The kept tail stops below silence.
 fn wraps(looped: &[[f32; 2]], kept: &[[f32; 2]]) -> bool {
     let mut sum = kept[..looped.len()].to_vec();
     for (i, x) in kept[looped.len()..].iter().enumerate() {
@@ -279,7 +249,6 @@ fn wraps(looped: &[[f32; 2]], kept: &[[f32; 2]]) -> bool {
         .zip(sum.iter().flatten())
         .all(|(a, b)| (a - b).abs() <= length::SILENCE)
 }
-/// Pass `pass` of the song, or of `range`, as Repeat plays it.
 fn repeated(db: &Path, range: Option<[u64; 2]>, pass: u64) -> Result<Vec<[f32; 2]>> {
     let mut s = Session::open_native(db, "listener", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -319,7 +288,6 @@ fn edits_grow_and_shrink_the_song_and_undo_restores_it() -> Result<()> {
         json!({"op":"undo","expected":shorter["token"],"actor":"agent","checked":longer["digest"]}),
     )?;
     assert_eq!(undone["frames"], 6 * BAR);
-    // There is no length setting to store.
     assert!(edit(
         &db,
         &undone,
@@ -334,8 +302,6 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut score = notes(json!({"a":note(0., 1.)}));
     score["tracks"]["lead"]["instruments"] = json!(["bell"]);
-    // Asking for ten seconds is an error, with or without a project under
-    // the song, and writes nothing.
     let silence = json!({"format":"philoop.graph/1","rate":RATE,"frames":RATE,"output":"z",
         "nodes":{"z":{"op":"patch","graph":{"nodes":{"z":{"op":"control","value":0}},"outputs":["z","z"]}}}});
     for base in [None, Some(silence)] {
@@ -350,8 +316,6 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
         assert!(error.contains("no fixed length"), "{error}");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
     }
-    // Without one, the song ends on the bar line after its last note.
-    // Creating the song plays nothing, so the bell needs only its pin.
     let bell = dir.path().join("bell.rs");
     std::fs::write(&bell, "caller-supplied test bell")?;
     let mut files = tone(dir.path())?;
@@ -370,8 +334,6 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
     Ok(())
 }
 
-/// A project whose output is a pinned stereo recording `frames` long, and
-/// the pins create needs for it and the tone.
 fn recording(dir: &Path, frames: u64) -> Result<(Value, Value)> {
     let path = dir.join("bed.wav");
     let spec = hound::WavSpec {
@@ -395,8 +357,6 @@ fn recording(dir: &Path, frames: u64) -> Result<(Value, Value)> {
         files,
     ))
 }
-/// The length of the song saved at `db` as inspect and a reopened session
-/// report it, and of a whole-song export cut at the end.
 fn lengths(db: &Path) -> Result<[u64; 3]> {
     let v = project(db, json!({"op":"inspect"}))?;
     let reopened =
@@ -418,14 +378,11 @@ fn lengths(db: &Path) -> Result<[u64; 3]> {
 #[test]
 fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    // A patch that hums for five bars, ten seconds at 120 BPM.
     let hum = json!({"format":"philoop.graph/1","rate":RATE,"frames":5 * BAR,"output":"hum",
         "nodes":{"hum":{"op":"patch","graph":{"nodes":{"level":{"op":"control","value":0.01}},"outputs":["level","level"]}}}});
     let long = song(json!({"clips":{"n":clip(119., 120.)}}));
     let cut = json!([{"path":["clips","n"]}]);
     let files = tone(dir.path())?;
-    // A clip on beat 120 makes a 30-bar song. Without it the song is as
-    // long as the patch again, cold or live.
     let db = dir.path().join("song.phlp");
     let v = project(
         &db,
@@ -446,8 +403,6 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     settle(&mut s)?;
     drop(s);
     assert_eq!(lengths(&live)?, [5 * BAR; 3]);
-    // The same clip added after create, then removed from the song and
-    // from a fork of it.
     let short = dir.path().join("short.phlp");
     let v = project(
         &short,
@@ -473,7 +428,6 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
 #[test]
 fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    // Four bars of a recording play under the song.
     let (bed, files) = recording(dir.path(), 4 * BAR)?;
     let score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
@@ -486,7 +440,6 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
         json!({"op":"create","project":bed,"files":files,"score":score}),
     )?;
     assert_eq!(v["frames"], 4 * BAR);
-    // A clip of the notes in bar 21 makes the song 21 bars long.
     let longer = edit(
         &db,
         &v,
@@ -495,7 +448,6 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     assert_eq!(longer["frames"], 21 * BAR);
     let copy = dir.path().join("copy.phlp");
     let copied = philoop_music::save_workspace(&db, &copy, false, false)?;
-    // Removing the clip shrinks each back to the recording.
     for (db, v) in [(&db, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(v["frames"], 21 * BAR, "{name}");
@@ -503,7 +455,6 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
         assert_eq!(shorter["frames"], 4 * BAR, "{name}");
         assert_eq!(lengths(db)?, [4 * BAR; 3], "{name}");
     }
-    // A live edit in the saved copy keeps the recording's length too.
     let mut s = Session::open_native(&copy, "musician", Stop::default())?;
     s.command(
         json!({"op":"commit","version":s.status()["version"],"gesture":"tap",
@@ -516,7 +467,6 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     Ok(())
 }
 
-/// Every file in `dir` with its bytes.
 fn folder(dir: &Path) -> Result<std::collections::BTreeMap<std::ffi::OsString, Vec<u8>>> {
     std::fs::read_dir(dir)?
         .map(|entry| {
@@ -535,8 +485,6 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
         &db,
         json!({"op":"create","project":bed,"files":files,"score":song(json!({}))}),
     )?;
-    // Earlier builds kept the score, backing and digest of an arrangement,
-    // but not the length of the project under it.
     let sql = rusqlite::Connection::open(&db)?;
     let raw: String = sql.query_row("SELECT base FROM workspace", [], |r| r.get(0))?;
     let mut old: Value = serde_json::from_str(&raw)?;
@@ -573,15 +521,12 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
 fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
-    // The last clip stops on the bar line and its echo rings past it.
     let v = create(&db, echoing(song(json!({"clips":{"a":clip(4., 8.)}}))))?;
     assert_eq!(v["frames"], 2 * BAR);
     let wav = dir.path().join("song.wav");
     let out = project(&db, json!({"op":"export","expected":v["token"],"out":wav}))?;
     let heard = read(&wav)?;
     assert_eq!(out["frames"], heard.len() as u64);
-    // The echo comes 1.5 seconds later, so it rings that long past the end.
-    // The file ends on its last audible frame.
     let tail = heard.len() as u64 - 2 * BAR;
     assert_eq!(tail, ECHO);
     assert!(loud(heard.last().unwrap()));
@@ -595,15 +540,12 @@ fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
     )?;
     assert_eq!(heard, fresh[..heard.len()]);
     assert!(!fresh[heard.len()..].iter().any(loud));
-    // Cut exports a selection exactly, even past the end.
     let part = dir.path().join("part.wav");
     project(
         &db,
         json!({"op":"export","expected":v["token"],"out":part,"start":BAR,"stop":3 * BAR,"tail":"cut"}),
     )?;
     assert_eq!(read(&part)?, fresh[BAR as usize..3 * BAR as usize]);
-    // Cut stops at the end. Wrap is the song as Repeat plays it, so the
-    // echo at the end comes back in at the start.
     let end = 2 * BAR as usize;
     let cut = dir.path().join("cut.wav");
     project(
@@ -621,7 +563,6 @@ fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
     assert!(wrapped[..100].iter().any(loud) && !heard[..100].iter().any(loud));
     assert!(wraps(&wrapped, &heard));
     assert_eq!(wrapped, repeated(&db, None, 9)?);
-    // Silence after the end adds nothing.
     let quiet = edit(
         &db,
         &v,
@@ -640,7 +581,6 @@ fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
 fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
-    // A held control keeps a patch sounding after its last automation point.
     let drone = json!({"op":"patch","graph":{"nodes":{
         "hz":{"op":"control","value":220,"events":[{"frame":10,"value":110}]},
         "tone":{"op":"sine","hz":"hz"}},"outputs":["tone","tone"]}});
@@ -654,15 +594,12 @@ fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
     let heard = read(&wav)?;
     let longest = BAR + length::MAX_TAIL_SECONDS * u64::from(RATE);
     assert!(heard.len() as u64 <= longest && heard.len() as u64 > longest - 100);
-    // The last 60 milliseconds fade instead of clicking.
     let peak =
         |range: std::ops::Range<usize>| heard[range].iter().map(|x| x[0].abs()).fold(0., f32::max);
     let fade = heard.len() - 2880;
     assert!(peak(fade - 1000..fade) > 0.99);
     assert!(peak(fade + 1440..fade + 1540) < 0.52);
     assert!(peak(heard.len() - 100..heard.len()) < 0.04);
-    // Wrapped, the drone plays on through the loop point as Repeat plays
-    // it, after enough passes for any thirty-second tail to come around.
     let looped = dir.path().join("loop.wav");
     project(
         &db,
@@ -676,8 +613,6 @@ fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
 fn a_selection_keeps_or_wraps_its_tail_like_the_song() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
-    // The first clip echoes past the end of the selection. The second
-    // starts after it.
     let v = create(
         &db,
         echoing(song(json!({"clips":{"a":clip(4., 8.),"b":clip(9., 10.)}}))),
@@ -697,8 +632,6 @@ fn a_selection_keeps_or_wraps_its_tail_like_the_song() -> Result<()> {
         ),
         (json!(range[0]), json!(range[1]), json!(kept.len()))
     );
-    // The echo rings on until it fades, and the later clip never starts,
-    // as if the song had nothing after the selection.
     let tail = kept.len() as u64 - (range[1] - range[0]);
     assert!(tail > u64::from(RATE), "{tail}");
     let alone = edit(&db, &v, json!([{"path":["clips","b"]}]))?;
@@ -711,8 +644,6 @@ fn a_selection_keeps_or_wraps_its_tail_like_the_song() -> Result<()> {
         Registry::default(),
     )?;
     assert_eq!(kept, straight);
-    // Wrapped, the selection is a loop as Repeat plays it. The echo comes
-    // back in at its start.
     let looped = dir.path().join("loop.wav");
     project(
         &db,
@@ -755,7 +686,6 @@ fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
         "edits":[{"path":["clips","b"],"value":clip(12., 13.)}]}),
     )?;
     assert_eq!(s.status()["frames"], 4 * BAR);
-    // Playback continues with the new clip and on past the end.
     assert!(s.prepared());
     heard.extend(s.pull((5 * BAR - BEAT) as usize)?);
     let status = s.status();
@@ -772,7 +702,6 @@ fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
         .iter()
         .any(|f| f[0] != 0.));
     assert_eq!(heard, fresh);
-    // Repeat starts over at the end, and follows it when it moves.
     play(&mut s, 4 * BAR - 100, true)?;
     s.pull(200)?;
     assert_eq!(s.status()["frame"], 100);
@@ -784,11 +713,9 @@ fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
         (s.status()["frame"].clone(), s.status()["iteration"].clone()),
         (json!(0), json!(2))
     );
-    // A playhead past the end keeps going even with Repeat on.
     play(&mut s, 3 * BAR, true)?;
     s.pull(BAR as usize)?;
     assert_eq!(s.status()["frame"], 4 * BAR);
-    // A live clip can also move past the end.
     let late = s.retime(&json!([{"beat":12},{"beat":13}]), [20 * BEAT, 21 * BEAT])?;
     assert_eq!(late, json!([{"beat":"20/1"},{"beat":"21/1"}]));
     Ok(())
@@ -821,7 +748,6 @@ fn a_peer_edit_past_the_end_reaches_an_open_session() -> Result<()> {
 
 #[test]
 fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
-    // Like FL Studio, the song ends on a bar line of its time signature.
     let meter = |meter: Value, extra: Value| {
         let mut score = song(extra);
         score["meter"] = meter;
@@ -830,13 +756,8 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     assert_eq!(end(&meter(json!([3, 4]), json!({})))?, 3 * BEAT);
     let waltz = meter(json!([3, 4]), json!({"clips":{"n":clip(4., 5.)}}));
     assert_eq!(end(&waltz)?, 6 * BEAT);
-    // Seven eighths make bars of three and a half beats.
     let seven = meter(json!([7, 8]), json!({"clips":{"n":clip(6., 7.)}}));
     assert_eq!(end(&seven)?, 7 * BEAT);
-    // A new meter moves the end of a playing Playlist song, though no note
-    // moves. Repeat starts over at the new end, and a whole-song export cut
-    // or wrapped there changes length with it, as the clip's own length
-    // follows the bar.
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
     let v = create(
@@ -865,7 +786,6 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
     play(&mut s, 0, true)?;
-    // In 4/4 Repeat starts over after four beats.
     s.pull((BAR + BEAT) as usize)?;
     assert_eq!(s.status()["frame"], BEAT);
     let next = edit(&db, &v, json!([{"path":["meter"],"value":[3,4]}]))?;
@@ -879,7 +799,6 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     }
     assert_eq!(s.status()["frames"], 3 * BEAT);
     assert!(s.prepared());
-    // In 3/4 it starts over after three.
     s.pull((2 * BEAT + 100) as usize)?;
     let status = s.status();
     assert_eq!(

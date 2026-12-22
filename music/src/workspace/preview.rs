@@ -1,4 +1,3 @@
-//! Range audition over verified views. Keep raw stems separate from fader settings.
 use super::{
     apply_edits, check_files, exact, object, playback::listen_route, project_score, read, root,
     string, view, Registry,
@@ -9,8 +8,6 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::NamedTempFile;
 
-/// A requested range can reach past the end of the song into its tail.
-/// The requested range, if the request names one.
 pub(super) fn range(v: &Value, r: &Value) -> Result<Option<[u64; 2]>> {
     ["start", "stop", "region"]
         .iter()
@@ -185,8 +182,8 @@ pub(super) fn route<'a>(v: &Value, target: &'a str) -> Result<Option<(&'a str, b
     )
 }
 
-// Stage exact bytes to close the interval between revision verification and
-// the independent Batch engine reading a file.
+// SAFETY: Stage exact bytes to close the interval between revision verification and
+//   the independent Batch engine reading a file.
 fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let base = root(path)?;
@@ -233,8 +230,6 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
     )
 }
 
-/// Keep only the nodes reachable from the requested targets, rejecting
-/// native session-only processors.
 fn playable_graph(project: &Value, request: &Value) -> Result<Value> {
     let mut roots = if request.get("targets").is_some() {
         crate::arrange::names(request, "targets")?.collect::<Vec<_>>()
@@ -266,7 +261,6 @@ fn playable_graph(project: &Value, request: &Value) -> Result<Value> {
             "{name} requires the native session"
         );
     }
-    // An independent playback graph is not itself an editable revision.
     if let Some(meta) = result["metadata"].as_object_mut() {
         meta.remove("arrangement");
     }
@@ -317,7 +311,6 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
             None => string(&v["project"], "output")?,
         };
         let out = Path::new(string(r, "out")?);
-        // The whole song or a range keeps, cuts or wraps its tail.
         return super::playback::export(
             path,
             &v,
@@ -360,14 +353,12 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
             v["project"]["output"] == "score/mix",
             "custom master requires offline preview"
         );
-        // A bank holds pre-fader stems. Master's effects act on their sum.
         ensure!(
             v["score"]["tracks"]["backing"]["effects"]
                 .as_array()
                 .is_none_or(Vec::is_empty),
             "Master's effects act on the whole mix. Use preview or export instead of a bank."
         );
-        // Each stem plays straight into Master's sum.
         ensure!(
             !crate::mixer::routed(&v["score"]),
             "Buses and sends mix tracks into each other. Use preview or export instead of a bank."
@@ -390,8 +381,6 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 sample_format: hound::SampleFormat::Float,
             },
         )?;
-        // Stream one warmed stereo stem at a time. A single temporary file
-        // keeps the transpose bounded even at the 256-channel RIFF limit.
         use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
         let mut spool = tempfile::tempfile_in(root(out)?)?;
         let mut writer = BufWriter::new(&mut spool);

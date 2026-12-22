@@ -50,7 +50,7 @@ impl Capture {
                 block.start = self.frames;
                 block.len = chunk.len();
                 block.samples[..chunk.len()].copy_from_slice(chunk);
-                // Both rings fit the entire pool. Holding one block guarantees space.
+                // SAFETY: Both rings fit the entire pool. Holding one block guarantees space.
                 self.ready.push(block).expect("reserved recording slot");
             }
             self.frames += (chunk.len() / self.channels) as u64;
@@ -60,7 +60,6 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        // Publish the full timeline even if the final block could not be queued.
         self.end.store(self.frames, Ordering::Release);
     }
 }
@@ -193,8 +192,8 @@ impl Sink {
     }
 
     fn check_size(&self, frames: u64) -> Result<()> {
-        // Hound's float WAV has a 68-byte header. Keep the RIFF length and
-        // data length representable, including when filling a trailing gap.
+        // EXTERNAL: Hound's float WAV has a 68-byte header. Keep the RIFF length and
+        //   data length representable, including when filling a trailing gap.
         let max = (u64::from(u32::MAX) - 68) / (4 * u64::from(self.wav.spec().channels));
         ensure!(frames <= max, "take exceeds the 4 GiB RIFF WAV limit");
         Ok(())
@@ -219,8 +218,8 @@ impl Sink {
 
     fn drain(mut self) -> Result<Summary> {
         loop {
-            // Observe the stop marker BEFORE checking the queue. A published
-            // final frame count guarantees every successful push is visible.
+            // SAFETY: Observe the stop marker BEFORE checking the queue. A published
+            //   final frame count guarantees every successful push is visible.
             let frames = self.end.load(Ordering::Acquire);
             if let Ok(block) = self.ready.pop() {
                 self.write_block(block)?;
@@ -278,7 +277,6 @@ mod tests {
     fn overflow_preserves_interior_and_trailing_gaps() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.path().join("overflow.wav");
-        // Drive the consumer manually so backpressure is deterministic.
         let (mut capture, mut sink) = prepare(&path, 48000, 2, 2, 1)?;
         assert!(capture.ready());
         capture.push(&[1., 2., 3., 4., 5., 6.]);

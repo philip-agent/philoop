@@ -1,4 +1,3 @@
-//! Read-only projection. Never round-trip this display data into a score.
 use super::*;
 use music::playlist::{EqBand, Kind, PanLaw, Playlist};
 use philoop_engine::Wave;
@@ -16,7 +15,6 @@ impl Peaks {
         ensure!(p.starts_with(root), "Outside song");
         let mut w = Wave::open(&p)?;
         ensure!(w.channels <= 2 && w.frames > 0, "No thumbnail");
-        // Only the thumbnail is optional. Trimming still needs the WAV clock.
         if w.frames > w.rate.saturating_mul(600) {
             return Ok(Self {
                 rate: w.rate,
@@ -50,7 +48,6 @@ impl Peaks {
         }
         let speed = clip["speed"].as_f64().unwrap_or(1.);
         let offset = clip["offset"].as_f64().unwrap_or_default();
-        // Preserve the first offset even if a later scaled age overflows.
         let at = |f: u64| offset + f as f64 * self.rate as f64 * speed / rate as f64;
         let scale = offset.max(self.len as f64);
         let epsilon = 4. * (scale.next_up() - scale);
@@ -80,8 +77,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let clock = music::Clock::new(rate, frames, score)?;
     let meter = music::Meter::read(score)?;
     let playlist = score.get("playlist").is_some();
-    // The timeline continues past the end. Anything placed there makes the
-    // song longer, and playback runs on into the silence.
     let room = room(&clock, frames, meter)?;
     let horizon = music::length::horizon(rate);
     let mut regions = vec![];
@@ -101,8 +96,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         .filter(|k| *k != "backing")
         .collect();
     if playlist {
-        // Like the Mixer: Master, then the tracks top to bottom, each bus
-        // followed by its members.
         let order: HashMap<String, usize> = music::playlist::track_order(score)
             .unwrap_or_default()
             .into_iter()
@@ -116,8 +109,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             )
         });
     } else {
-        // Tracks that play an instrument come first, then audio tracks, so a
-        // new audio track lands at the bottom of the timeline and mixer.
         names.sort_by_key(|id| {
             score["tracks"][*id]["instruments"]
                 .as_array()
@@ -127,8 +118,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     for id in std::iter::once("backing").chain(names) {
         let row = &score["tracks"][id];
         let name = track_name(score, id, playlist);
-        // A Playlist track plays the instrument under its own ID. A plain
-        // score's track lists the instruments it plays.
         let instruments = if playlist {
             match score["instruments"].get(id) {
                 Some(_) => json!([id]),
@@ -202,11 +191,8 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             }
         });
     let pages = if playlist {
-        // Page edits past the end of the song are valid spans.
         let mut data = json!({"score":{"playlist":score["playlist"],"tracks":score["tracks"],"regions":score["regions"],"clips":score["clips"]},
             "clock":[rate, u64::MAX, score["tempo"]]});
-        // Every local preview reads the meter and tempo back from this
-        // partial score.
         for key in ["meter", "tempo"] {
             if let Some(v) = score.get(key) {
                 data["score"][key] = v.clone();
@@ -215,7 +201,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         for kind in ["instruments", "effects"] {
             data["score"][kind] = json!({});
             for (id, node) in score[kind].as_object().into_iter().flatten() {
-                // Never copy compiler artifacts and executable bytes to the GUI.
                 data["score"][kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
                 if node["op"] == "native" {
@@ -245,8 +230,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                     }
                 }
                 if kind == "instruments" && node["op"] == "processor" {
-                    // Pass through only the UI's numeric control declarations.
-                    // Scheduled pitch and gate are written by the note lane.
                     let controls = node["spec"]["controls"].as_array().into_iter().flatten()
                         .filter(|c| !matches!(c["name"].as_str(), Some("freq"|"gate")))
                         .map(|c|json!({"name":c["name"],"default":c["default"],"min":c["min"],"max":c["max"]}))
@@ -255,8 +238,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 }
             }
         }
-        // A tempo change can fall inside one grid cell. Use Philoop’s
-        // precise clock for every selected, played and exported boundary.
         let mut projection = PlaylistView::new(&clock, &data["score"])?;
         let root = path.parent().unwrap();
         if let Ok(list) = Playlist::read(score) {
@@ -288,7 +269,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                     } else if spec["op"] == "pact" {
                         let bundle = spec["files"]["bundle"].as_str().map(|b| root.join(b));
                         instrument.missing = bundle.as_ref().is_none_or(|b| !b.is_file());
-                        // A PACT instrument goes by the plugin's own name.
                         let named = bundle
                             .and_then(|b| b.canonicalize().ok())
                             .filter(|b| b.starts_with(root))
@@ -328,7 +308,6 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     )
 }
 
-/// What the timeline calls a track: Master, its own name or its ID.
 fn track_name(score: &Value, id: &str, playlist: bool) -> String {
     let named = score["tracks"][id]["name"].as_str();
     match (id, playlist) {
@@ -338,8 +317,6 @@ fn track_name(score: &Value, id: &str, playlist: bool) -> String {
     }
 }
 
-/// Fit shows sixteen bars of a short song and eight empty bars after a long
-/// one, in bars of the song's meter.
 fn room(clock: &music::Clock, frames: u64, meter: music::Meter) -> Result<u64> {
     let bar = |n: u64| {
         clock.position(&json!({"beat":format!("{}/{}", n * meter.bar(), music::playlist::PPQ)}))
@@ -542,11 +519,8 @@ pub struct PlaylistView {
     pub sampler_waves: HashMap<String, Vec<f32>>,
 }
 
-/// What a draft view calls a PACT instrument. The song's projection reads
-/// the plugin's own name from its bundle.
 const PACT: &str = "PACT instrument";
 
-/// What the header calls an instrument track's instrument.
 fn instrument(score: &Value, list: &Playlist, id: &str) -> InstrumentView {
     let panel = list.panels.get(id).map(|p| p.name.clone());
     if let Some(s) = list.samplers.get(id) {
@@ -561,7 +535,6 @@ fn instrument(score: &Value, list: &Playlist, id: &str) -> InstrumentView {
     }
     let spec = &score["instruments"][id];
     let op = spec["op"].as_str().unwrap_or_default();
-    // A native instrument goes by its source file.
     let source = (op == "native")
         .then(|| spec["source"].as_str())
         .flatten()
@@ -708,8 +681,6 @@ impl PlaylistView {
                 .checked_add(length)
                 .context("Clip position overflow")?;
             view.bounds.insert(id.clone(), [at(p.tick)?, at(end)?]);
-            // The Playlist is linear in frames. Convert musical event times
-            // once per projection, including changes inside a clip.
             let win_end = p.offset.saturating_add(length);
             let mut miniatures = Vec::with_capacity(pattern.events.len());
             for note in pattern.events.values() {
@@ -845,8 +816,6 @@ fn waveform_keeps_an_isolated_transient_between_columns() -> Result<()> {
 fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result<()> {
     let note =
         |tick: u64, pitch: u8| json!({"tick":tick,"duration":960,"pitch":pitch,"velocity":90});
-    // Twice as fast from beat 4, the second bar. Kick and Keys play into the
-    // Drums bus, Keys sends to Verb before its fader, and Kick is soloed.
     let score = json!({
         "tempo":[[0,120],[4,240]],
         "tracks":{
@@ -882,9 +851,6 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
     });
     let clock = music::Clock::new(48000, u64::MAX, &score)?;
     let view = PlaylistView::new(&clock, &score)?;
-    // Top to bottom, Kick and Keys under Drums, the bus they play into,
-    // each with its kind, output and whether a solo leaves it audible: the
-    // soloed Kick and Drums.
     let rows: Vec<_> = view
         .tracks
         .iter()
@@ -952,15 +918,12 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
         })
     );
     assert_eq!(view.tracks[5].cut_self, Some(2));
-    // A bus lists what plays into it, and Master every track into Master.
     assert_eq!(view.tracks[0].strip.gain, 0.5);
     assert_eq!(view.tracks[0].strip.inputs, ["kick", "keys"]);
     assert_eq!(view.tracks[3].strip.inputs, ["keys"]);
     assert!(view.tracks[4].strip.mute);
     assert_eq!(view.master.gain, 0.9);
     assert_eq!(view.master.inputs, ["drums", "verb", "loops", "lead"]);
-    // The clips' frames follow the tempo change: beat 4 at 120 BPM, then
-    // four beats at 240. The two Keys clips share their notes.
     let clips: Vec<_> = view
         .clips
         .iter()
@@ -1003,9 +966,39 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
             ..Default::default()
         }]
     );
-    // The desktop reads the same projection back.
     let read: PlaylistView = serde_json::from_value(serde_json::to_value(&view)?)?;
     assert_eq!(read, view);
+    Ok(())
+}
+
+#[test]
+fn song_projection_keeps_pact_controls_and_pins_without_executable_content() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let plugin = json!({
+        "op": "pact", "params": {"gain": 0.5}, "state": {"gain": 0.75},
+        "files": {"bundle": "gain.pact"}, "view": "compact",
+        "wasm_b64": "executable-sentinel", "artifact": "compiler-sentinel"
+    });
+    let view = json!({
+        "rate": 48000, "frames": 96000, "files": {"gain.pact": "bundle-pin"},
+        "score": {
+            "tempo": [[0, 120]],
+            "tracks": {"keys": {"kind": "instrument", "name": "Keys", "position": 0, "effects": ["gain"]}},
+            "instruments": {"keys": plugin}, "effects": {"gain": plugin},
+            "playlist": {"samplers": {}, "patterns": {}, "placements": {}, "markers": {}}
+        }
+    });
+    let projected = song(&dir.path().join("controls.phlp"), &view)?;
+    for (kind, id) in [("instruments", "keys"), ("effects", "gain")] {
+        let node = &projected["pages"]["score"][kind][id];
+        assert_eq!(node["params"], plugin["params"]);
+        assert_eq!(node["state"], plugin["state"]);
+        assert_eq!(node["view"], plugin["view"]);
+        assert_eq!(node["bundle_pin"], "bundle-pin");
+    }
+    let serialized = serde_json::to_string(&projected)?;
+    assert!(!serialized.contains("executable-sentinel"));
+    assert!(!serialized.contains("compiler-sentinel"));
     Ok(())
 }
 
@@ -1045,8 +1038,6 @@ fn song_projection_preserves_native_instrument_label() -> Result<()> {
 
 #[test]
 fn the_playlist_view_nests_tracks_under_their_bus() -> Result<()> {
-    // Drums, folded, holds Kick and the Snares bus, which holds Snare. Keys
-    // and Verb are on Master, and Verb only receives Keys' send.
     let score = json!({
         "tempo":[[0,120]],
         "tracks":{
@@ -1067,8 +1058,6 @@ fn the_playlist_view_nests_tracks_under_their_bus() -> Result<()> {
     let clock = music::Clock::new(48000, u64::MAX, &score)?;
     let view = PlaylistView::new(&clock, &score)?;
     let json = serde_json::to_value(&view)?;
-    // The tree, top to bottom: each bus followed by its members, one step
-    // deeper, with how many members it has directly.
     let rows: Vec<Value> = json["tracks"]
         .as_array()
         .context("tracks")?
@@ -1095,14 +1084,12 @@ fn the_playlist_view_nests_tracks_under_their_bus() -> Result<()> {
             json!(["verb", 5, 0, null, false, 0]),
         ]
     );
-    // Strips list what plays into them in that order.
     assert_eq!(
         json["tracks"][1]["strip"]["inputs"],
         json!(["kick", "snares"])
     );
     assert_eq!(json["tracks"][5]["strip"]["inputs"], json!(["keys"]));
     assert_eq!(json["master"]["inputs"], json!(["keys", "drums", "verb"]));
-    // The desktop reads the same projection back.
     let read: PlaylistView = serde_json::from_value(json)?;
     assert_eq!(read, view);
     Ok(())
@@ -1113,7 +1100,6 @@ fn the_song_rows_follow_the_tree_after_master() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let path = root.join("nest.phlp");
-    // Kick sits in Drums. Its position counts among Drums' members.
     let view = music::project(
         &path,
         json!({

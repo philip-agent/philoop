@@ -1,5 +1,3 @@
-//! Exercise the docked workspace through the real desktop frame, including
-//! header tools, pane focus, floating plugins and settings across launches.
 use super::pages::{self, at, click, menu, settle, token};
 use super::*;
 use crate::fl::Pane;
@@ -10,7 +8,6 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-/// Where the next frame paints `text`, as a hand finds a button by its label.
 fn text_at(d: &mut Desktop, text: &str) -> Pos2 {
     d.frame_output(vec![], false)
         .shapes
@@ -22,7 +19,6 @@ fn text_at(d: &mut Desktop, text: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing {text}"))
 }
 
-/// A short stereo WAV at the song's rate.
 fn wav(path: &std::path::Path, frames: usize) {
     std::fs::write(
         path,
@@ -80,14 +76,12 @@ fn dock_launch_shows_playlist_above_mixer_without_window_buttons() {
             "{title} in {shown:?}"
         );
     }
-    // No footer: the status shows in the hint bar, under the menus.
     let hint = at(&d, "hint-bar");
     assert!(hint.y < crate::fl::TOP && hint.x < 400., "{hint:?}");
 }
 
 #[test]
 fn film_the_fl_workspace() {
-    // Stills of the default workspace for review, with PHILOOP_TRACE_DIR.
     let mut d = super::untitled::launch();
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-skeleton", 0).snap(&mut d, "");
@@ -104,12 +98,10 @@ fn film_the_fl_workspace() {
 fn the_file_menu_reaches_its_actions() {
     let mut d = super::untitled::launch();
     let first = d.app.working.as_ref().unwrap().dir().to_owned();
-    // New replaces an untitled song without edits at once.
     menu(&mut d, "FILE", "new");
     d.wait(|a| {
         !a.opening() && !a.reloading && a.working.as_ref().is_some_and(|w| w.dir() != first)
     });
-    // Open… asks the picker, here the probe, and asks to trust a song.
     let other = tempfile::tempdir().unwrap();
     let path = other.path().join("Other.phlp");
     philoop::Desk::default()
@@ -120,24 +112,19 @@ fn the_file_menu_reaches_its_actions() {
     assert!(matches!(d.app.dialog, Dialog::Open(..)));
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.dialog == Dialog::None);
-    // Export WAV… asks what follows the end.
     menu(&mut d, "FILE", "export");
     assert!(d.app.dialog == Dialog::Export);
     d.key(Key::Escape, Modifiers::NONE);
-    // Copy song path.
     menu(&mut d, "FILE", "copy-path");
     assert_eq!(d.app.status, "Copied song path");
-    // Takes submenu no longer exists in FILE, nor does a demo song.
     assert!(!d.app.pages.probes.contains_key("item-takes"));
     assert!(!d.app.pages.probes.contains_key("item-demo"));
-    // Trust and open opens the song Open… chose.
     d.app.probes.open_path = Some(path.clone());
     menu(&mut d, "FILE", "open");
     (0..3).for_each(|_| d.frame(vec![]));
     let trust = text_at(&mut d, "Trust and open");
     d.click(trust);
     d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Other");
-    // Edit, then FILE › Save writes directly to Other.phlp with no picker.
     let t = token(&d);
     d.app.page_write(json!({"op":"tempo","bpm":115}));
     settle(&mut d, &t);
@@ -148,13 +135,11 @@ fn the_file_menu_reaches_its_actions() {
         philoop::snapshot(&path, None).unwrap()["score"]["tempo"],
         json!([[0, 115]])
     );
-    // Save as… saves a standalone copy under the new name and keeps editing it.
     let copy = path.with_file_name("Copy.phlp");
     d.app.probes.save_path = Some(copy.clone());
     menu(&mut d, "FILE", "save-as");
     d.wait(|a| !a.saving && !a.bridge.unsettled() && a.song.as_ref().unwrap().title == "Copy");
     assert!(copy.is_file());
-    // Close closes the window, as the OS's close button does.
     click(&mut d, "menu-FILE");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -198,12 +183,10 @@ fn the_edit_and_add_menus_make_one_edit_each() {
         assert_eq!(data(&d).view.tracks.last().unwrap().kind, kind);
     }
     assert_eq!(data(&d).view.tracks.len(), 4);
-    // ADD › Marker marks the song position.
     let t = token(&d);
     menu(&mut d, "ADD", "marker");
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.markers.get("Marker 1"), Some(&0));
-    // EDIT › Undo and Redo.
     let t = token(&d);
     menu(&mut d, "EDIT", "undo");
     settle(&mut d, &t);
@@ -302,14 +285,12 @@ fn the_view_options_and_help_menus_reach_their_windows_and_dialogs() {
     menu(&mut d, "VIEW", "default-layout");
     assert!(!d.app.fl.bottom.collapsed);
     assert!(at(&d, "mixer-body").y > at(&d, "dock-divider").y);
-    // OPTIONS.
     menu(&mut d, "OPTIONS", "project-settings");
     assert!(d.app.dialog == Dialog::Settings);
     d.key(Key::Escape, Modifiers::NONE);
     menu(&mut d, "OPTIONS", "harness");
     assert!(d.app.dialog == Dialog::Harness);
     d.key(Key::Escape, Modifiers::NONE);
-    // HELP.
     menu(&mut d, "HELP", "about");
     assert!(d.app.dialog == Dialog::About);
     d.key(Key::Escape, Modifiers::NONE);
@@ -380,8 +361,6 @@ fn opening_a_clip_allows_a_session_reply_on_the_next_frame() {
     let mut d = pages::open();
     d.app.open_clip("keys.1");
 
-    // Play and the inspection share the worker's FIFO. Once it answers the
-    // inspection, the Play update is waiting for the very next frame.
     d.app.play();
     let control = d.app.control.as_ref().unwrap();
     let sent = control.sent;
@@ -394,7 +373,6 @@ fn opening_a_clip_allows_a_session_reply_on_the_next_frame() {
     assert_eq!(d.app.fl.clip.as_deref(), Some("keys.1"));
     assert_eq!(d.app.active_pane(), Some(Pane::PianoRoll));
 
-    // A rendered floating window must also release its frame's projection.
     let instrument = Win::Instrument("keys".into());
     let effect = Win::Effect("colour".into());
     d.app.open_window(instrument.clone());
@@ -546,7 +524,6 @@ fn dock_drag_and_layout_survive_restart_and_old_windows_fall_back_once() {
         serde_json::from_value::<crate::fl::WorkspaceLayout>(repaired["windows"].clone()).is_ok()
     );
     drop(restored);
-    // A damaged layout gives way to the default.
     std::fs::write(&settings, br#"{"windows":{"windows":"bad"}}"#).unwrap();
     let fresh = start();
     assert_eq!(at(&fresh, "dock-divider"), before);
@@ -607,7 +584,6 @@ fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
         .request(&json!({"op":"new","playlist":false,"path":plain}), false)
         .unwrap();
     let before = std::fs::read(&plain).unwrap();
-    // SQLite's own -wal and -shm files come and go with a reader.
     let listing = |d: &Desktop| -> Vec<_> {
         std::fs::read_dir(d.dir.path())
             .unwrap()
@@ -620,8 +596,6 @@ fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
     assert!(error.contains("This song has no Playlist"), "{error}");
     d.app.dialog = Dialog::None;
     d.wait(|a| !a.opening() && !a.bridge.unsettled());
-    // Non-`.phlp` files, including `.json` and legacy `.sqlite`, are refused
-    // without touching their directory.
     let bogus = d.dir.path().join("Plain.json");
     std::fs::write(&bogus, b"{}").unwrap();
     let legacy = d.dir.path().join("Legacy.sqlite");
@@ -636,7 +610,6 @@ fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
     }
     assert_eq!(std::fs::read(&plain).unwrap(), before);
     assert_eq!(listing(&d), files);
-    // The song that was open stays.
     let open = &d.app.song.as_ref().unwrap().workspace;
     assert_eq!(open.file_name().unwrap(), "test.phlp");
 }
@@ -658,8 +631,6 @@ fn dropping_a_phlp_song_opens_it_after_confirmation() {
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "112");
 }
 
-/// Input for detached windows' OS windows, by viewport, which a stand-in
-/// for the OS hands each one's pass, as eframe does.
 #[derive(Default)]
 struct Os {
     events: HashMap<ViewportId, Vec<Input>>,
@@ -732,15 +703,12 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
             })
             .to_vec()
     };
-    // Space typed into the detached instrument plays the song, as in the main
-    // window, and Space again stops.
     send(&plugin, tap(Key::Space, Modifiers::NONE));
     d.frame(vec![]);
     assert!(d.app.playing);
     send(&plugin, tap(Key::Space, Modifiers::NONE));
     d.frame(vec![]);
     assert!(!d.app.playing);
-    // Ctrl+Z also works in the detached instrument.
     let t = token(&d);
     d.app.fl_edit(json!({"op":"tempo","bpm":100}));
     settle(&mut d, &t);
@@ -761,7 +729,6 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
                 ..Default::default()
             })
     };
-    // The detached Instrument takes a sample into the selected Sampler.
     drop_on(&plugin);
     send(&plugin, vec![Input::PointerMoved(pos2(40., 96.))]);
     d.frame(vec![]);
@@ -774,7 +741,6 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
                 .sample
                 .is_some()
     });
-    // Dropping below the last track in the workspace creates a new audio track.
     d.app.show_pane(Pane::Playlist);
     d.frame(vec![]);
     let playlist = d.app.fl.playlist_rect.center();
@@ -796,13 +762,11 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     d.space();
     d.wait(|s| s.playing);
     d.pull(9600);
-    // The kick on bar 1 shows on Master and its own strip.
     d.wait(|a| a.fl_level_track("backing")[0] > 0.01);
     assert_eq!(d.app.fl_level_track("pad"), [0.; 2]);
     assert!(d.app.fl_level_track("kick").iter().any(|l| *l > 0.01));
     d.space();
     assert!(!d.app.playing);
-    // Stopped, the session reads silence at once, and the meters fall to it.
     let levels = d.inspect(|s| s.levels());
     assert!(levels.tracks.values().all(|l| *l == [0.; 2]));
     d.wait(|a| a.fl_level_track("backing") == [0.; 2] && a.fl_level_track("kick") == [0.; 2]);
@@ -811,7 +775,6 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
 #[test]
 fn stale_rename_and_type_value_popups_close_when_target_disappears() {
     let mut d = pages::open();
-    // 1. Open F2 Rename & color on snare, then delete snare behind it.
     d.app.show_pane(Pane::Playlist);
     d.app.select_track("snare");
     d.frame(vec![]);
@@ -829,7 +792,6 @@ fn stale_rename_and_type_value_popups_close_when_target_disappears() {
         "Rename & color popup must close when its track is deleted"
     );
 
-    // 2. Open F2 Rename & color on kick.1 in Piano roll, then delete kick.1.
     d.app.open_clip("kick.1");
     d.frame(vec![]);
     d.key(Key::F2, Modifiers::NONE);
@@ -846,7 +808,6 @@ fn stale_rename_and_type_value_popups_close_when_target_disappears() {
         "Rename & color popup must close when its clip is deleted"
     );
 
-    // 3. Type in value popup closes when its track, send, or effect disappears.
     d.app.fl.type_value.path = vec!["tracks".into(), "hat".into(), "gain".into()];
     let t = token(&d);
     d.app.fl_edit(json!({"op":"delete_track","track":"hat"}));
@@ -906,7 +867,6 @@ fn opening_another_song_clears_copied_clips_with_mixer_focused() {
     d.app
         .fl_edit_later(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
-    // Select both a MIDI clip and an audio clip, then Ctrl+C to fill both clipboards.
     d.key(Key::A, Modifiers::COMMAND);
     d.key(Key::C, Modifiers::COMMAND);
     assert!(!d.app.fl.clipboard.clips.is_empty());
@@ -980,7 +940,6 @@ fn ctrl_alt_shortcuts_do_not_trigger_save_open_new_or_history() {
         "Ctrl+Alt+Z must not trigger Undo"
     );
 
-    // Plain Ctrl+Z still undoes; Ctrl+Alt+Y and Ctrl+Alt+Shift+Z must not redo.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);

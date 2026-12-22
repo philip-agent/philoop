@@ -97,8 +97,6 @@ fn interpolation_monitor_and_dry_evidence() -> Result<()> {
 }
 #[test]
 fn input_glitch_leaves_the_take_without_exact_clips() -> Result<()> {
-    // A dropped capture packet moves every later frame earlier by its length,
-    // so frame 24000 of the take may have played against a later backing frame.
     let mut r = json!({"mode":"record","frames":48000,"played_frames":48000,"backing_frames":48000,
         "route":[[0,48000]],"gaps":[],"monitor_gaps":[],"input_xruns":1,"complete":false});
     let rows = passes(&r, "v", [24000, 25000], None)?;
@@ -150,7 +148,6 @@ fn midi_file_and_boundary_retrigger() -> Result<()> {
     assert_eq!(data["notes"]["line-2"]["release"], 19);
     Ok(())
 }
-/// A caller-supplied test instrument. Each note holds its velocity as a level.
 struct Level;
 struct Held(f32);
 impl Voice for Held {
@@ -194,7 +191,6 @@ fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Resu
     let notes = import_midi(&file, 48000, "duo", "n")?["notes"].clone();
     assert_eq!(notes["n-1"]["midi_track"], 1);
     assert_eq!(notes["n-2"]["midi_track"], 2);
-    // A caller-supplied instrument plays the imported unisons.
     let source = d.path().join("duo.rs");
     std::fs::write(&source, "caller-supplied test instrument")?;
     let digest = philoop_engine::batch::sha(&source)?;

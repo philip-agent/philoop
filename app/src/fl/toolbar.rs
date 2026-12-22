@@ -1,16 +1,11 @@
-//! FL Studio's toolbar: the main menu and the transport on the first row,
-//! the hint bar and global snap on the second.
 use super::*;
 use crate::controls::{MenuBar, Toggle};
 use egui_phosphor::regular as ph;
 
 const MENUS: [&str; 6] = ["FILE", "EDIT", "ADD", "VIEW", "OPTIONS", "HELP"];
 
-/// FL Studio's key for the browser, which holds the agent sessions.
 pub(crate) const BROWSER_KEY: &str = "Alt+F8";
 
-/// A menu item with its shortcut, found by tests as `item-<key>`. A click
-/// closes the menu.
 fn item(ui: &mut Ui, pages: &mut pages::Editor, key: &str, label: &str, keys: &str) -> bool {
     item_if(ui, pages, key, label, keys, true)
 }
@@ -33,8 +28,6 @@ fn item_if(
 }
 
 impl Studio {
-    /// The toolbar in `r`. The hint bar's text waits for `hint_bar`, after
-    /// the windows have said what is under the mouse.
     pub(super) fn toolbar(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
         let p = ui.painter().clone();
         p.block(r, 0, HEADER);
@@ -42,7 +35,6 @@ impl Studio {
         let row =
             |n: f32| Rect::from_min_size(pos2(r.left(), r.top() + 32. * n), vec2(r.width(), 32.));
         let (one, two) = (row(0.), row(1.));
-        // The main menu, then the transport, as in FL Studio.
         let menus = rect(6., one.top() + 3., 366., 26.);
         p.block(menus, 4, rgb(0x2b2c31));
         MenuBar::new(&MENUS)
@@ -51,7 +43,6 @@ impl Studio {
                 self.menu(title, ui, s)
             });
         let mut x = menus.right() + 10.;
-        // Play, as Space, and Stop.
         let play = rect(x, one.top() + 3., 30., 26.);
         let response = target(ui, play, "play");
         self.pages.probe("play", play.center());
@@ -122,7 +113,6 @@ impl Studio {
         x += 36.;
         self.tempo_control(ui, s, rect(x, one.top() + 3., 78., 26.));
         x += 86.;
-        // FL Studio's clock: click toggles M:S:CS and BAR:BEAT:STEP.
         let face = rect(x, one.top() + 2., 124., 28.);
         let clock_resp = target(ui, face, "clock-toggle");
         if clock_resp.clicked() {
@@ -157,7 +147,6 @@ impl Studio {
             QUIET,
         );
         self.pages.probe("clock", face.center());
-        // The song's name, as FL Studio shows its project's (with * when unsaved).
         let title = if self.dirty() {
             format!("{}*", s.title)
         } else {
@@ -176,7 +165,6 @@ impl Studio {
             14.,
             QUIET,
         );
-        // The hint bar sits under the menu.
         let hints = rect(6., two.top() + 2., 366., 28.);
         p.block(hints, 4, rgb(0x1a1b1e));
         p.outline(hints, 4, rgb(0x2e3035));
@@ -236,7 +224,6 @@ impl Studio {
         });
     }
 
-    /// A marker at the song position, named as FL Studio numbers them.
     fn add_marker(&mut self, d: &Pages) {
         let beat = d.clock.display_beat(self.position).unwrap_or_default();
         let tick = (beat * philoop_music::playlist::PPQ as f64).round().max(0.) as u64;
@@ -249,7 +236,6 @@ impl Studio {
         );
     }
 
-    /// The items of one main menu.
     fn menu(&mut self, title: &str, ui: &mut Ui, s: &Song) {
         let pages = s.pages.as_ref();
         let command = if cfg!(target_os = "macos") {
@@ -290,8 +276,6 @@ impl Studio {
                 {
                     self.dialog = Dialog::Recovery;
                 }
-                // Like FL Studio, the song's newest backup, from a session
-                // that ended without closing.
                 let projects = self.projects.as_deref();
                 let backup = philoop::untitled::backups_for(projects, self.saved_path.as_deref())
                     .and_then(|backups| philoop::untitled::last_backup(&backups, &s.title));
@@ -399,7 +383,6 @@ impl Studio {
         }
     }
 
-    /// The hint bar: what is under the mouse, else the status.
     pub(super) fn hint_bar(&mut self, ui: &mut Ui) {
         let r = rect(14., 34., 352., 28.);
         let failed = !self.pages.failed.is_empty();

@@ -13,7 +13,6 @@ use std::sync::{
     Arc,
 };
 
-/// Failures named in messages. Any other kind reads as a device error.
 const CAUSES: [ErrorKind; 8] = [
     ErrorKind::DeviceBusy,
     ErrorKind::DeviceNotAvailable,
@@ -59,7 +58,6 @@ impl Health {
                 self.xruns.fetch_add(1, Ordering::Relaxed);
             }
             kind => {
-                // Keep the first failure. Later errors usually follow from it.
                 if let Some(i) = CAUSES.iter().position(|k| *k == kind) {
                     let _ = self.cause.compare_exchange(
                         UNNAMED,
@@ -104,7 +102,6 @@ impl Direction {
         };
         let mut entries = Vec::new();
         for device in devices {
-            // A device can be unplugged during enumeration. Never invent an index as its ID.
             let Ok(id) = device.id() else { continue };
             let name = device
                 .description()
@@ -187,8 +184,8 @@ fn choose(
         .map(|(_, cfg)| cfg)
 }
 
-// CPAL may deliver a different frame count on every callback. Only integer devices
-// need conversion storage. Allocate it once and split larger buffers on frame boundaries.
+// EXTERNAL: CPAL may deliver a different frame count on every callback. Only integer devices
+//   need conversion storage. Allocate it once and split larger buffers on frame boundaries.
 const SCRATCH_FRAMES: usize = 1024;
 
 fn pcm_input<T: Sample>(
@@ -220,7 +217,7 @@ fn pcm_output<T: Sample + FromSample<f32>>(
             samples.fill(0.0);
             fill(samples, index == 0);
             for (dst, &src) in part.iter_mut().zip(samples.iter()) {
-                // Integer PCM uses [-1, 1). In particular, +1 would overflow I24.
+                // EXTERNAL: Integer PCM uses [-1, 1). In particular, +1 would overflow I24.
                 *dst = T::from_sample(src.clamp(-1.0, 1.0 - f32::EPSILON / 2.0));
             }
         }
@@ -333,7 +330,7 @@ mod tests {
         assert!(health.failed.load(Ordering::Acquire));
     }
 
-    // WASAPI reports a dropped capture packet as Xrun and keeps capturing.
+    // EXTERNAL: WASAPI reports a dropped capture packet as Xrun and keeps capturing.
     #[test]
     fn glitches_are_counted_and_the_first_failure_names_its_cause() {
         let health = Health::default();

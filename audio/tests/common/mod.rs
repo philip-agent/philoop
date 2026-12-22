@@ -1,4 +1,3 @@
-//! Shared WAV helpers for integration tests.
 #![allow(dead_code)]
 use anyhow::Result;
 use hound::{SampleFormat, WavSpec, WavWriter};

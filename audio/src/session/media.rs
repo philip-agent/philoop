@@ -13,9 +13,6 @@ use std::{
 };
 const PAGE: usize = 4096;
 const JUMP_PAGES: usize = 8;
-// Up to four disjoint two-page destinations, each with at most four
-// additional pages to cover an unaligned 16k ring plus a retained tail. Keep two
-// generations. Storage is allocated lazily by the writer or page service.
 const HEADS: usize = 48;
 const _: () = assert!(HEADS <= u64::BITS as usize);
 const ROLL: usize = 7;
@@ -28,10 +25,6 @@ fn blend(a: Stereo, b: Stereo, fraction: f64) -> Sample {
     std::array::from_fn(|i| interpolate(a[i], b[i], fraction))
 }
 
-// A direct cursor caches consecutive source frames. A mapped cursor caches
-// both raw neighbours per *audible project tick*, in playback order. Thus
-// any render block still intersects at most two pages, even in reverse or
-// at a stride larger than a source page. Only the renderer interpolates.
 #[derive(Clone, Copy, PartialEq)]
 struct Mapping {
     clock: SampleClock,
@@ -39,8 +32,6 @@ struct Mapping {
 }
 
 impl Mapping {
-    // The caller supplies <= PAGE pairs. Split sparse reads (at most 12
-    // levels), so a huge stride cannot allocate or scan the skipped span.
     fn gather(
         &self,
         file: &mut File,
@@ -125,8 +116,8 @@ impl Page {
         } else {
             blend(a, bytemuck::cast(cells[index + 1].load(SeqCst)), fraction)
         };
-        // A reinstalled page always has identical bytes. A generation
-        // counter also detects A -> B -> A with a B sample in the middle.
+        // SAFETY: A reinstalled page always has identical bytes. A generation
+        //   counter also detects A -> B -> A with a B sample in the middle.
         (self.number.load(SeqCst) == n && self.generation.load(SeqCst) == before).then_some(value)
     }
 }
@@ -174,14 +165,14 @@ impl Cursor {
         {
             return Ok(());
         }
-        // A sequential fill has a spare slot. All pages in the published
-        // window stay readable while the next page is being loaded.
+        // SAFETY: A sequential fill has a spare slot. All pages in the published
+        //   window stay readable while the next page is being loaded.
         if loaded != EMPTY && (wanted == loaded || wanted == loaded + 1) {
             return self.fill(wanted);
         }
-        // Invalidate before sampling the demand again. A renderer that
-        // has published n and then sees a completed fill can rely on its
-        // rolling pages: no older, incompatible fill is still in flight.
+        // SAFETY: Invalidate before sampling the demand again. A renderer that
+        //   has published n and then sees a completed fill can rely on its
+        //   rolling pages: no older, incompatible fill is still in flight.
         self.loaded.store(EMPTY, SeqCst);
         self.fill(self.wanted.load(SeqCst))
     }
@@ -202,9 +193,6 @@ impl Cursor {
     }
 }
 
-// Moving an interval can reuse its disk cursor. Pin ownership, however,
-// belongs to a particular event and applied route. Do not rely on pages
-// left behind by a retired lease or held by a still speculative revision.
 pub(super) struct Head {
     cursor: Arc<Cursor>,
     active: AtomicU64,
@@ -212,8 +200,6 @@ pub(super) struct Head {
 }
 
 impl Head {
-    // Convert a nonempty interval of hit ages to page coordinates. Intersect
-    // with real source coverage, including a reverse entry from beyond EOF.
     fn window(&self, offset: u64, start: u64, end: u64) -> std::ops::Range<u64> {
         let c = &self.cursor;
         let span = if let Some(map) = c.mapping {
@@ -244,8 +230,6 @@ impl Event {
         let age = pos - self.start;
         let window = head.window(self.offset, age, age + span.min(self.stop - pos));
         if window.is_empty() || c.worker.failed.load(SeqCst) {
-            // EOF is valid zero extension. A failed service is terminal:
-            // leave exact fault-frame reporting to the normal sample path.
             return true;
         }
         let first = window.start / PAGE as u64;
@@ -515,8 +499,6 @@ impl Bank {
         source: Arc<Disk>,
         clock: Option<SampleClock>,
     ) -> Result<Arc<Cursor>> {
-        // A moved hit can reuse its pages. A different mapping must never
-        // overwrite the taps still being used by the previous revision.
         if let Some(event) = self.streams.get(&id) {
             if let Sound::Stream(head) = &event.sound {
                 let c = &head.cursor;
@@ -581,7 +563,6 @@ impl Bank {
                 Sound::Pcm(x.clone(), clock(*rate, x.len() as u64).map(Box::new))
             }
             Asset::File(x) => {
-                // A hold needs only one ordinary source frame.
                 let hold = speed == 0.;
                 let mapping = if hold { None } else { clock(x.rate, x.len) };
                 Sound::Stream(Arc::new(Head {
@@ -665,14 +646,11 @@ impl Bank {
         frame: u64,
         burst: usize,
     ) -> Result<Leases> {
-        // Preserve unrelated cursors and pinned pages. Only changed read
-        // heads need I/O, even when several visits are in flight.
         let mut leases = (*self.leases).clone();
         for id in delta.keys() {
             if let Some(e) = streams.get(id) {
                 let mut pins = Pins::default();
                 pins.reserve(e, visits, frame, burst)?;
-                // Changed events have a private head until publication.
                 pins.activate();
                 leases.insert(*id, Arc::new(pins));
             } else {

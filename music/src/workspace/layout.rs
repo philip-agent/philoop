@@ -1,4 +1,3 @@
-//! Channel constraints for native admission and live clip rerouting.
 use super::string;
 use crate::arrange::{names, object, rows};
 use anyhow::{Context, Result};
@@ -73,8 +72,6 @@ fn layout(v: &Value, root: &Path) -> Result<Value> {
     let mut widths = BTreeSet::from([0, 1, 2]);
     for (id, name) in rows(s, "takes")? {
         let w = channels(name.as_str().context("take path")?);
-        // A pinned file can also be source code. Validate even idle takes
-        // before a subsequent pad or clip edit can activate them.
         anyhow::ensure!(
             !playlist || matches!(w, 1 | 2),
             "Playlist take {id} needs a readable, nonempty mono or stereo WAV"
@@ -92,13 +89,10 @@ fn layout(v: &Value, root: &Path) -> Result<Value> {
     let tracks = object(&s["tracks"])?;
     for id in std::iter::once("backing").chain(tracks.keys().map(String::as_str)) {
         let t = &s["tracks"][id];
-        // A plain score's listed instruments.
         let mut fixed = names(t, "instruments")?
             .map(|k| source(&s["instruments"][k]))
             .collect::<Vec<_>>();
         if playlist {
-            // Every Playlist track sums in stereo, upmixing mono clips and
-            // samples to dual mono before its effects.
             fixed.push(2);
             if id != "backing" {
                 if let Some(spec) = s["instruments"].get(id) {
@@ -111,7 +105,6 @@ fn layout(v: &Value, root: &Path) -> Result<Value> {
             }
         } else if id == "backing" {
             fixed.push(source(&v["backing"]));
-            // Master sums every track's stereo output.
             if tracks.keys().any(|k| k != "backing") {
                 fixed.push(2);
             }
@@ -180,8 +173,6 @@ pub(super) fn import(v: &mut Value, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Load the score with its channel layout and check it. Tracks feed
-/// independent effect chains, so one pass checks all of them.
 pub(super) fn checked(v: &Value, root: &Path) -> Result<crate::score::Score> {
     let mut data = v.clone();
     import(&mut data, root)?;

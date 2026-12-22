@@ -1,14 +1,3 @@
-//! Third-party PACT ABI v1 conformance tests (no `pact-lang` dependency).
-//!
-//! Emits standalone `wasm32` modules matching the C/Rust ABI reference in
-//! `pact/SPEC.md` and verifies:
-//! - Custom `pact_format_param` display formatting
-//! - Host transport sync via `pact_set_transport`
-//! - Non-redistributable commercial bundle metadata (`redistributable: false`)
-//!   and `CoreRef` project reference generation with optional `frozen_stem`.
-//! - The host information of §4: the version gate, the transport and track
-//!   records, the render mode, missing and wrongly typed optional exports,
-//!   and no allocation per block.
 use pact_host::{HostConfig, PactEngine};
 use pact_spec::{
     abi::{
@@ -33,13 +22,7 @@ fn mem(offset: u64, align: u32) -> MemArg {
     }
 }
 
-/// Build a minimal third-party stereo gain `.wasm` exporting `pact_format_param`
-/// and `pact_set_transport` (as an external C or Rust plugin would).
 fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
-    // Static memory layout:
-    //   0x0100.. : manifest JSON bytes
-    //   0x0800.. : formatted label "UNITY" (5 bytes)
-    //   0x1000.. : host I/O arena (`pact_io_base`)
     const MANIFEST_ADDR: u32 = 0x0100;
     const FMT_ADDR: u32 = 0x0800;
     const IO_BASE: u32 = 0x1000;
@@ -47,16 +30,6 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
 
     let mut module = Module::new();
 
-    // Types:
-    // 0: () -> u32
-    // 1: (u32, u32) -> i32
-    // 2: (f64, u32, u32, u32) -> i32   (pact_init)
-    // 3: () -> ()
-    // 4: (u32, u32, u32, u32, u32) -> i32
-    // 5: (u32, f64) -> ()              (pact_set_param)
-    // 6: (u32) -> f64
-    // 7: (u32, f64, u32, u32) -> i32   (pact_format_param)
-    // 8: (u32, u32) -> ()              (pact_set_transport)
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
     types
@@ -87,16 +60,16 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     module.section(&types);
 
     let mut funcs = FunctionSection::new();
-    funcs.function(0); // 0: pact_abi_version
-    funcs.function(0); // 1: pact_io_base
-    funcs.function(1); // 2: pact_describe
-    funcs.function(2); // 3: pact_init
-    funcs.function(3); // 4: pact_reset
-    funcs.function(4); // 5: pact_process
-    funcs.function(5); // 6: pact_set_param
-    funcs.function(6); // 7: pact_get_param
-    funcs.function(7); // 8: pact_format_param
-    funcs.function(8); // 9: pact_set_transport
+    funcs.function(0);
+    funcs.function(0);
+    funcs.function(1);
+    funcs.function(2);
+    funcs.function(3);
+    funcs.function(4);
+    funcs.function(5);
+    funcs.function(6);
+    funcs.function(7);
+    funcs.function(8);
     module.section(&funcs);
 
     let mut memories = MemorySection::new();
@@ -109,7 +82,6 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     });
     module.section(&memories);
 
-    // Globals: 0 = gain (f64, default 1.0), 1 = last_bpm (f64, default 120.0)
     let mut globals = GlobalSection::new();
     globals.global(
         GlobalType {
@@ -145,19 +117,16 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
 
     let mut code = CodeSection::new();
 
-    // 0: pact_abi_version
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(ABI_VERSION as i32));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 1: pact_io_base
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(IO_BASE as i32));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 2: pact_describe(out_ptr, out_cap)
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(manifest_json.len() as i32));
@@ -177,21 +146,16 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 3: pact_init
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 4: pact_reset
     let mut f = Function::new([]);
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 5: pact_process(in_ptr, out_ptr, frames, ev_ptr, ev_count)
-    // Multiplies every sample across both stereo planes by `gain * (last_bpm / 120.0)`.
     let mut f = Function::new([(2, ValType::I32), (1, ValType::F32)]);
-    // local 5 = total_samples = frames * 2, local 6 = idx, local 7 = scale
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(2));
     f.instruction(&Instruction::I32Mul);
@@ -213,7 +177,6 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     f.instruction(&Instruction::I32GeU);
     f.instruction(&Instruction::BrIf(1));
 
-    // out[idx] = in[idx] * scale
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::LocalGet(6));
     f.instruction(&Instruction::I32Const(4));
@@ -241,7 +204,6 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 6: pact_set_param(id, val) -> ()
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Eqz);
@@ -252,13 +214,11 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 7: pact_get_param(id)
     let mut f = Function::new([]);
     f.instruction(&Instruction::GlobalGet(0));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 8: pact_format_param(id, val, out_ptr, out_cap) -> i32
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Const(0));
@@ -285,8 +245,6 @@ fn build_third_party_gain_wasm(manifest_json: &[u8]) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 9: pact_set_transport(info_ptr, info_len): the tempo at byte 24, when
-    // the record is whole and its HAS_TEMPO flag (bit 0) is set.
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(TRANSPORT_SIZE as i32));
@@ -373,7 +331,6 @@ fn third_party_wasm_conforms_to_pact_abi_v1_format_transport_and_core_ref() {
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     let wasm = build_third_party_gain_wasm(&manifest_bytes);
 
-    // Commercial non-redistributable packaging (`redistributable: false`) + `CoreRef`.
     let mut bundle = PluginBundle::from_wasm(manifest, &wasm).unwrap();
     bundle.redistributable = false;
     let core_ref = bundle.core_ref(Some("Stems/gain-frozen.wav".into()));
@@ -392,10 +349,8 @@ fn third_party_wasm_conforms_to_pact_abi_v1_format_transport_and_core_ref() {
     let compiled = engine.compile_bundle(&bundle).unwrap();
     let mut inst = compiled.instantiate(48_000.0, 64, None, None).unwrap();
 
-    // Custom `pact_format_param` export overrides default formatting.
     assert_eq!(inst.format_param(0, 1.0).unwrap(), "UNITY");
 
-    // Set param = 0.5 and transport tempo = 240.0 -> combined scale = 0.5 * (240 / 120) = 1.0.
     inst.set_param(0, 0.5).unwrap();
     let transport = Transport {
         flags: transport_flags::IS_PLAYING
@@ -424,22 +379,14 @@ fn third_party_wasm_conforms_to_pact_abi_v1_format_transport_and_core_ref() {
     assert!((out_r[0] - (-0.5)).abs() < 1e-6);
 }
 
-/// How the host-information conformance module is built.
 #[derive(Clone, Copy)]
 struct Recorder {
-    /// What `pact_abi_version` returns.
     version: u32,
-    /// Export `pact_set_transport(info_ptr, info_len)`; `scalar` exports a
-    /// wrong, seven-scalar signature instead.
     transport: bool,
     scalar: bool,
-    /// Export `pact_set_render_mode`, returning this status for a known mode.
     render_mode: Option<i32>,
-    /// Export `pact_set_track_info`.
     track_info: bool,
-    /// Manage memory through `pact_alloc` instead of `pact_io_base`.
     guest_alloc: bool,
-    /// `pact_describe` traps, so a host must refuse the core before it.
     describe_traps: bool,
 }
 
@@ -470,20 +417,20 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     const MANIFEST_ADDR: u32 = 0x0100;
     let mut module = Module::new();
     let mut types = TypeSection::new();
-    types.ty().function([], [ValType::I32]); // 0: () -> i32
+    types.ty().function([], [ValType::I32]);
     types
         .ty()
-        .function([ValType::I32, ValType::I32], [ValType::I32]); // 1
+        .function([ValType::I32, ValType::I32], [ValType::I32]);
     types.ty().function(
         [ValType::F64, ValType::I32, ValType::I32, ValType::I32],
         [ValType::I32],
-    ); // 2: pact_init
-    types.ty().function([], []); // 3
-    types.ty().function([ValType::I32; 5], [ValType::I32]); // 4: pact_process
-    types.ty().function([ValType::I32, ValType::F64], []); // 5
-    types.ty().function([ValType::I32], [ValType::F64]); // 6
-    types.ty().function([ValType::I32, ValType::I32], []); // 7: records
-    types.ty().function([ValType::I32], [ValType::I32]); // 8: render mode, alloc
+    );
+    types.ty().function([], []);
+    types.ty().function([ValType::I32; 5], [ValType::I32]);
+    types.ty().function([ValType::I32, ValType::F64], []);
+    types.ty().function([ValType::I32], [ValType::F64]);
+    types.ty().function([ValType::I32, ValType::I32], []);
+    types.ty().function([ValType::I32], [ValType::I32]);
     types.ty().function(
         [
             ValType::I32,
@@ -495,12 +442,9 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
             ValType::I32,
         ],
         [],
-    ); // 9: the wrong scalar transport
+    );
     module.section(&types);
 
-    // Functions: 0 abi, 1 io_base or alloc, 2 describe, 3 init, 4 reset,
-    // 5 process, 6 set_param, 7 get_param, 8 set_transport, 9 render mode,
-    // 10 track info.
     let mut funcs = FunctionSection::new();
     funcs.function(0);
     funcs.function(if r.guest_alloc { 8 } else { 0 });
@@ -510,7 +454,7 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     funcs.function(if r.scalar { 9 } else { 7 });
     funcs.function(8);
     funcs.function(7);
-    funcs.function(1); // Accept a JSON preset.
+    funcs.function(1);
     module.section(&funcs);
 
     let mut memories = MemorySection::new();
@@ -523,8 +467,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     });
     module.section(&memories);
 
-    // Globals: 0 transport ptr, 1 transport len, 2 transport calls, 3 mode,
-    // 4 mode calls, 5 track calls, 6 bump pointer, 7 alloc calls.
     let mut globals = GlobalSection::new();
     for init in [0, 0, 0, 0, 0, 0, ARENA as i32, 0] {
         globals.global(
@@ -572,13 +514,11 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     };
     let mut code = CodeSection::new();
 
-    // 0: pact_abi_version
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(r.version as i32));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 1: pact_io_base, or pact_alloc(bytes) bumping 16-byte blocks
     let mut f = Function::new([]);
     if r.guest_alloc {
         count(&mut f, 7);
@@ -597,7 +537,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 2: pact_describe(out_ptr, out_cap)
     let mut f = Function::new([]);
     if r.describe_traps {
         f.instruction(&Instruction::Unreachable);
@@ -620,21 +559,16 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 3: pact_init
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 4: pact_reset
     let mut f = Function::new([]);
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 5: pact_process(in_ptr, out_ptr, frames, ev_ptr, ev_count)
-    // local 5 = i
     let mut f = Function::new([(1, ValType::I32)]);
-    // Store `value` (f32 on the stack after `addr`) into out[channel][i].
     let byte_loop = |f: &mut Function, n: u32, source: &dyn Fn(&mut Function), right: bool| {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::LocalSet(5));
@@ -644,7 +578,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         f.instruction(&Instruction::I32Const(n as i32));
         f.instruction(&Instruction::I32GeU);
         f.instruction(&Instruction::BrIf(1));
-        // out address
         f.instruction(&Instruction::LocalGet(1));
         if right {
             f.instruction(&Instruction::LocalGet(2));
@@ -656,7 +589,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         f.instruction(&Instruction::I32Const(4));
         f.instruction(&Instruction::I32Mul);
         f.instruction(&Instruction::I32Add);
-        // the byte at source + i
         source(f);
         f.instruction(&Instruction::LocalGet(5));
         f.instruction(&Instruction::I32Add);
@@ -671,8 +603,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
     };
-    // Report the ABI event count at left[150]. For nonempty blocks
-    // report the first four event slots on the right instead of track info.
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::F32ConvertI32U);
@@ -690,7 +620,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
-    // Left: the transport record, read through the host's pointer now.
     f.instruction(&Instruction::GlobalGet(1));
     f.instruction(&Instruction::I32Const(TRANSPORT_SIZE as i32));
     f.instruction(&Instruction::I32GeU);
@@ -704,7 +633,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         false,
     );
     f.instruction(&Instruction::End);
-    // Then the length and the counts, at left 128..134.
     for (i, global) in [1u32, 2, 3, 4, 5, 7].into_iter().enumerate() {
         f.instruction(&Instruction::LocalGet(1));
         f.instruction(&Instruction::I32Const(((TRANSPORT_SIZE + i) * 4) as i32));
@@ -713,7 +641,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         f.instruction(&Instruction::F32ConvertI32U);
         f.instruction(&Instruction::F32Store(mem(0, 2)));
     }
-    // Right: the track record as copied during `pact_set_track_info`.
     byte_loop(
         &mut f,
         TRACK_INFO_SIZE as u32,
@@ -726,7 +653,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 6: pact_set_param, 7: pact_get_param
     let mut f = Function::new([]);
     f.instruction(&Instruction::End);
     code.function(&f);
@@ -735,7 +661,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 8: pact_set_transport(info_ptr, info_len): keep the pointer, no copy.
     let mut f = Function::new([]);
     if !r.scalar {
         f.instruction(&Instruction::LocalGet(0));
@@ -747,7 +672,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 9: pact_set_render_mode(mode) -> status
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Const(RENDER_OFFLINE as i32));
@@ -763,7 +687,6 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     f.instruction(&Instruction::End);
     code.function(&f);
 
-    // 10: pact_set_track_info(info_ptr, info_len): copy it now.
     let mut f = Function::new([]);
     f.instruction(&Instruction::I32Const(TRACK_ADDR as i32));
     f.instruction(&Instruction::LocalGet(0));
@@ -836,7 +759,6 @@ fn recorder_manifest() -> Vec<u8> {
     serde_json::to_vec(&manifest).unwrap()
 }
 
-/// What one block of the recorder reports.
 struct Report {
     transport: Transport,
     counts: [u32; 6],
@@ -879,8 +801,6 @@ fn recorder(r: Recorder) -> anyhow::Result<pact_host::PactInstance> {
         .instantiate(48_000.0, 512, None, None)
 }
 
-/// A host refuses a core whose ABI version it doesn't implement before
-/// calling anything else, and names both versions.
 #[test]
 fn a_core_of_another_abi_version_is_refused_before_any_other_call() {
     for version in [0, ABI_VERSION + 1] {
@@ -901,9 +821,6 @@ fn a_core_of_another_abi_version_is_refused_before_any_other_call() {
     }
 }
 
-/// Every block, `pact_set_transport` receives the 128-byte record in the
-/// documented little-endian layout, valid through `pact_process`, with the
-/// flags saying which values the host gives.
 #[test]
 fn the_transport_record_reaches_the_core_before_every_block() {
     let mut inst = recorder(Recorder::default()).unwrap();
@@ -928,7 +845,7 @@ fn the_transport_record_reaches_the_core_before_every_block() {
     };
     let first = record(&mut inst, &full);
     assert_eq!(first.transport, full);
-    // The transport pointer remains valid until the next transport call.
+    // SAFETY: The transport pointer remains valid until the next transport call.
     let mut bytes = [0u8; TRANSPORT_SIZE];
     full.encode(&mut bytes);
     let offset = 0x3000;
@@ -940,15 +857,11 @@ fn the_transport_record_reaches_the_core_before_every_block() {
     );
     assert_eq!(first.counts[0] as usize, TRANSPORT_SIZE);
     assert_eq!(first.counts[1], 1, "one call per block");
-    // A host that gives nothing sends zeros.
     let empty = record(&mut inst, &Transport::default());
     assert_eq!(empty.transport, Transport::default());
     assert_eq!(empty.counts[1], 2);
 }
 
-/// `pact_set_render_mode` comes once before the first block and again only
-/// when the mode changes, and `IS_OFFLINE` follows it in every record. A
-/// core's error comes back to the host.
 #[test]
 fn the_render_mode_comes_before_the_first_block_and_on_change() {
     let mut inst = recorder(Recorder::default()).unwrap();
@@ -962,8 +875,6 @@ fn the_render_mode_comes_before_the_first_block_and_on_change() {
     let block = record(&mut inst, &Transport::default());
     assert_eq!((block.counts[2], block.counts[3]), (RENDER_REALTIME, 2));
     assert!(!block.transport.has(transport_flags::IS_OFFLINE));
-    // A mode the ABI doesn't define never reaches the core, and a core's
-    // error status is the host's error.
     assert!(inst.set_render_mode(2).is_err());
     let mut failing = recorder(Recorder {
         render_mode: Some(ERR_INTERNAL),
@@ -973,9 +884,6 @@ fn the_render_mode_comes_before_the_first_block_and_on_change() {
     assert!(failing.set_render_mode(RENDER_OFFLINE).is_err());
 }
 
-/// `pact_set_track_info` receives the 280-byte track record when the host
-/// opens the core and on each change, the name cut at a character within
-/// 256 bytes. The core copies it during the call.
 #[test]
 fn the_track_record_reaches_the_core_on_open_and_on_change() {
     let mut inst = recorder(Recorder::default()).unwrap();
@@ -992,7 +900,6 @@ fn the_track_record_reaches_the_core_on_open_and_on_change() {
     let block = record(&mut inst, &Transport::default());
     assert_eq!(TrackInfo::decode(&block.track), Some(verb.clone()));
     assert_eq!(block.counts[4], 1);
-    // A 300-byte name with a two-byte character across byte 256.
     let long = TrackInfo {
         name: Some(format!("{}\u{e9}{}", "a".repeat(255), "b".repeat(43))),
         ..verb
@@ -1005,8 +912,6 @@ fn the_track_record_reaches_the_core_on_open_and_on_change() {
     assert_eq!(block.counts[4], 2);
 }
 
-/// A core without the host-information exports still loads and plays,
-/// and the host skips their calls.
 #[test]
 fn a_core_without_host_information_exports_still_plays() {
     let mut inst = recorder(Recorder {
@@ -1022,8 +927,6 @@ fn a_core_without_host_information_exports_still_plays() {
     assert_eq!(block.counts[..5], [0; 5]);
 }
 
-/// A core whose optional export has another signature, such as an old
-/// scalar `pact_set_transport`, is refused rather than skipped.
 #[test]
 fn a_wrong_signature_for_an_optional_export_is_refused() {
     let error = recorder(Recorder {
@@ -1039,8 +942,6 @@ fn a_wrong_signature_for_an_optional_export_is_refused() {
     );
 }
 
-/// For a core with its own allocator, the host reserves the transport and
-/// track buffers once, at instantiation, however many blocks play.
 #[test]
 fn a_host_never_allocates_per_block() {
     let mut inst = recorder(Recorder {

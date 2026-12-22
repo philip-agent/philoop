@@ -1,4 +1,3 @@
-//! One manual engine path for preflight, agent listening and verified WAV export.
 use super::{import, read, root};
 use crate::{
     length::{self, Tail},
@@ -13,9 +12,6 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-/// Stage the same events and stream reservations as Play. A grid gesture
-/// needs to know whether the engine will accept the edit without waiting
-/// for every frame of the song to be rendered.
 pub(super) fn prepare(score: &Score, dir: &Path, registry: Registry) -> Result<()> {
     let stop = Stop::default();
     let epoch = stop.epoch();
@@ -32,9 +28,6 @@ pub(super) fn listen(
 ) -> Result<()> {
     listen_route(path, v, registry, end, None, false, emit)
 }
-/// Render from zero to `end`. The range can reach past the end of the
-/// song into its tail and the silence after it. `offline` renders for a
-/// file, as an export or a stem does, and PACT plugins hear it.
 pub(super) fn listen_route(
     path: &Path,
     v: &Value,
@@ -49,7 +42,6 @@ pub(super) fn listen_route(
         Ok(true)
     })
 }
-/// The song on a Manual engine, routed to one stem if asked.
 fn engine(
     path: &Path,
     v: &Value,
@@ -75,8 +67,6 @@ fn engine(
     )?;
     Ok((score, audio, epoch))
 }
-/// The next `n` frames, once playback is checked to have stayed exact.
-/// `at` counts the frames pulled before.
 fn pull(audio: &mut Audio, n: u64, at: u64) -> Result<Vec<[f32; 2]>> {
     let block = audio.engine.pull(n as usize).with_context(|| {
         let status = audio.engine.status();
@@ -98,7 +88,6 @@ fn pull(audio: &mut Audio, n: u64, at: u64) -> Result<Vec<[f32; 2]>> {
     );
     Ok(block)
 }
-/// Render from zero until `end`, or until `emit` has heard enough.
 fn stream(
     path: &Path,
     v: &Value,
@@ -123,10 +112,6 @@ fn stream(
     Ok(())
 }
 
-/// Whatever keeps sounding after an end, like the remainder a DAW leaves
-/// on an export. It runs until the output stays below `length::SILENCE`
-/// for `length::QUIET_SECONDS` and ends on its last audible frame. A tail
-/// that never fades stops after `length::MAX_TAIL_SECONDS` with a short fade.
 struct Remainder {
     tail: Vec<[f32; 2]>,
     heard: usize,
@@ -143,11 +128,9 @@ impl Remainder {
     fn quiet(&self) -> bool {
         self.tail.len() - self.heard >= (length::QUIET_SECONDS * self.rate) as usize
     }
-    /// Room for more of the tail before it is cut off.
     fn room(&self) -> u64 {
         (length::MAX_TAIL_SECONDS * self.rate).saturating_sub(self.tail.len() as u64)
     }
-    /// Add the next frames and tell whether to keep listening.
     fn push(&mut self, block: &[[f32; 2]]) -> bool {
         for x in block {
             self.tail.push(*x);
@@ -170,7 +153,6 @@ impl Remainder {
         self.tail
     }
 }
-/// Write the song, then return whatever keeps sounding after its end.
 fn with_tail(
     path: &Path,
     v: &Value,
@@ -197,9 +179,6 @@ fn with_tail(
     )?;
     Ok(rest.finish())
 }
-/// Write `[start, end)`, then return what keeps sounding after `end` with
-/// nothing new starting, like FL Studio's Leave remainder on a selection.
-/// Held notes end there and their releases and echoes finish.
 fn ring_out(
     path: &Path,
     v: &Value,
@@ -229,11 +208,6 @@ fn ring_out(
         }
     }
 }
-/// Write `[start, end)` as Repeat plays it once the sound of earlier passes
-/// has settled. Like FL Studio's Wrap remainder, what rings past the end
-/// comes back in at the start, played through the loop point so effects
-/// carry over too. FL rolls in from the last bar. This plays whole passes
-/// first until a tail up to `length::MAX_TAIL_SECONDS` has come around.
 fn looped(
     path: &Path,
     v: &Value,
@@ -366,9 +340,6 @@ pub fn write_stem<W: Write + Seek>(
     wav.finish()?;
     Ok(frames)
 }
-/// The mix, a stem or a track, for the whole song or for `span`. `tail`
-/// keeps, cuts or wraps the sound after the end, as FL Studio's remainder
-/// choice does for a song or a selection.
 pub(super) fn export(
     path: &Path,
     v: &Value,
@@ -407,7 +378,6 @@ pub(super) fn export(
     wav.finish()?;
     publish_wav(file, out, v, target, [start, end], frames)
 }
-/// `frames` counts the file, tail included.
 fn publish_wav(
     file: NamedTempFile,
     out: &Path,

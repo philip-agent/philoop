@@ -1,5 +1,3 @@
-//! Opt-in timing measurements with an independently paced output. Capture is
-//! observed after the frame returns, so these are upper bounds, not device times.
 use super::*;
 
 fn report(name: &str, values: &mut [Duration]) {
@@ -15,8 +13,6 @@ fn report(name: &str, values: &mut [Duration]) {
     );
 }
 
-/// The gain the classic fader gave a place along it, which these
-/// measurements keep: 0.25 is 0.125 and 0.6 is 0.72.
 fn level(x: f32) -> f64 {
     2. * f64::from(x).powi(2)
 }
@@ -60,14 +56,12 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     d.space();
     d.pull(128);
     let lock = d.lock();
-    // Master's fader to 0.125. Its save waits for the other writer.
     d.grab();
     d.ride("backing", 0.5);
     d.ride("backing", 0.125);
     d.let_go("backing", 0.125);
     d.pull(128);
     assert!(d.app.pending());
-    // The next adjustment is heard at once all the same.
     d.grab();
     d.ride("backing", 0.5);
     let sample = d.pull(128)[127];
@@ -269,7 +263,6 @@ fn paced_fixture_song() {
         assert_eq!(state["capture_dropped"], 0);
         assert_eq!(state["gaps"], 0);
     });
-    // Measure shutdown separately from rendering, including the authoring\n    // worker's exit and removal of the disposable workspace.
     let shutdown = Instant::now();
     let worker = d.app.control.as_mut().unwrap().worker.take().unwrap();
     drop(d.app.control.take());
@@ -285,10 +278,6 @@ fn paced_fixture_song() {
     );
 }
 
-/// Cross the same 48 kHz / 128-frame sink with and without UI movement and
-/// with the same two arithmetic loads. All reference comparisons are *after*
-/// output ends. A positive pan of Master leaves the right channel
-/// unchanged, so it serves as a continuous independent reference.
 #[test]
 #[ignore = "controlled comparison, run alone in a quiet window"]
 fn deadline_matrix() {

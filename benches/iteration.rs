@@ -1,4 +1,3 @@
-//! Time late edits through first usable clips. Only synthetic temporary inputs.
 use anyhow::{ensure, Result};
 use philoop_engine::batch::{
     self,
@@ -68,7 +67,6 @@ fn main() -> Result<()> {
         edit["nodes"]["tail"]["sha256"] == reference["nodes"]["tail"]["sha256"],
         "revision drift"
     );
-    // Distinct empty destination so the committed edit cannot mask DSP work.
     request["action"] = json!("preview");
     request["store"] = json!(dir.join("preview"));
     let windows: Vec<_> = (0..8)

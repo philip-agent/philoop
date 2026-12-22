@@ -1,6 +1,3 @@
-//! The time signature groups quarter-note beats into bars for display and
-//! new material, and a PACT plugin hears it as its time signature. Tempo and
-//! events never depend on it.
 use crate::playlist::PPQ;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,7 +21,6 @@ impl Default for Meter {
 impl TryFrom<[u64; 2]> for Meter {
     type Error = anyhow::Error;
     fn try_from([beats, unit]: [u64; 2]) -> Result<Self> {
-        // Every bar and pulse then spans whole sixteenth steps.
         ensure!(
             (1..=16).contains(&beats) && matches!(unit, 1 | 2 | 4 | 8 | 16),
             "Use a meter of 1 to 16 beats over a unit of 1, 2, 4, 8 or 16"

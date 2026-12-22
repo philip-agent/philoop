@@ -1,4 +1,3 @@
-//! Sandboxed, real-time safe PACT v1 portable audio core instance.
 use crate::{engine::CompiledCore, math, wt};
 use anyhow::{bail, ensure, Context, Result};
 use pact_spec::{
@@ -93,8 +92,6 @@ fn optional<P: WasmParams, R: WasmResults>(
     .map(Some)
 }
 
-// Probe and real instances use the same sandbox and ABI checks. A probe
-// needs neither a dummy sample rate nor a call to pact_init.
 struct Described {
     store: Store<SandboxState>,
     inst: Instance,
@@ -163,7 +160,6 @@ fn describe(compiled: &CompiledCore) -> Result<Described> {
         inst.get_typed_func::<(u32, u32), i32>(&mut store, exports::DESCRIBE),
         "PACT module missing `pact_describe`",
     )?;
-    // 1. Read and validate manifest via temporary control probe.
     store.set_epoch_deadline(control_ticks);
     let needed = wt(
         fn_describe.call(&mut store, (0, 0)),
@@ -223,13 +219,11 @@ pub struct PactInstance {
     control_ticks: u64,
     fault: Option<String>,
 
-    // Required typed exports:
     fn_reset: TypedFunc<(), ()>,
     fn_process: TypedFunc<(u32, u32, u32, u32, u32), i32>,
     fn_set_param: TypedFunc<(u32, f64), ()>,
     fn_get_param: TypedFunc<u32, f64>,
 
-    // Optional typed exports:
     fn_format_param: Option<TypedFunc<(u32, f64, u32, u32), i32>>,
     fn_parse_param: Option<TypedFunc<(u32, u32, u32, u32), i32>>,
     fn_get_state: Option<TypedFunc<(u32, u32), i32>>,
@@ -316,7 +310,6 @@ impl PactInstance {
             "invalid channel configuration {in_ch} in / {out_ch} out"
         );
 
-        // 2. Initialize DSP state before laying out the fixed host audio arena.
         store.set_epoch_deadline(control_ticks);
         let status = wt(
             fn_init.call(&mut store, (sample_rate, max_block, in_ch, out_ch)),
@@ -324,7 +317,6 @@ impl PactInstance {
         )?;
         check_status("pact_init", status)?;
 
-        // 3. Reserve fixed zero-alloc audio + event + control arena.
         let arena = allocate_arena(
             &mut store,
             &memory,
@@ -539,8 +531,6 @@ impl PactInstance {
         }
 
         let mut written = 0;
-        // Write tightly packed planar inputs (channel c at in_ptr + c * frames * 4)
-        // and packed 24-byte events straight into linear memory.
         {
             let data = self.memory.data_mut(&mut self.store);
             let stride = frames * 4;
@@ -572,7 +562,6 @@ impl PactInstance {
 
         self.store.set_epoch_deadline(self.process_ticks);
         if let Some(set_transport) = &self.fn_set_transport {
-            // `IS_OFFLINE` always says the last render mode given.
             let offline = pact_spec::transport_flags::IS_OFFLINE;
             let mut record = *transport;
             record.flags &= !offline;
@@ -612,7 +601,6 @@ impl PactInstance {
             bail!("{err}");
         }
 
-        // Copy tightly packed planar outputs out and reject any NaN/Inf cleanly.
         let data = self.memory.data(&self.store);
         let stride = frames * 4;
         let mut non_finite = None;
@@ -711,7 +699,6 @@ impl PactInstance {
         if let Some(parse_fn) = self.fn_parse_param.clone() {
             let raw = text.as_bytes();
             ensure!(raw.len() <= MAX_FORMAT_BYTES, "parameter text too long");
-            // Reserve 8 bytes at start of ctrl_ptr for out f64, followed by text bytes.
             self.ensure_ctrl_cap((raw.len() + 16) as u32)?;
             let val_ptr = self.arena.ctrl_ptr;
             let text_ptr = val_ptr + 8;
@@ -883,7 +870,6 @@ impl PactInstance {
         let in_total = name_bytes.len() + args_bytes.len() + 16;
         ensure!(in_total <= MAX_TOOL_BYTES, "tool arguments exceed limit");
 
-        // Probe required output length first.
         self.ensure_ctrl_cap(in_total as u32)?;
         let name_ptr = self.arena.ctrl_ptr;
         let args_ptr = align_up(name_ptr + name_bytes.len() as u32, 8)?;
@@ -915,7 +901,7 @@ impl PactInstance {
 
         let out_offset = align_up(args_ptr - self.arena.ctrl_ptr + args_bytes.len() as u32, 8)?;
         self.ensure_ctrl_cap(out_offset + needed as u32)?;
-        // Re-write inputs in case ctrl_ptr relocated under `GuestAlloc`.
+        // SAFETY: Re-write inputs in case ctrl_ptr relocated under `GuestAlloc`.
         let name_ptr = self.arena.ctrl_ptr;
         let args_ptr = align_up(name_ptr + name_bytes.len() as u32, 8)?;
         let out_ptr = self.arena.ctrl_ptr + out_offset;
@@ -1048,13 +1034,12 @@ fn allocate_arena(
         .and_then(|n| n.checked_mul(4))
         .context("output buffer overflow")?;
     let events_bytes = (MAX_EVENTS_PER_BLOCK * EVENT_SIZE) as u32;
-    // In, out, events, transport, track and control, each 16-byte aligned.
     let layout = |base: u32| -> Result<AudioArena> {
         let in_ptr = align_up(base, 16)?;
         let out_ptr = align_up(in_ptr + in_bytes, 16)?;
         let events_ptr = align_up(out_ptr + out_bytes, 16)?;
-        // HostArena grows the control region in place. No fixed record
-        // may follow it, including transport retained between calls.
+        // SAFETY: HostArena grows the control region in place. No fixed record
+        //   may follow it, including transport retained between calls.
         let transport_ptr = align_up(events_ptr + events_bytes, 16)?;
         let track_ptr = align_up(transport_ptr + TRANSPORT_SIZE as u32, 16)?;
         let ctrl_ptr = align_up(track_ptr + TRACK_INFO_SIZE as u32, 16)?;

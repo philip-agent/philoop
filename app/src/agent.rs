@@ -15,7 +15,6 @@ pub use recorder::{AudioNote, Input};
 pub use thread::Finished;
 use thread::Turn;
 
-/// A time as minutes, seconds and milliseconds, as "01:02.500".
 fn time(frame: u64, rate: u64) -> String {
     let t = frame.saturating_mul(1000) / rate.max(1);
     format!("{:02}:{:02}.{:03}", t / 60000, (t / 1000) % 60, t % 1000)
@@ -29,8 +28,6 @@ fn interval_label([a, b]: [u64; 2], rate: u64) -> String {
     }
 }
 
-/// Draw one bar per column. A finished note fills the strip. A recording
-/// grows to the right and then scrolls, newest last.
 fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<f32>) {
     let n = (wave.width() / 3.).floor().max(1.) as usize;
     let len = peaks.len();
@@ -48,7 +45,6 @@ fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<
     let half = wave.height() / 2.;
     for (i, v) in columns.iter().enumerate() {
         let x = wave.left() + i as f32 * 3. + 1.;
-        // A square root keeps quiet speech visible beside loud playing.
         let h = (v.sqrt() * half).max(1.);
         let heard = played.is_some_and(|f| (i as f32 + 0.5) / columns.len() as f32 <= f);
         let color = if recording || heard { ACCENT } else { WHITE };
@@ -60,22 +56,13 @@ fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<
     }
 }
 
-/// One conversation with the agent about the open song, with a composer and
-/// harness choice of its own. Created explicitly through the New session modal
-/// and listed under Agents in the browser. Sessions last until another song
-/// opens or Philoop quits, and never enter the song.
 pub(crate) struct Session {
     pub(crate) id: u64,
-    /// Optional custom name given in the New session modal.
     name: String,
-    /// The harness, model and reasoning effort chosen for this session, or
-    /// `None` for a file-only (offline) request session.
     pub(crate) provider: Option<Provider>,
     request: String,
-    // Recorded attachments in order. They go with Send or Save file, never alone.
     notes: Vec<AudioNote>,
     turns: Vec<Turn>,
-    // The context of the message being sent.
     context: Option<String>,
 }
 
@@ -92,7 +79,6 @@ impl Session {
         }
     }
 
-    /// Stop its recording and wait for it. Empty takes leave no note.
     fn finish_recording(&mut self) -> Option<String> {
         let mut error = None;
         for note in &mut self.notes {
@@ -108,7 +94,6 @@ impl Session {
         self.notes.iter().any(AudioNote::recording)
     }
 
-    /// The finished notes' files, in order. Recording must stop before a request.
     fn attachments(&self) -> Vec<&Path> {
         self.notes
             .iter()
@@ -127,44 +112,26 @@ impl Session {
     }
 }
 
-/// Transient form state for the New session modal.
 #[derive(Default)]
 pub(crate) struct NewSession {
-    /// Selected harness ID in the modal (`None` uses the last-used or first
-    /// installed harness as the form's default without granting permission).
     pub(crate) provider: Option<String>,
-    /// File-only (offline) request session instead of launching a harness.
     pub(crate) offline: bool,
-    /// Optional session name.
     pub(crate) name: String,
-    /// Filter query inside the unified harness/model popover.
     pub(crate) search: String,
-    /// True when Install… was opened from the New session modal so Back
-    /// returns here rather than the general harness picker.
     pub(crate) installing: bool,
 }
 
 #[derive(Default)]
 pub struct Agent {
-    /// A harness run is active. One session runs at a time.
     pub running: bool,
-    // Send was clicked and the harness is checking the message. It runs as
-    // soon as the check succeeds.
     pub sending: bool,
-    // This song's edits in this session, newest first, which the browser
-    // shows under Current project.
     history: Vec<String>,
-    // This song's created sessions, oldest first. Empty until created.
     sessions: Vec<Session>,
-    // The session the browser shows, by ID.
     shown: Option<u64>,
-    // The session whose message is being checked or run.
     busy: Option<u64>,
-    // The last session's ID.
     made: u64,
     pub(crate) draft_session: NewSession,
     pub input: Input,
-    // The audio note file playing on the output, and since when.
     playing: Option<(PathBuf, Instant)>,
     catalog: Catalog,
     selected: Option<Provider>,
@@ -183,7 +150,6 @@ impl Agent {
         Self::default()
     }
 
-    /// Create a session with its chosen harness (or offline) and show it.
     pub(crate) fn create_session(&mut self, name: String, provider: Option<Provider>) -> u64 {
         self.made += 1;
         self.sessions
@@ -198,12 +164,10 @@ impl Agent {
         self.create_session(String::new(), provider)
     }
 
-    /// The sessions, oldest first.
     pub(crate) fn sessions(&self) -> &[Session] {
         &self.sessions
     }
 
-    /// The session the browser shows, if one exists.
     pub(crate) fn shown(&self) -> Option<&Session> {
         let id = self.shown?;
         self.sessions.iter().find(|s| s.id == id)
@@ -214,8 +178,6 @@ impl Agent {
         self.sessions.iter_mut().find(|s| s.id == id)
     }
 
-    /// Show another session. A recording in the one leaving view stops, so
-    /// the microphone never records out of view.
     pub(crate) fn show(&mut self, id: u64) -> Option<String> {
         if self.shown == Some(id) || !self.sessions.iter().any(|s| s.id == id) {
             return None;
@@ -225,13 +187,10 @@ impl Agent {
         error
     }
 
-    /// The session whose message is being checked or run.
     pub(crate) fn busy(&self) -> Option<u64> {
         self.busy.filter(|_| self.running || self.sending)
     }
 
-    /// Delete a session that isn't running. The next one shows in its
-    /// place, or none when it was the last.
     pub(crate) fn delete_session(&mut self, id: u64) -> bool {
         if self.busy() == Some(id) {
             return false;
@@ -248,13 +207,11 @@ impl Agent {
         true
     }
 
-    /// The session that gets what a run reports: the one that sent it.
     fn sender(&mut self) -> Option<&mut Session> {
         let id = self.busy.or(self.shown)?;
         self.sessions.iter_mut().find(|s| s.id == id)
     }
 
-    /// The check of a message ended without a run.
     pub(crate) fn unsend(&mut self) {
         self.sending = false;
         if !self.running {
@@ -262,12 +219,10 @@ impl Agent {
         }
     }
 
-    /// The shown session's audio notes, in order.
     pub fn notes(&self) -> &[AudioNote] {
         self.shown().map_or(&[], |s| s.notes.as_slice())
     }
 
-    /// Stop any recording and wait for it. Empty takes leave no note.
     pub fn finish_recording(&mut self) -> Option<String> {
         let mut error = None;
         for session in &mut self.sessions {
@@ -282,8 +237,6 @@ impl Agent {
         self.sessions.iter().any(Session::recording)
     }
 
-    /// Clear the sessions and drafts when another song opens. A recording
-    /// in progress stops first, so the microphone never stays open out of view.
     pub fn switch(&mut self) -> Option<String> {
         let error = self.finish_recording();
         self.playing = None;
@@ -295,12 +248,10 @@ impl Agent {
         error
     }
 
-    /// This song's edits in this session, newest first.
     pub(crate) fn history(&self) -> &[String] {
         &self.history
     }
 
-    /// The shown session's composer text and the length of its conversation.
     #[cfg(test)]
     pub fn draft(&self) -> (&str, usize) {
         match self.shown() {
@@ -309,8 +260,6 @@ impl Agent {
         }
     }
 
-    /// Type into the shown session's composer (creating a session in unit
-    /// tests if none exists yet).
     #[cfg(test)]
     pub fn write(&mut self, text: &str) {
         if self.shown.is_none() {
@@ -523,7 +472,6 @@ impl Studio {
                 self.dialog = Dialog::Error("Let the WAV export finish first.".into());
                 return;
             }
-            // Label the message with what it was about once it is sent.
             let (detail, span) = scope.detail(s);
             let shown_id = self.agent.shown;
             if let Some(shown) = self.agent.shown_mut() {
@@ -533,9 +481,6 @@ impl Studio {
                     format!("{detail}   ·   {span}")
                 });
             }
-            // The click is the musician's permission to run the harness. The
-            // worker checks the message first, then `send_checked` runs it in
-            // this session.
             self.agent.sending = true;
             self.agent.busy = shown_id;
             self.send(cmd);
@@ -545,8 +490,6 @@ impl Studio {
         }
     }
 
-    /// The session the browser shows, in its content pane: the context of
-    /// the next message, the conversation, then the composer.
     pub(crate) fn session_pane(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
         let Some(session) = self.agent.shown else {
             return;
@@ -633,7 +576,6 @@ impl Studio {
         );
         let input_h = (r.height() * 0.185).clamp(93., 171.);
         let bottom = r.bottom() - 56.;
-        // Up to three note rows show at once. More scroll.
         let strip = self.agent.notes().len().min(3) as f32 * 46.;
         let show_controls =
             self.agent.installing.is_none() && self.agent.active_provider().is_some();
@@ -806,7 +748,6 @@ impl Studio {
                             TextEdit::multiline(&mut shown.request)
                                 .id_salt(("request", session))
                                 .desired_width(w)
-                                // Keep text clear of the microphone in the corner.
                                 .margin(Margin {
                                     left: 12,
                                     right: 36,
@@ -822,8 +763,6 @@ impl Studio {
                     }
                 });
         });
-        // Both buttons sense clicks only. Keep a press from starting a text
-        // drag underneath, which would focus the request box.
         let corner = |dy: f32| pos2(edit.right() - 20., edit.bottom() - dy);
         let mut presses = vec![];
         for (dy, key) in [(20., "record-note"), (52., "attach-note")] {
@@ -875,7 +814,6 @@ impl Studio {
         if !self.agent.notes().is_empty() {
             self.note_rows(ui, rect(x, edit.bottom() + 6., w, strip - 6.));
         }
-        // Only the session that runs can stop. The others can still write.
         let mine = self.agent.busy() == Some(session);
         if self.agent.running && mine {
             if button(ui, rect(x, bottom, w, 36.), ph::X, "Stop harness", false) {
@@ -908,8 +846,6 @@ impl Studio {
         }
     }
 
-    /// Start a new note, or continue the given one. The click is the
-    /// musician's permission to open the input device.
     fn record_note(&mut self, into: Option<usize>) {
         let input = self.agent.input.clone();
         let Some(shown) = self.agent.shown_mut() else {
@@ -946,8 +882,6 @@ impl Studio {
         self.attach(files);
     }
 
-    /// Copy audio files into the shown session's message as notes, in
-    /// order. The originals are only read.
     pub(crate) fn attach(&mut self, files: Vec<PathBuf>) {
         let mut problems = vec![];
         let Some(shown) = self.agent.shown_mut() else {
@@ -972,10 +906,6 @@ impl Studio {
         }
     }
 
-    /// While files are dragged over the session, it shows that they will
-    /// join the message. The browser hands it what is dropped on it, and
-    /// a drop with no known position, since attaching changes nothing in
-    /// the song.
     fn agent_drop(&mut self, ui: &Ui, r: Rect) {
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         if !hovering || !ui.is_enabled() {
@@ -983,7 +913,6 @@ impl Studio {
         }
         let here = drop_point(ui.ctx()).is_none_or(|at| r.contains(at));
         {
-            // Follow the cursor while the system drags files over the window.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
             if here {
@@ -1011,7 +940,6 @@ impl Studio {
         }
     }
 
-    /// Advance a recording every frame, even when the session is out of view.
     pub fn note_tick(&mut self, ctx: &Context) {
         if !self.playing_file {
             self.agent.playing = None;
@@ -1022,7 +950,6 @@ impl Studio {
                     self.dialog = Dialog::Error(e);
                 }
             }
-            // A failed or empty first take leaves nothing to attach.
             session
                 .notes
                 .retain(|n| n.recording() || !n.note.samples.is_empty());
@@ -1032,7 +959,6 @@ impl Studio {
         }
     }
 
-    /// Hear a note alone on the output, stopping the song first.
     fn play_note(&mut self, file: PathBuf) {
         if self.playing {
             self.stop();
@@ -1042,7 +968,6 @@ impl Studio {
         self.send(json!({"op":"play_file","path":file}));
     }
 
-    // One row per note, in recording order, like a message's attachments.
     fn note_rows(&mut self, ui: &mut Ui, area: Rect) {
         let mut action = None;
         let session = self.agent.shown;
@@ -1051,7 +976,6 @@ impl Studio {
                 .id_salt(("notes", session))
                 .max_height(area.height())
                 .show(ui, |ui| {
-                    // Rows sit 6 points apart. A scrolling list leaves room for its bar.
                     ui.spacing_mut().item_spacing.y = 0.;
                     let count = self.agent.notes().len();
                     let width = area.width() - if count > 3 { 12. } else { 0. };
@@ -1079,7 +1003,6 @@ impl Studio {
                 }
             }
             other => {
-                // Never record a note's own playback.
                 if self.agent.playing.take().is_some() {
                     self.send(json!({"op":"stop"}));
                 }
@@ -1092,7 +1015,6 @@ impl Studio {
         }
     }
 
-    // Play, add to the end or delete, as in Messages.
     fn note_row(&mut self, ui: &mut Ui, i: usize, s: Rect) -> Option<&'static str> {
         let busy = self.agent.recording();
         let note = &self.agent.notes()[i];
@@ -1148,13 +1070,11 @@ impl Studio {
             if !busy && tool(ui, close, ph::X, "Delete the audio note", false) {
                 action = Some("delete");
             }
-            // Apple's continue button carries the length of the note so far.
             let pill = rect(s.right() - 102., cy - 13., 64., 26.);
             #[cfg(test)]
             self.pages
                 .probes
                 .insert(format!("note-continue-{i}"), pill.center());
-            // Attached audio keeps its file name and cannot be continued.
             let file = note.name.as_deref();
             let still = busy || file.is_some();
             let more = target(ui, pill, ("note-continue", i))
@@ -1212,7 +1132,6 @@ impl Studio {
                 .map(|(_, t)| t.elapsed().as_secs_f32() / note.note.seconds().max(0.001) as f32);
             bars(&p, wave, &note.bars(), recording, progress);
             if let Some(name) = &note.name {
-                // The file name sits on the waveform, clipped to it.
                 let p = p.with_clip_rect(wave);
                 let text = p.layout_no_wrap(name.clone(), FontId::proportional(12.), WHITE);
                 let at = pos2(wave.left() + 4., cy - text.size().y / 2.);
@@ -1227,8 +1146,6 @@ impl Studio {
         action
     }
 
-    /// Run a message the worker has checked and prepared. It joins the
-    /// conversation at once. A run that cannot start returns it to the composer.
     pub fn send_checked(&mut self, review: &Value) {
         if self.agent.playing.take().is_some() {
             self.send(json!({"op":"stop"}));

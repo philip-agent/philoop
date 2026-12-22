@@ -1,8 +1,3 @@
-//! Theme & modular control-skin resolution for OAC Layer 3 (`ThemeSpec`).
-//!
-//! Styling is decoupled from DSP and View layout: hosts resolve a plugin's
-//! modular `ThemeSpec` (mandatory on PACT v1 bundles) or fall back to a host
-//! DAW theme pack when none is provided.
 use egui::Color32;
 use oac_spec::{ControlSkin, Emphasis, ThemeSpec};
 

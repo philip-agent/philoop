@@ -3,7 +3,6 @@ use super::*;
 fn mul([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [f64; 2] {
     [a * c - b * d, a * d + b * c]
 }
-// Iterative radix two, with inverse normalization at the end.
 fn fft(a: &mut [[f64; 2]], inverse: bool) {
     let n = a.len();
     for i in 1..n {

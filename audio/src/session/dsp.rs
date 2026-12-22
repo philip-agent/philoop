@@ -53,8 +53,8 @@ impl Change {
                 }
             }
             Self::Sends(i, sends) => {
-                // Swap so any previous send list rides back on the retired
-                // command ring instead of deallocating on the audio thread.
+                // SAFETY: Swap so any previous send list rides back on the retired
+                //   command ring instead of deallocating on the audio thread.
                 std::mem::swap(&mut buses[*i].sends, sends);
             }
             Self::Insert(i, effect, _) => {
@@ -80,17 +80,13 @@ pub(super) struct Bus {
     target: Stereo,
     elapsed: u32,
     length: u32,
-    /// Per-slot wet/dry mix (1.0 = fully wet, 0.0 = fully dry).
     pub(super) wet: f32,
     wet_from: f32,
     wet_target: f32,
     wet_elapsed: u32,
     wet_length: u32,
     pub(super) effect: Option<Box<dyn Effect>>,
-    /// Measure the output for the session's meters.
     pub(super) meter: bool,
-    /// The loudest output sample on each side since the renderer last
-    /// handed it out. Stays zero unless metered.
     pub(super) peak: Stereo,
     sum: [f64; 2],
 }
@@ -162,8 +158,8 @@ impl Bus {
     pub fn tick(&mut self, pos: u64, remaining: usize) -> Stereo {
         let mut x = self.sum.map(|v| v as f32);
         self.sum = [0.; 2];
-        // Casting a finite f64 sum to stereo f32 can overflow. An insert
-        // may discard its input entirely, so validate before calling it.
+        // SAFETY: Casting a finite f64 sum to stereo f32 can overflow. An insert
+        //   may discard its input entirely, so validate before calling it.
         if !finite(x) {
             return x;
         }
@@ -195,8 +191,6 @@ impl Bus {
         }
         let y = [x[0] * self.current[0], x[1] * self.current[1]];
         if self.meter {
-            // After the level, as a mixer's meter follows its fader. Only
-            // reads the output. A NaN never wins a max.
             self.peak = [self.peak[0].max(y[0].abs()), self.peak[1].max(y[1].abs())];
         }
         y
@@ -304,9 +298,6 @@ impl Effect for Patch {
             self.cold = false;
         }
         let mut out = [0.; 2];
-        // A parked insert still owns one bounded graph tick per frame.
-        // Let existing tails decay and oscillators follow automation without
-        // recording the dry signal or replaying missed samples on return.
         if self.bypassed {
             if !self.graph.tick(position, &[0.; 2], &[], &mut out) {
                 self.cold = true;
@@ -440,7 +431,6 @@ fn only_metered_buses_are_measured_or_published() -> Result<()> {
     )?;
     s.play(0, vec![[0, 512]], false)?;
     assert_eq!(s.pull(300)?, [[0.75, -0.375]; 300]);
-    // The renderer measures bus 2 alone and hands each block out at once.
     let e = s.manual.as_ref().unwrap();
     assert_eq!(
         e.buses.iter().map(|b| b.meter).collect::<Vec<_>>(),
@@ -450,7 +440,6 @@ fn only_metered_buses_are_measured_or_published() -> Result<()> {
         e.buses.iter().map(|b| b.peak).collect::<Vec<_>>(),
         [[0.; 2]; 2]
     );
-    // Its slot holds the peak. Every other slot stays untouched.
     assert_eq!(s.feedback.peaks.take(1), [0.25, 0.125]);
     for bus in 0..MAX_BUSES {
         assert_eq!(s.feedback.peaks.take(bus), [0.; 2], "bus {bus}");
@@ -477,7 +466,6 @@ fn mix_blends_dry_and_wet_and_sends_fan_out_in_dag_order() -> Result<()> {
         48000,
         64,
     )?;
-    // Master = 1, Aux = 2 (parent Master, 50% wet double -> 1.5x), Src = 3 (sends 0.5 to Master, 1.0 to Aux).
     s.submit(
         0,
         1,
@@ -524,7 +512,6 @@ fn mix_blends_dry_and_wet_and_sends_fan_out_in_dag_order() -> Result<()> {
             }),
         ],
     )?;
-    // Reject forward/self send (would form a cycle or violate reverse order).
     assert!(s
         .submit(
             1,
@@ -536,9 +523,7 @@ fn mix_blends_dry_and_wet_and_sends_fan_out_in_dag_order() -> Result<()> {
         )
         .is_err());
     s.play(0, vec![[0, 64]], false)?;
-    // Direct 0.5 + Aux 1.5 = 2.0x of [0.5, -0.25] = [1.0, -0.5].
     assert_eq!(s.pull(4)?, [[1.0, -0.5]; 4]);
-    // Empty sends list is unrouted/silent (does not fall through to root).
     s.submit(
         1,
         2,

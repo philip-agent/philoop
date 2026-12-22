@@ -1,6 +1,4 @@
-/* Tiny native CLAP fixture with gain changes and chunked state I/O.
-   No external SDK needed. Build as a shared C11 module named gain.clap.
-   ABI reference: https://github.com/free-audio/clap/tree/main/include/clap */
+/* CLAP ABI https://github.com/free-audio/clap/tree/main/include/clap */
 #include <stdbool.h>
 #ifdef TEST_WORKER_OUTPUT
 #include <stdio.h>
@@ -74,7 +72,6 @@ typedef struct {
     int64_t (*transfer)(Ref, void *, uint64_t);
 } Stream;
 
-/* One instance per test worker. */
 static double gain;
 static bool active, running;
 static int64_t cursor;
@@ -99,8 +96,6 @@ static int32_t run(Ref p, const Block *b) {
     if (!running || cursor!=b->clock || b->n_in!=1 || b->n_out!=1 ||
         b->in->channels!=2 || b->out->channels!=2 || !b->outgoing) return 0;
 #ifdef TEST_SONG_CLOCK
-    /* Emit the host transport as stereo samples. The test changes tempo
-       inside a nominal 512-frame block, after 19200 samples. */
     typedef struct {
         U size, offset;
         uint16_t space, type;

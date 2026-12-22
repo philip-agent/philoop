@@ -1,4 +1,3 @@
-//! Does the answer sit better one semitone higher? Compare both versions.
 use anyhow::{ensure, Context, Result};
 use philoop_music::{compare_phrases, project, save_workspace};
 use serde_json::{json, Value};
@@ -7,8 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// A synthetic take at the song's 16 kHz: a fading square wave, `period`
-/// frames per cycle. Returns its pin.
 fn take(path: &Path, frames: u32, period: u32, level: f32) -> Result<String> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -33,9 +30,6 @@ fn main() -> Result<()> {
     );
     fs::create_dir(&dir)?;
     let db = dir.join("song.phlp");
-    // Two Sampler tracks, Lead and Bass, each with a clip. Each plays its
-    // take as it is at C5, and a semitone higher a twelfth of an octave
-    // faster.
     let files = json!({
         "bell.wav":take(&dir.join("bell.wav"), 4000, 36, 0.3)?,
         "low.wav":take(&dir.join("low.wav"), 2000, 144, 0.25)?

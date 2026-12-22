@@ -1,4 +1,3 @@
-//! Regression cases for queued input and project changes.
 use super::*;
 
 impl Desktop {
@@ -21,7 +20,6 @@ impl Desktop {
     fn verify_take(&self, name: &str, gain: &str, sequence: &str) {
         fixtures::verify_gain(&self.dir.path().join(name), gain.parse().unwrap(), sequence);
     }
-    /// Master's fader, grabbed and let go at a level: one edit.
     fn master(&mut self, gain: f64) {
         self.grab();
         self.ride("backing", gain);
@@ -45,8 +43,6 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
             d.app
                 .send(json!({"op":"open","path":d.dir.path().join(name)}));
         }
-        // Both replies come through the real pipe. Deliver on separate
-        // frames and move Master's fader in the interval between replies.
         let mut replies = Vec::new();
         while replies.len() < 2 {
             let event = d
@@ -86,7 +82,6 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         resume.send(()).unwrap();
         d.saved();
         assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
-        // Before saving, all saved song files on disk remain untouched.
         for file in ["test", "B", "C"] {
             d.verify_take(&format!("{file}.phlp"), "1", "0");
         }
@@ -109,7 +104,6 @@ fn first_implicit_backing_mix_and_undo_restore_the_absent_row() {
     d.space();
     let sample = d.pull(128)[0];
     assert!(sample[0] > 0.);
-    // Master's fader makes the row it had never needed.
     d.master(0.125);
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
@@ -128,8 +122,6 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     let original = d.pull(128);
     d.space();
     let path = d.dir.path().join("double.wav");
-    // A float64 WAV dropped on the Playlist becomes an audio clip there,
-    // a verified copy playing into Master.
     let playlist = d.below_tracks();
     d.files(Some(playlist), std::slice::from_ref(&path), true);
     d.saved();
@@ -148,7 +140,6 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.wait(|a| !a.exporting);
     fixtures::verify_double(&d.workspace(), d.dir.path()).unwrap();
     d.app.set_range(None);
-    // The Playlist's Delete takes the clip out, and the others play on.
     d.app
         .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id]}]}));
     d.saved();
@@ -240,10 +231,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         .next()
         .unwrap()
         .clone();
-    // Binary64 rounds this to 0.0088125, across the half-frame boundary.
     let beat: Value = serde_json::from_str("0.0088124999999999992").unwrap();
-    // At 120 BPM a tick is 25 frames, so tick 60 starts at frame 1500,
-    // past the clip's [211, 500] span and inside [1400, 3000].
     let saved = request(
         &mut agent,
         json!({"op":"edit","token":imported["token"],"edits":[
@@ -268,8 +256,6 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let after = hear(&mut d);
     assert_eq!(original[..1024], after[..1024]);
     assert_ne!(original[1400..3000], after[1400..3000]);
-    // Let go of the clip where it is, as a drag on the Playlist that ends
-    // where it began: the onset keeps its spelling, and nothing is saved.
     d.app
         .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id,"span"],"frames":[211,500]}]}));
     d.saved();

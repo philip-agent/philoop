@@ -1,7 +1,6 @@
 use super::*;
 use audio::{Signal, Wave};
 
-// Exercise the sampler through the same planner as a pinned audition.
 fn sample(path: &Path, params: Value, rate: usize, [start, stop]: Span) -> Result<(Span, Signal)> {
     let work = tempfile::tempdir()?;
     let filename = path.file_name().unwrap().to_str().unwrap();
@@ -79,8 +78,6 @@ fn half_open_stereo_window_for_each_wave_encoding() -> Result<()> {
             [-0.25, 0.5, 0., -0.75],
             "tag {tag}, bits {bits}"
         );
-        // Batch is planar. Both transport readers must preserve the same
-        // samples when interleaved, including a nonzero source offset.
         use crate::session::{Hit, Output, Session, Source};
         let interleaved = [
             [signal.data[0], signal.data[2]],
@@ -163,8 +160,6 @@ fn pcm24_packing_is_explicit_across_batch_plan_and_session() -> Result<()> {
     legacy(values)?;
     let bytes = fs::read(&old)?;
     assert!(crate::is_pcm24_in_32(&old)?);
-    // Both padding bytes are zero. There is no sample-based distinction
-    // from a quiet, positive, correctly left-aligned standard signal.
     check(&old, [0.005859375, 0.001953125])?;
     crate::convert_hound_24_in_32(&old, &copy)?;
     assert!(!crate::is_pcm24_in_32(&copy)?);
@@ -315,7 +310,6 @@ fn rounding_large_absolute_frames_agrees_with_planned_span() -> Result<()> {
         *v = i as f32;
     }
     write_wave(&path, 8192, &input)?;
-    // Each absolute frame rounds individually when converted to f64.
     let first = 1_usize << 53;
     let params = json!({"offset":first+50, "speed":-1});
     let (span, output) = sample(&path, params, 8192, [first, first + 4])?;
@@ -334,7 +328,6 @@ fn reverse_interpolation_is_continuous_across_source_and_output_tiles() -> Resul
         *v = i as f32;
     }
     write_wave(&path, 48000, &input)?;
-    // A linear ramp gives an exact reference in half-frame units.
     for stride in [3, 1983] {
         let params = json!({"offset":last, "speed":-(stride as f64)/2.});
         let frames = 2 * last / stride + 2;
@@ -403,7 +396,7 @@ fn varispeed_audition_matches_batch_through_fades_chunks_and_file_edges() -> Res
             (f64::MIN_POSITIVE, 80),
         ] {
             if rate == 48000 && speed == 1. {
-                continue; // The original unit path has f32 fades.
+                continue;
             }
             let node = json!({"params":{"speed":speed, "start":7, "offset":offset},
                 "automation":{"gain":{"mode":"linear","points":[[7,0],[13,0.75],[16396,0.75],[16406,0]]}}});
@@ -475,7 +468,6 @@ fn native_rate_preserves_signed_zero_in_both_directions() -> Result<()> {
     Ok(())
 }
 
-// Also run with --features preserve-order to simulate an embedded host.
 #[test]
 fn mix_recipe_order_matches_cached_and_fresh_audio() -> Result<()> {
     let mut f = Fixture::new(
@@ -521,7 +513,6 @@ fn mix_uses_port_order_and_broadcasts_absolute_gain_curves() -> Result<()> {
     stereo.row_mut(0).fill(1.);
     stereo.row_mut(1).fill(-1.);
     let inputs = BTreeMap::from([("mono", mono), ("stereo", stereo)]);
-    // Adding c before a and b cancel would lose it to rounding.
     let node = json!({
         "inputs":{"b":"mono","c":"mono","a":"mono","d":"stereo"},
         "params":{"a":1_u64 << 60,"b":-(1_i64 << 60),"c":42},

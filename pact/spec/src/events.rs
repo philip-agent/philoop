@@ -552,7 +552,6 @@ mod tests {
                 ..t
             }
         };
-        // The same frame, from blocks split differently.
         assert_eq!(
             block(2000).ppq_at(64, 48_000.0),
             block(2064).ppq_at(0, 48_000.0)
@@ -572,7 +571,6 @@ mod tests {
         let mut bytes = [0xAA; TRACK_INFO_SIZE];
         info.encode(&mut bytes);
         assert_eq!(TrackInfo::decode(&bytes), Some(info));
-        // 255 ASCII bytes, then a two-byte character across byte 256.
         let long = format!("{}\u{e9} tail", "a".repeat(255));
         let cut = TrackInfo {
             name: Some(long),

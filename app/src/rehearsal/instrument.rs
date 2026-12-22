@@ -1,4 +1,3 @@
-//! Rehearse track instruments with Manual output and synthetic WAVs.
 use super::pages::{self, at, click, motion, saved, settle, token};
 use super::*;
 use crate::windows::Win;
@@ -29,7 +28,6 @@ fn drag(d: &mut Desktop, key: &str, by: Vec2) {
     d.check();
 }
 
-/// A short stereo WAV at the song's rate.
 fn wav(path: &std::path::Path, frames: usize) {
     std::fs::write(
         path,
@@ -62,7 +60,6 @@ fn a_sampler_takes_a_dropped_sample_and_undo_restores_its_instrument() {
     let original = super::mixer::hear(&mut d);
     let shown = texts(&mut d);
     assert!(shown.iter().any(|t| t == "Hat"), "{shown:?}");
-    // A WAV dropped on it becomes the Sampler's sample.
     let wav_path = d.dir.path().join("Ride.wav");
     let ride = philoop::listen::wav(44_100, &[[0.25, -0.25]; 2205], false).unwrap();
     std::fs::write(&wav_path, ride).unwrap();
@@ -78,7 +75,6 @@ fn a_sampler_takes_a_dropped_sample_and_undo_restores_its_instrument() {
     let sampler = &data(&d).playlist.samplers["hat"];
     assert_eq!((sampler.rate, sampler.frames), (Some(44_100), 2205));
     assert_ne!(super::mixer::hear(&mut d), original);
-    // One edit, which Undo takes back.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
@@ -111,7 +107,6 @@ fn a_samplers_window_loads_a_sample_and_shows_its_length() {
     ] {
         assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
     }
-    // Load… asks for a WAV, here the test's, as one edit.
     let clap = d.dir.path().join("Clap.wav");
     wav(&clap, 12000);
     d.app.probes.wav_path = Some(clap);
@@ -187,11 +182,9 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
         }
         (count, left_sum, right_sum)
     };
-    // Kick's transient sits at the start, so forward waveform is taller on the left.
     let (bars, left_h, right_h) = wave_balance(&mut d);
     assert!(bars >= 50, "expected drawn waveform bars, got {bars}");
     assert!(left_h > right_h * 1.5, "forward {left_h} vs {right_h}");
-    // Reverse flips both Sampler state and the drawn waveform direction.
     let t = token(&d);
     click(&mut d, "sampler-reverse-kick");
     settle(&mut d, &t);
@@ -203,7 +196,6 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
         rev_right > rev_left * 1.5,
         "reversed {rev_left} vs {rev_right}"
     );
-    // Normalize, Swap stereo and Reverse polarity each persist via `sampler`.
     let t = token(&d);
     click(&mut d, "sampler-normalize-kick");
     settle(&mut d, &t);
@@ -217,7 +209,6 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
     click(&mut d, "sampler-invert-kick");
     settle(&mut d, &t);
     assert!(data(&d).playlist.samplers["kick"].invert_phase);
-    // Start offset and Length trim knobs commit on release; right-click resets Length.
     let t = token(&d);
     drag(&mut d, "sampler-start-kick", vec2(0., -50.));
     settle(&mut d, &t);
@@ -242,7 +233,6 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
     }
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.samplers["kick"].length, None);
-    // Pitch knob shifts cents within the Pitch range; Range selector adjusts semitones.
     let t = token(&d);
     drag(&mut d, "sampler-pitch-kick", vec2(0., -50.));
     settle(&mut d, &t);
@@ -257,7 +247,6 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
     d.button(range_pos - vec2(0., 8.), false);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.samplers["kick"].pitch_range, 4);
-    // Cut itself assigns a free cut group and toggles back off.
     let t = token(&d);
     click(&mut d, "instrument-cut-itself-kick");
     settle(&mut d, &t);
@@ -287,8 +276,6 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
 
 #[test]
 fn film_the_instrument_windows() {
-    // Two Samplers' windows side by side, Kick's and Keys', for review with
-    // PHILOOP_TRACE_DIR.
     let mut d = pages::open();
     open_window(&mut d, "kick");
     open_window(&mut d, "keys");
@@ -321,7 +308,6 @@ fn dropping_sample_preserves_sampler_settings_and_non_samples_are_refused_cleanl
     let mut d = pages::open();
     open_window(&mut d, "kick");
 
-    // Configure Sampler settings on kick before dropping a replacement sample.
     let t = token(&d);
     click(&mut d, "sampler-reverse-kick");
     settle(&mut d, &t);
@@ -338,7 +324,6 @@ fn dropping_sample_preserves_sampler_settings_and_non_samples_are_refused_cleanl
     assert!(before.reverse && before.swap_stereo && before.invert_phase);
     assert!(before.pitch_cents > 50);
 
-    // Dropping a WAV onto the Sampler's Instrument window must preserve its settings.
     let ride = d.dir.path().join("Ride.wav");
     wav(&ride, 12000);
     let target = d
@@ -369,14 +354,11 @@ fn dropping_sample_preserves_sampler_settings_and_non_samples_are_refused_cleanl
         "dropping a WAV on a Sampler window must preserve Sampler settings"
     );
 
-    // Undo restores Kick and all Sampler settings.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(data(&d).playlist.samplers["kick"], before);
 
-    // Dropping a non-audio file (e.g. .txt) onto the Instrument window must be
-    // refused cleanly without queueing a doomed edit or triggering unconfirmed edits.
     let note_file = d.dir.path().join("notes.txt");
     std::fs::write(&note_file, "not audio").unwrap();
     let t = token(&d);

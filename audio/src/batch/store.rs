@@ -200,7 +200,7 @@ pub fn preview_files(job: &Job, plan: &Value, source: &Path) -> Result<(usize, B
     Ok((copied, waves))
 }
 
-// NPY format 1.0. The public audio hash covers this header even for chunks.
+// EXTERNAL: NPY format 1.0. The public audio hash covers this header even for chunks.
 fn header(channels: usize, frames: usize) -> [u8; 128] {
     let spec =
         format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({channels}, {frames}), }}");
@@ -435,7 +435,7 @@ fn read_signal(
             .context("invalid chunk index")?;
         ensure!(is_hash(key), "invalid chunk key");
         if last.as_ref().is_none_or(|(index, _)| *index != i) {
-            *last = None; // Release the old allocation before reading the next chunk.
+            *last = None;
             *last = Some((i, chunk(&root.join(key), channels * width * 4)?));
         }
         let raw = &last.as_ref().unwrap().1;

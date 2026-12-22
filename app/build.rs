@@ -4,7 +4,6 @@ mod icon;
 
 #[cfg(windows)]
 fn main() {
-    // Store the same mark in Explorer and in the native window.
     println!("cargo:rerun-if-changed=src/icon.rs");
     let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("philoop.ico");
     let n = icon::SIZE;

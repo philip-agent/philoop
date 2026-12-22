@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# Check the tools agents use in parallel worktrees, on Windows, macOS and Linux.
-# Run from the checkout root: bash tests/agent-tools.sh
 set -u
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 failures=0
 fail() { failures=$((failures + 1)); echo "FAIL $*"; }
 windows() { case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return 0 ;; esac; return 1; }
-# Wait up to $2 seconds for the file $1 to hold something.
 waitfor() { for _ in $(seq "$2"); do [ -s "$1" ] && return 0; sleep 1; done; [ -s "$1" ]; }
-# A new, empty folder of this check's own, never the checkout or anything in it.
 fresh() {
     local dir
     dir=$(mktemp -d) && [ -n "$dir" ] && [ -d "$dir" ] && dir=$(cd "$dir" && pwd -P) || return 1
@@ -17,14 +13,11 @@ fresh() {
     [ -z "$(ls -A "$dir")" ] || return 1
     printf '%s\n' "$dir"
 }
-# Refused: a mktemp that fails, or gives nothing, the root, the checkout or
-# a folder in it.
 for made in 'return 1' ':' 'echo /' 'echo "$root"' 'echo "$root/tools"'; do
     if (eval "mktemp() { $made; }"; fresh) >/dev/null 2>&1; then fail "fresh took what this mktemp gave: $made"; fi
 done
 scratch=$(fresh) || { echo 'agent tools: could not make a scratch folder' >&2; exit 1; }
 
-# The guard, run the way .claude/settings.json and .codex/hooks.json run it.
 guard() { git -c "alias.philoop-guard=!awk -f hooks/guard.awk" philoop-guard; }
 # A request for one shell command, escaped as JSON by awk: bash 3.2 on macOS
 # doesn't double backslashes in ${s//\\/\\\\}.
@@ -196,8 +189,6 @@ expect allow \
     '.\tools\run.ps1 "cargo build --workspace --release --locked"' \
     'kill -0 $(pgrep -x cargo)' \
     'pkill -0 -f cargo'
-# Codex can send a list of arguments, and a request can arrive with a byte
-# order mark, with \u escapes or with another field whose value is "command".
 [ "$(printf '{"tool_name":"Bash","tool_input":{"description":"command","command":"pkill cargo"}}' | decision)" = deny ] ||
     fail 'guard should find the command key, not a value that reads command'
 [ "$(printf '{"tool_input":{"command":["powershell.exe","-Command","Stop-Process -Name x"]}}' | decision)" = deny ] ||
@@ -208,7 +199,6 @@ expect allow \
     fail 'guard should decode \u escapes'
 [ -z "$(printf '{"tool_name":"Bash","tool_input":{}}' | guard)" ] || fail 'guard should allow a request without a command'
 
-# tools/run.sh passes the line's output and exit code through.
 out=$(tools/run.sh 'echo "hello from the run"; echo "to errors" >&2; exit 3' 2>&1)
 code=$?
 [ "$code" -eq 3 ] || fail "run.sh exit code $code"
@@ -216,19 +206,14 @@ code=$?
 out=$(tools/run.sh "printf '%s|' \"a b\" 'c\"d' 'e\\f'")
 [ "$out" = 'a b|c"d|e\f|' ] || fail "run.sh quoting: $out"
 if windows; then
-    # A process the line leaves running ends with the run.
     left=$scratch/left
     tools/run.sh "sleep 60 & echo \$! > '$left'"
     sleep 1
     [ -s "$left" ] || fail 'the run did not start its background process'
     if kill -0 "$(cat "$left")" 2>/dev/null; then fail 'a process left by the run kept running'; fi
-    # Stopping an agent's task can end only its outermost shell, here one
-    # that waits for run.sh. The run inside still ends.
     : > "$left"
     bash -c 'tools/run.sh "$1"; true' _ "sleep 60 & echo \$! > '$left'; sleep 60" &
     outer=$!
-    # Stop the shell only once its run is known to be going. Otherwise it ends
-    # by itself.
     if waitfor "$left" 20; then
         kill -9 "$outer"
         wait "$outer" 2>/dev/null
@@ -237,21 +222,15 @@ if windows; then
     else
         fail 'the run inside a shell did not start'
     fi
-    # A run whose shell has already exited by the time it starts never starts
-    # its line. No process has this ID.
     out=$(MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
         -File "$(cygpath -w tools/run.ps1)" -Bash "$(cygpath -w /usr/bin/bash)" -Watch 4194300 -Line 'echo the line ran' 2>&1)
     code=$?
     case $out in *'the line ran'*) fail 'run.ps1 started a line after its shell had exited' ;; esac
     [ "$code" -ne 0 ] || fail 'run.ps1 reported success after its shell had exited'
-    # Nor does a run.sh whose shell exits at once.
     ran=$scratch/ran
     bash -c 'tools/run.sh "echo ran > \"$1\"" 2>/dev/null &' _ "$ran"
     sleep 6
     [ ! -e "$ran" ] || fail 'run.sh ran a line after its shell had exited'
-    # Nor a run whose cmd outlives the shell that started it: a short-lived
-    # PowerShell starts a hidden cmd, which starts run.ps1 once it has gone.
-    # Started by a shell that stays, the same cmd runs the line.
     printf '@ping -n 3 127.0.0.1 >nul\r\n@cd /d "%%~dp0"\r\n@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%s" -Line:"echo ran>ran.txt"\r\n@>done.txt echo %%errorlevel%%\r\n' \
         "$(cygpath -aw tools/run.ps1)" > "$scratch/nested.cmd"
     MSYS2_ARG_CONV_EXCL='*' cmd /d /c "$(cygpath -w "$scratch/nested.cmd")" >/dev/null 2>&1
@@ -261,8 +240,6 @@ if windows; then
         "Start-Process -WindowStyle Hidden -FilePath '$(cygpath -w "$scratch/nested.cmd")'"
     waitfor "$scratch/done.txt" 30 || fail 'the cmd whose shell had exited did not finish'
     [ ! -e "$scratch/ran.txt" ] || fail 'run.ps1 ran a line after the shell above its cmd had exited'
-    # Stopping the PowerShell pipeline that runs run.ps1 stops the run at
-    # once, even while its command prints nothing.
     printf '%s\n' 'param([string] $Run)' '$Shell = [PowerShell]::Create()' \
         "\$null = \$Shell.AddCommand(\$Run).AddArgument('echo ready&& ping -n 6 127.0.0.1 >nul&& echo finished>finished.txt')" \
         '$In = New-Object "System.Management.Automation.PSDataCollection[psobject]"' '$In.Complete()' \
@@ -279,7 +256,6 @@ if windows; then
     [ "${out%% *}" = 1 ] && [ "$took" -lt 3000 ] 2>/dev/null || fail "stopping a pipeline that ran run.ps1 gave: $out"
     sleep 7
     [ ! -e "$scratch/finished.txt" ] || fail 'a run went on after its pipeline was stopped'
-    # The line keeps the caller's own Git Bash path conversion.
     out=$(env -u MSYS2_ARG_CONV_EXCL -u MSYS_NO_PATHCONV tools/run.sh 'echo "[${MSYS2_ARG_CONV_EXCL-unset}][${MSYS_NO_PATHCONV-unset}]"')
     [ "$out" = '[unset][unset]' ] || fail "run.sh left Git Bash path conversion off: $out"
     out=$(env -u MSYS2_ARG_CONV_EXCL MSYS_NO_PATHCONV=1 tools/run.sh 'echo "[${MSYS_NO_PATHCONV-unset}]"')
@@ -288,11 +264,8 @@ if windows; then
     [ "$out" = '[]' ] || fail "run.sh unset the caller's empty MSYS_NO_PATHCONV: $out"
     out=$(env -u MSYS2_ARG_CONV_EXCL -u MSYS_NO_PATHCONV tools/run.sh 'cmd //d //c echo /c/Windows' | tr -d '\r')
     [ "$out" = 'C:/Windows' ] || fail "run.sh passed a POSIX path to a Windows program unconverted: $out"
-    # A line that reads like one of run.ps1's parameters still goes to bash.
     out=$(tools/run.sh '-v' 2>&1)
     case $out in *'Missing an argument'*) fail "run.sh passed -v to PowerShell: $out" ;; esac
-    # A Git Bash that a Windows program starts can run tools/run.sh as its
-    # whole command or its last one, through Git's launcher or its bash.exe.
     for bash in "$(cygpath -w /)bin\\bash.exe" "$(cygpath -w /usr/bin/bash)"; do
         for line in 'tools/run.sh pwd' 'cd . && tools/run.sh pwd'; do
             out=$(MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -Command "& '$bash' -c '$line'" 2>&1 | tr -d '\r')
@@ -302,26 +275,17 @@ if windows; then
     done
 fi
 
-# tools/dev-window.sh, with stand-ins for the built programs.
 if ! windows; then
     unset CARGO_BUILD_TARGET
     dev=$scratch/dev-window
     mkdir -p "$scratch/release" "$dev/idle" "$dev/busy" "$dev/fresh" "$dev/extra" "$dev/home" "$dev/listed" "$scratch/elsewhere"
-    # The desktop and helpers must launch even if xtask was never built.
     programs=$(CARGO_TARGET_DIR=$scratch cargo metadata --no-deps --locked --format-version 1 |
         grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed 's/.*"name":"\([^"]*\)".*/\1/' | grep -vx xtask)
     for program in $programs; do printf '#!/bin/sh\n' > "$scratch/release/$program"; done
-    # The window writes where it started, its process group, its home and
-    # its playback helper, a line each, and exits.
     printf '#!/bin/sh\n{ echo "$0"; ps -o pgid= -p $$; echo "$PHILOOP_HOME"; echo "${PHILOOP_OUTPUT-}"; } > "$PHILOOP_HOME.part"\nmv "$PHILOOP_HOME.part" "$PHILOOP_HOME.started"\n' \
         > "$scratch/release/philoop"
     chmod +x "$scratch"/release/*
     touch "$scratch/release/philoop.d"
-    # Earlier copies that list their desktop: one nothing runs, one that runs,
-    # one just written and one that holds a file of its own. Beside them are
-    # a home, which lists nothing, a folder whose list is a link, and a link
-    # to a copy elsewhere. Each desktop is a copy of bash, which runs under any
-    # name, unlike a coreutils built as one program that goes by its name.
     stand=$(command -v bash)
     for old in "$dev/idle" "$dev/busy" "$dev/fresh" "$dev/extra" "$scratch/elsewhere"; do
         cp "$stand" "$old/philoop"
@@ -333,7 +297,6 @@ if ! windows; then
     echo song > "$scratch/names"
     ln -s "$scratch/names" "$dev/listed/.dev-window"
     ln -s "$scratch/elsewhere" "$dev/link"
-    # Only copies older than a minute can go.
     touch -t 202001010000 "$dev/idle" "$dev/busy" "$dev/extra" "$dev/home" "$dev/listed" "$scratch/elsewhere"
     # It ends by itself, so nothing ever signals an ID that may be reused.
     # The : keeps bash running rather than handing over to sleep.
@@ -345,15 +308,12 @@ if ! windows; then
         fail 'Linux let a running program be opened for writing'
     fi
     if CARGO_TARGET_DIR=$scratch tools/dev-window.sh -PhiloopHome '' 2>/dev/null; then fail 'dev-window.sh took an empty home'; fi
-    # A missing helper stops the launch before anything is copied.
     helper=$(printf '%s\n' $programs | grep -v '^philoop$' | head -n 1)
     mv "$scratch/release/$helper" "$scratch/$helper"
     if CARGO_TARGET_DIR=$scratch tools/dev-window.sh -PhiloopHome "$scratch/home" 2>/dev/null; then
         fail "dev-window.sh opened a window without $helper"
     fi
     mv "$scratch/$helper" "$scratch/release/$helper"
-    # A relative home is relative to where the tool runs. The window plays
-    # with its own copy of the helper, not the build's that the caller names.
     out=$(cd "$scratch" && CARGO_TARGET_DIR=$scratch PHILOOP_OUTPUT=$scratch/release/philoop-output \
         "$root/tools/dev-window.sh" -PhiloopHome home 2>&1) || fail "dev-window.sh failed: $out"
     [ ! -e "$dev/idle" ] || fail "dev-window.sh kept a copy nothing runs from. Open by: $(lsof -F pcn -- "$dev/idle/philoop" 2>&1 | tr '\n' ' ')"
@@ -376,14 +336,12 @@ if ! windows; then
     [ "$home" = "$scratch/home" ] || fail "the window got PHILOOP_HOME $home"
     [ "$output" = "$copy/philoop-output" ] || fail "the window got PHILOOP_OUTPUT $output"
     [ -n "$group" ] && [ "$group" != "$(ps -o pgid= -p $$ | tr -d ' ')" ] || fail 'the window shares the agent task'"'"'s process group'
-    # A second window opened at once gets a copy of its own, without xtask.
     cp "$scratch/release/$helper" "$scratch/release/xtask"
     CARGO_TARGET_DIR=$scratch tools/dev-window.sh -PhiloopHome "$scratch/second" >/dev/null || fail 'the second dev-window.sh failed'
     second=
     waitfor "$scratch/second.started" 10 && IFS= read -r second < "$scratch/second.started" || fail 'the second window did not start'
     [ "${second%/philoop}" != "$copy" ] || fail 'two windows share one copy'
     [ ! -e "$(dirname "$second")/xtask" ] || fail 'dev-window.sh copied xtask'
-    # Built for a given target, the programs come from that target's folder.
     mkdir -p "$scratch/some-target"
     cp -Rp "$scratch/release" "$scratch/some-target/release"
     printf '# for some-target\n' >> "$scratch/some-target/release/philoop"
@@ -392,8 +350,6 @@ if ! windows; then
     third=
     waitfor "$scratch/third.started" 10 && IFS= read -r third < "$scratch/third.started" || fail 'the window for some-target did not start'
     grep -q 'for some-target' "${third:-/dev/null}" || fail 'dev-window.sh ignored CARGO_BUILD_TARGET'
-    # Where lsof decides, a read-only copy that nothing runs goes. Linux
-    # keeps it, as a program in another container may run it.
     mkdir "$dev/locked"
     echo 'a stand-in' > "$dev/locked/philoop"
     chmod 555 "$dev/locked/philoop"
@@ -407,7 +363,6 @@ if ! windows; then
     elif [ "$(id -u)" -ne 0 ]; then
         [ -e "$dev/locked/philoop" ] || fail 'dev-window.sh deleted a read-only copy on Linux'
     fi
-    # Where lsof decides, a copy stays when lsof can't say what is open.
     if [ ! -d /proc/self ]; then
         mkdir "$dev/unsure" "$scratch/bin"
         cp "$stand" "$dev/unsure/philoop"
@@ -419,7 +374,6 @@ if ! windows; then
             fail 'dev-window.sh failed with a failing lsof'
         [ -e "$dev/unsure/philoop" ] || fail 'dev-window.sh deleted a copy when lsof failed'
     fi
-    # Nor does it work through a link to its folder of copies.
     mkdir -p "$scratch/archive/old"
     cp "$stand" "$scratch/archive/old/philoop"
     echo philoop > "$scratch/archive/old/.dev-window"
@@ -430,8 +384,6 @@ if ! windows; then
         fail 'dev-window.sh worked through a link to its folder'
     fi
     [ -e "$scratch/archive/old/philoop" ] || fail 'dev-window.sh deleted through a link to its folder'
-    # Cargo reads a relative CARGO_TARGET_DIR from the checkout, not from
-    # where the tool runs, so the programs found there here are never used.
     mkdir -p "$scratch/caller"
     cp -Rp "$scratch/release" "$scratch/caller/release"
     stray=no-such-target-$$
@@ -441,7 +393,6 @@ if ! windows; then
         fail "dev-window.sh used the programs in the caller's $stray"
     case $out in *"Missing $root/$stray/release/"*) ;; *) fail "dev-window.sh looked for programs outside the checkout: $out" ;; esac
     [ ! -e "$root/$stray" ] || fail "dev-window.sh made $root/$stray"
-    # The running stand-in ends by itself. The windows have already exited.
     wait "$busy" 2>/dev/null
 fi
 rm -rf -- "$scratch"

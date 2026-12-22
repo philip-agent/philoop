@@ -1,6 +1,3 @@
-//! Synthetic pointer, wheel and key input to a bare egui context, as the
-//! desktop sends it, with each control drawn alone. Looks are checked on
-//! the rasterized frame, as the windows tests film theirs.
 use super::*;
 use egui_phosphor::regular as ph;
 use std::path::Path;
@@ -21,7 +18,6 @@ const BAR: Rect = area(20., 20., 500., 24.);
 const TOGGLE: Rect = area(950., 24., 28., 28.);
 const TITLES: [&str; 6] = ["FILE", "EDIT", "ADD", "VIEW", "OPTIONS", "HELP"];
 
-/// Controls on screen, redrawn each frame from `state` by `draw`.
 struct Rig<S> {
     ctx: Context,
     time: f64,
@@ -93,7 +89,6 @@ impl<S> Rig<S> {
             },
         ]);
     }
-    /// A click, then a pause so egui never joins it to the next one.
     fn click_with(&mut self, at: Pos2, button: PointerButton) {
         self.button(at, button, true);
         self.button(at, button, false);
@@ -108,7 +103,6 @@ impl<S> Rig<S> {
         }
         self.time += 1.;
     }
-    /// Presses at `from` and moves to `to` over four frames, still held.
     fn hold_with(&mut self, from: Pos2, to: Pos2, button: PointerButton) {
         self.frame(vec![Event::PointerMoved(from)]);
         self.button(from, button, true);
@@ -136,7 +130,6 @@ impl<S> Rig<S> {
     fn hover(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
     }
-    /// Turns the wheel by whole notches, as a mouse does.
     fn wheel(&mut self, at: Pos2, notches: f32) {
         let modifiers = self.modifiers;
         self.frame(vec![
@@ -151,7 +144,6 @@ impl<S> Rig<S> {
     fn type_text(&mut self, text: &str) {
         self.frame(vec![Event::Text(text.into())]);
     }
-    /// The next frame as RGB.
     fn shot(&mut self) -> Vec<u8> {
         let output = self.frame(vec![]);
         raster(&self.ctx, output)
@@ -179,8 +171,6 @@ fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} is not {b}");
 }
 
-/// A value as a caller keeps it: the model changes only on a commit, and
-/// a preview follows the gesture until it commits or cancels.
 #[derive(Default)]
 struct Dial {
     value: f64,
@@ -189,11 +179,8 @@ struct Dial {
     cancels: usize,
     menus: usize,
     hint: Option<String>,
-    /// The value the control showed last.
     shown: f64,
-    /// The fader's selected look.
     selected: bool,
-    /// A dialog has disabled the controls.
     paused: bool,
 }
 
@@ -247,7 +234,6 @@ fn a_knob_turns_with_a_vertical_drag_and_makes_one_edit_on_release() {
     let c = probe(&rig.ctx, "volume").unwrap();
     assert_eq!(c, KNOB.center());
     rig.hold(c, c - vec2(0., 40.));
-    // 40 points up turn a fifth of the range, previewed and shown live.
     near(rig.state.preview.unwrap(), 0.7);
     near(rig.state.shown, 0.7);
     assert_eq!(rig.state.hint.as_deref(), Some("Volume 70%"));
@@ -257,14 +243,11 @@ fn a_knob_turns_with_a_vertical_drag_and_makes_one_edit_on_release() {
     assert_eq!(rig.state.commits.len(), 1);
     near(rig.state.value, 0.7);
     assert_eq!(rig.state.preview, None);
-    // Down turns it back, and it stops at the bottom.
     rig.drag(c, c + vec2(0., 300.));
     near(rig.state.value, 0.);
-    // A sideways drag or a plain click is no edit.
     rig.drag(c, c + vec2(80., 0.));
     rig.click(c);
     assert_eq!(rig.state.commits.len(), 2);
-    // Ctrl makes a drag ten times finer.
     rig.modifiers = Modifiers::CTRL;
     rig.drag(c, c - vec2(0., 40.));
     near(rig.state.value, 0.02);
@@ -283,11 +266,9 @@ fn the_wheel_steps_a_knob_an_edit_a_notch_and_ctrl_steps_finer() {
     rig.modifiers = Modifiers::CTRL;
     rig.wheel(c, 1.);
     near(rig.state.value, 0.462);
-    // Away from the knob the wheel leaves it alone.
     rig.modifiers = Modifiers::NONE;
     rig.wheel(c + vec2(60., 0.), 1.);
     assert_eq!(rig.state.commits.len(), 3);
-    // It stops at the top.
     rig.state.value = 0.99;
     rig.wheel(c, 2.);
     near(rig.state.value, 1.);
@@ -308,7 +289,6 @@ fn alt_click_a_middle_click_or_a_double_click_resets_a_knob() {
     rig.double_click(c);
     near(rig.state.value, 0.78);
     assert_eq!(rig.state.commits.len(), 3);
-    // At its default a reset is no edit.
     rig.double_click(c);
     assert_eq!(rig.state.commits.len(), 3);
 }
@@ -323,16 +303,13 @@ fn esc_cancels_a_knob_drag_and_restores_its_start() {
     assert_eq!(rig.state.cancels, 1);
     assert_eq!(rig.state.preview, None);
     near(rig.state.shown, 0.5);
-    // The rest of the drag does nothing and its release is no edit.
     rig.hover(c - vec2(0., 80.));
     near(rig.state.shown, 0.5);
     rig.release(c - vec2(0., 80.));
     assert!(rig.state.commits.is_empty());
     near(rig.state.value, 0.5);
-    // The next drag starts afresh.
     rig.drag(c, c - vec2(0., 20.));
     near(rig.state.value, 0.6);
-    // A dialog that disables the knob mid-drag cancels it too.
     rig.hold(c, c - vec2(0., 20.));
     near(rig.state.preview.unwrap(), 0.7);
     rig.state.paused = true;
@@ -352,7 +329,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
         if d.paused {
             return;
         }
-        // Placed at the very top edge of the viewport where cursor Y cannot go negative.
         let top = area(100., 2., 20., 20.);
         let live = Knob::level("Swing", d.value, 0.0..=1.0, 0.0)
             .probe("swing")
@@ -363,7 +339,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
     let mut rig = Rig::new(Dial::new(0.0), top_knob);
     let c = probe(&rig.ctx, "swing").unwrap();
 
-    // Pressing the knob hides the cursor.
     let out = rig.frame(vec![
         Event::PointerMoved(c),
         Event::PointerButton {
@@ -378,8 +353,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
         .iter()
         .any(|c| matches!(c, ViewportCommand::CursorVisible(false))));
 
-    // Cursor pins at y = 0 (top edge of screen), yet continued upward raw mouse
-    // motion drives the knob all the way to its maximum (1.0).
     let edge = pos2(c.x, 0.);
     for _ in 0..4 {
         let out = rig.frame(vec![
@@ -391,7 +364,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
     near(rig.state.shown, 1.0);
     near(rig.state.preview.unwrap(), 1.0);
 
-    // Releasing commits 1.0 and restores cursor visibility.
     let out = rig.frame(vec![Event::PointerButton {
         pos: edge,
         button: PointerButton::Primary,
@@ -403,7 +375,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
         .iter()
         .any(|c| matches!(c, ViewportCommand::CursorVisible(true))));
 
-    // Pressing Esc mid-drag restores cursor visibility right away.
     rig.frame(vec![
         Event::PointerMoved(c),
         Event::PointerButton {
@@ -425,7 +396,6 @@ fn knob_drag_hides_cursor_and_reaches_max_past_screen_edges() {
         .any(|c| matches!(c, ViewportCommand::CursorVisible(true))));
     rig.release(c);
 
-    // If the knob disappears mid-drag (e.g. window closed), finish_frame restores the cursor.
     rig.frame(vec![
         Event::PointerMoved(c),
         Event::PointerButton {
@@ -449,24 +419,20 @@ fn screen_drag_warps_to_safe_center_without_losing_pixels_or_breaking_clicks() {
     let safe = [[32, 32], [968, 568]];
     let mut drag = ScreenDrag::new([200, 40]);
 
-    // A stationary click (or 1px jitter) never warps, preserving click/double-click.
     assert_eq!(drag.step([200, 40], safe, 0), (0, None));
     assert_eq!(drag.step([200, 39], safe, 0), (1, None));
     assert!(!drag.warped);
 
-    // Dragging >= 2px warps to the safe center so fast drags never leave the window.
     let (up, warp) = drag.step([200, 38], safe, 0);
     assert_eq!(up, 1);
     assert_eq!(warp, Some([500, 300]));
     assert!(drag.warped);
     drag.note_warped([500, 300]);
 
-    // Subsequent moves accumulate exact deltas without warping while inside safe bounds.
     assert_eq!(drag.step([500, 260], safe, 0), (40, None));
     assert_eq!(drag.step([500, 31], safe, 0), (229, Some([500, 300])));
     drag.note_warped([500, 300]);
 
-    // Edge-pin rescue when cursor starts pinned at y = 0 and user pushes up.
     let mut pinned = ScreenDrag::new([200, 0]);
     let (up, warp) = pinned.step([200, 0], safe, -12);
     assert_eq!(up, 12);
@@ -481,10 +447,8 @@ fn a_pan_arc_grows_from_the_center_toward_its_side() {
     let [a, b] = Knob::pan("Pan", 0.3).arc();
     assert_eq!(a, 0.);
     assert!((b - 0.3 * SWEEP).abs() < 1e-6, "{b}");
-    // A level fills from its bottom.
     let [a, b] = Knob::level("Volume", 0.5, 0.0..=1.0, 0.78).arc();
     assert_eq!([a, b], [-SWEEP, 0.]);
-    // Drawn, a pan to the left lights the knob's left side only.
     let mut rig = Rig::new(Dial::new(-0.6), panning);
     let c = KNOB.center();
     let lit = |shot: &[u8], left: bool| {
@@ -509,11 +473,9 @@ fn a_pan_arc_grows_from_the_center_toward_its_side() {
     let shot = rig.shot();
     assert_eq!(lit(&shot, true), 0);
     assert!(lit(&shot, false) > 5);
-    // Centered, there is no arc.
     rig.state.value = 0.;
     let shot = rig.shot();
     assert_eq!(lit(&shot, true) + lit(&shot, false), 0);
-    // The hint bar names the side.
     for (v, hint) in [
         (-0.3, "Pan 30% left"),
         (0., "Pan centered"),
@@ -559,7 +521,6 @@ fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click() {
     );
     let c = probe(&rig.ctx, "mute").unwrap();
     assert_eq!(c, LIGHT.center());
-    // Lit green while on, dark when off.
     assert!(green(rig.pixel(c)));
     rig.click(c);
     assert!(!rig.state.on);
@@ -572,7 +533,6 @@ fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click() {
     assert_eq!((rig.state.toggles, rig.state.solos), (3, 1));
     assert!(!rig.state.on);
     rig.click(c);
-    // A disabled light is dimmer and takes no clicks.
     rig.modifiers = Modifiers::NONE;
     let bright = rig.pixel(c);
     rig.state.enabled = false;
@@ -606,27 +566,22 @@ fn a_fader_cap_follows_the_pointer_and_resets_to_0_db() {
     rig.release(at - vec2(0., 20.));
     assert_eq!(rig.state.commits.len(), 1);
     near(rig.state.value, up);
-    // The cap moved with the pointer.
     let moved = Fader::cap(FADER, rig.state.value).center().y;
     assert!((moved - (at.y - 20.)).abs() < 1e-3, "{moved}");
-    // Ctrl is ten times finer.
     rig.modifiers = Modifiers::CTRL;
     let at = Fader::cap(FADER, rig.state.value).center();
     rig.drag(at, at + vec2(0., 20.));
     near(rig.state.value, fader_gain(UNITY + 18. / span));
-    // The wheel steps it, and it stops at the top.
     rig.modifiers = Modifiers::NONE;
     rig.wheel(at, 1.);
     near(rig.state.value, fader_gain(UNITY + 22. / span));
     rig.wheel(at, 100.);
     near(rig.state.value, fader_gain(1.));
-    // Esc puts the start back.
     rig.hold(at, at + vec2(0., 50.));
     rig.key(Key::Escape);
     rig.release(at + vec2(0., 50.));
     near(rig.state.value, fader_gain(1.));
     assert_eq!(rig.state.cancels, 1);
-    // A double click, Alt+click or a middle click puts it back at 0 dB.
     rig.double_click(FADER.center());
     near(rig.state.value, 1.);
     for (modifiers, button) in [
@@ -646,10 +601,8 @@ fn the_fader_taper_rises_steadily_and_inverts() {
     assert_eq!(fader_gain(0.), 0.);
     near(fader_gain(UNITY), 1.);
     near(fader_position(1.), UNITY);
-    // The top is FL Studio's +5.6 dB.
     let top = 20. * fader_gain(1.).log10();
     assert!((top - 5.59).abs() < 0.02, "{top}");
-    // Half way down is about -9.2 dB under FL Studio's (11^v - 1)/10 taper.
     let half = 20. * fader_gain(0.5).log10();
     assert!((half + 9.17).abs() < 0.02, "{half}");
     let mut last = -1.;
@@ -660,7 +613,6 @@ fn the_fader_taper_rises_steadily_and_inverts() {
         near(fader_position(g), p);
         last = g;
     }
-    // Out of range, the ends.
     assert_eq!(fader_gain(-0.5), 0.);
     near(fader_gain(2.), fader_gain(1.));
 }
@@ -674,7 +626,6 @@ fn a_selected_fader_shows_a_green_cap_and_every_fader_marks_0_db() {
     assert!(light(rig.pixel(top)) > 120);
     rig.state.selected = true;
     assert!(green(rig.pixel(top)), "{:?}", rig.pixel(top));
-    // With the cap low, the 0 dB mark shows beside the groove.
     rig.state.value = 0.01;
     let mark = pos2(FADER.center().x + 6., cap.center().y.round());
     let panel = light([PANEL.r(), PANEL.g(), PANEL.b()]);
@@ -698,7 +649,6 @@ fn a_number_display_steps_with_a_drag_and_ctrl_steps_finer() {
     let mut rig = Rig::new(Dial::new(140.), tempo);
     let c = probe(&rig.ctx, "tempo").unwrap();
     rig.hold(c, c - vec2(0., 20.));
-    // Four points a step, previewed live.
     near(rig.state.preview.unwrap(), 145.);
     assert_eq!(rig.state.hint.as_deref(), Some("Tempo 145.000"));
     rig.release(c - vec2(0., 20.));
@@ -706,12 +656,10 @@ fn a_number_display_steps_with_a_drag_and_ctrl_steps_finer() {
     rig.modifiers = Modifiers::CTRL;
     rig.drag(c, c - vec2(0., 20.));
     near(rig.state.value, 145.005);
-    // Whole steps keep the fraction.
     rig.modifiers = Modifiers::NONE;
     rig.drag(c, c + vec2(0., 40.));
     near(rig.state.value, 135.005);
     assert_eq!(rig.state.commits.len(), 3);
-    // Esc puts the start back.
     rig.hold(c, c - vec2(0., 40.));
     rig.key(Key::Escape);
     rig.release(c - vec2(0., 40.));
@@ -729,14 +677,12 @@ fn the_wheel_and_the_arrows_step_a_number_display() {
     rig.wheel(c, -2.);
     near(rig.state.value, 140.998);
     rig.modifiers = Modifiers::NONE;
-    // The small arrows at the right step once a click.
     let [up, down] = Number::arrows(TEMPO).unwrap();
     rig.click(up.center());
     near(rig.state.value, 141.998);
     rig.click(down.center());
     rig.click(down.center());
     near(rig.state.value, 139.998);
-    // It stops at its range.
     rig.state.value = 521.5;
     rig.wheel(c, 3.);
     near(rig.state.value, 522.);
@@ -749,20 +695,16 @@ fn double_click_a_number_display_to_type_a_value() {
     let c = TEMPO.center();
     rig.double_click(c);
     assert!(rig.ctx.wants_keyboard_input());
-    // The shown text is selected, so typing replaces it.
     rig.type_text("150.5");
     assert!(rig.state.commits.is_empty());
     rig.key(Key::Enter);
     assert!(!rig.ctx.wants_keyboard_input());
     assert_eq!(rig.state.commits, [150.5]);
-    // Esc keeps the value.
     rig.double_click(c);
     rig.type_text("99");
     rig.key(Key::Escape);
     assert_eq!(rig.state.cancels, 1);
     near(rig.state.value, 150.5);
-    // A value out of range comes in at its end, and text that is no
-    // number changes nothing.
     for (text, value) in [("1000", 522.), ("fast", 522.), ("98.2504", 98.25)] {
         rig.double_click(c);
         rig.type_text(text);
@@ -770,11 +712,9 @@ fn double_click_a_number_display_to_type_a_value() {
         near(rig.state.value, value);
     }
     assert_eq!(rig.state.commits.len(), 3);
-    // Unchanged text is no edit.
     rig.double_click(c);
     rig.key(Key::Enter);
     assert_eq!(rig.state.commits.len(), 3);
-    // Clicking elsewhere keeps what was typed.
     rig.double_click(c);
     rig.type_text("120");
     rig.click(c + vec2(0., 200.));
@@ -805,7 +745,6 @@ fn a_meter_maps_linear_gain_to_db() {
     assert_eq!(meter_db(100.), TOP);
     assert_eq!(meter_fraction(0.), 0.);
     assert_eq!(meter_fraction(4.), 1.);
-    // 0 dB sits 60 dB up a 66 dB meter.
     assert!((meter_fraction(1.) - 60. / 66.).abs() < 1e-6);
     let mut last = -1.;
     for k in 1..=200 {
@@ -813,8 +752,6 @@ fn a_meter_maps_linear_gain_to_db() {
         assert!(f > last);
         last = f;
     }
-    // Drawn, a level past 0 dB fills red at the top and a quiet one green
-    // near the bottom.
     let mut rig = Rig::new(
         Levels {
             levels: [1.8, 0.01],
@@ -832,9 +769,7 @@ fn a_meter_maps_linear_gain_to_db() {
     let [r, g, b] = px(&shot, bar(0., 0.97));
     assert!(r > 200 && g < 120 && b < 120, "{r} {g} {b}");
     assert!(green(px(&shot, bar(1., 0.1))));
-    // Above the level the bar is empty.
     assert!(light(px(&shot, bar(1., 0.5))) < 40);
-    // The hint reads the level at the pointer.
     rig.hover(bar(0., 0.5));
     assert_eq!(rig.state.hint.as_deref(), Some("-27.0 dB"));
 }
@@ -849,10 +784,8 @@ fn a_meters_peak_holds_a_second_then_falls_back() {
         (-30., 1., -6.),
         (-30., 1.5, -16.),
         (-30., 2., -26.),
-        // Once it falls below the level, the level is the new peak.
         (-30., 2.5, -30.),
         (-40., 3., -30.),
-        // A louder level takes over at once and holds afresh.
         (-3., 3.4, -3.),
         (-40., 4.39, -3.),
         (-40., 4.6, -7.),
@@ -860,9 +793,7 @@ fn a_meters_peak_holds_a_second_then_falls_back() {
         let got = peak.update(level, now);
         assert!((got - tick).abs() < 1e-3, "{now}: {got} is not {tick}");
     }
-    // It never falls below the floor.
     assert_eq!(peak.at(100.), FLOOR);
-    // The meter keeps each side's peak between frames.
     let mut rig = Rig::new(
         Levels {
             levels: [1., 0.5],
@@ -919,7 +850,6 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
     let mut rig = Rig::new(Menus::default(), menus);
     assert_eq!(rig.state.open, None);
     assert!(rig.state.filled.is_empty());
-    // The titles sit left to right across the bar.
     let at: Vec<Pos2> = TITLES
         .iter()
         .map(|t| probe(&rig.ctx, &format!("menu-{t}")).unwrap())
@@ -929,7 +859,6 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
     rig.click(at[0]);
     assert_eq!(rig.state.open, Some(0));
     assert_eq!(rig.state.filled, ["FILE"]);
-    // With one open, pointing at another title opens that one.
     rig.hover(at[1]);
     assert_eq!(rig.state.open, Some(1));
     rig.idle();
@@ -939,7 +868,6 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
     assert_eq!(rig.state.chosen, ["EDIT"]);
     rig.idle();
     assert_eq!(rig.state.open, None);
-    // Esc closes a menu, and so does a second click on its title.
     rig.click(at[2]);
     assert_eq!(rig.state.open, Some(2));
     rig.key(Key::Escape);
@@ -949,7 +877,6 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
     rig.click(at[3]);
     rig.idle();
     assert_eq!(rig.state.open, None);
-    // Without an open menu, pointing opens nothing.
     rig.hover(at[4]);
     assert_eq!(rig.state.open, None);
 }
@@ -977,7 +904,6 @@ fn orange([r, g, b]: [u8; 3]) -> bool {
     r > 220 && g > 150 && b < 180 && r > b + 70
 }
 
-/// The share of the pixels in `r` that pass `test`.
 fn share(shot: &[u8], r: Rect, test: fn([u8; 3]) -> bool) -> f32 {
     let mut n = 0;
     let mut hits = 0;
@@ -990,7 +916,6 @@ fn share(shot: &[u8], r: Rect, test: fn([u8; 3]) -> bool) -> f32 {
     hits as f32 / n.max(1) as f32
 }
 
-/// Every control in its states, with labels, to compare with FL Studio.
 #[derive(Default)]
 struct Gallery {
     frames: usize,
@@ -1010,7 +935,6 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
     g.frames += 1;
     let p = ui.painter().clone();
     let mut hints = vec![];
-    // The toolbar: the main menu, the tempo and option toggles.
     p.block(rect(0., 0., 1536., 76.), 0, HEADER);
     p.block(rect(10., 8., 452., 28.), 4, rgb(0x18191c));
     g.menu = MenuBar::new(&TITLES).probe("menu").show(
@@ -1057,10 +981,8 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
             rect(564. + 34. * i as f32, 12., 30., 30.),
         );
     }
-    // The hint bar.
     p.block(rect(474., 50., 520., 22.), 4, rgb(0x18191c));
 
-    // Clear of the open FILE menu.
     heading(&p, pos2(200., 100.), "Knobs");
     let pans = [-1., -0.3, 0., 0.3, 1.];
     for (i, v) in pans.into_iter().enumerate() {
@@ -1212,7 +1134,6 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
         );
     }
 
-    // The hint bar shows what is under the pointer.
     g.hint = hints.into_iter().flatten().last();
     if let Some(hint) = &g.hint {
         p.label(pos2(484., 61.), Align2::LEFT_CENTER, hint, 13., WHITE);
@@ -1236,8 +1157,6 @@ fn film_the_controls() {
     }
 }
 
-/// Rasterizes a frame to RGB. Adapted from the windows tests' film, which
-/// came from the rasterizer in rehearsal/pages/motion.rs.
 fn raster(ctx: &Context, frame: FullOutput) -> Vec<u8> {
     let width = SCREEN.width() as usize;
     let tris = ctx.tessellate(frame.shapes, frame.pixels_per_point);
@@ -1294,8 +1213,6 @@ fn raster(ctx: &Context, frame: FullOutput) -> Vec<u8> {
     rgb
 }
 
-/// Writes the screen's RGB as a PNG, its deflate stream stored rather than
-/// compressed, so the tests need no image library.
 fn png(path: &Path, rgb: &[u8]) {
     fn crc(bytes: &[u8]) -> u32 {
         let mut c = !0u32;

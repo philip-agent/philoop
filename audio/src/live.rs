@@ -21,10 +21,8 @@ pub fn stream(
     stop: &AtomicBool,
 ) -> Result<()> {
     let req = &plan.req;
-    // A refused real-time request or a glitch is a warning. Only failures stop a take.
     let in_error = Arc::new(device::Health::default());
     let out_error = Arc::new(device::Health::default());
-    // Publish glitch counts on every exit, after both streams have closed.
     let _glitches = scopeguard::guard((), |()| {
         let count = |h: &device::Health| h.xruns.load(Relaxed);
         clock.input_xruns.store(count(&in_error), Relaxed);
@@ -74,7 +72,6 @@ pub fn stream(
         if stop.load(Relaxed) {
             break;
         }
-        // Failure of an already running monitor cannot terminate a dry take.
         let position = if mic.is_some() {
             clock.captured.load(Relaxed)
         } else {
@@ -102,7 +99,6 @@ pub fn stream(
         "input stream error during shutdown{}",
         in_error.because()
     );
-    // Allow queued output to reach the device after the final non-silent block.
     if speakers.is_some() && !stop.load(Relaxed) {
         let start = Instant::now();
         while clock.silence.load(Relaxed) < 2 && !out_error.failed.load(Relaxed) {

@@ -1,4 +1,3 @@
-//! Protect provisional assets until the song is published or rolled back.
 use anyhow::{bail, Context, Result};
 use std::{
     fs::File,
@@ -22,7 +21,6 @@ pub(super) fn acquire(dir: &Path) -> Result<File> {
 
 #[cfg(not(windows))]
 fn try_acquire(dir: &Path) -> io::Result<Option<File>> {
-    // Lock the directory itself. No marker to unlink or recover.
     let file = File::open(dir)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
@@ -35,9 +33,9 @@ fn try_acquire(dir: &Path) -> io::Result<Option<File>> {
 fn try_acquire(dir: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    // Windows can't byte-lock directories. Deny all sharing, including
-    // deletion. Only our own new marker gets delete-on-close, so process
-    // exit releases it and no waiter can hold an unlinked marker.
+    // EXTERNAL: Windows can't byte-lock directories. Deny all sharing, including
+    //   deletion. Only our own new marker gets delete-on-close, so process
+    //   exit releases it and no waiter can hold an unlinked marker.
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
     const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -54,8 +52,8 @@ fn try_acquire(dir: &Path) -> io::Result<Option<File>> {
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Ok(None),
         Err(e) => return Err(e),
     }
-    // An empty marker surviving a power cut can still be locked. Never
-    // truncate or remove an existing entry, even if it looks like ours.
+    // SAFETY: An empty marker surviving a power cut can still be locked. Never
+    //   truncate or remove an existing entry, even if it looks like ours.
     match File::options()
         .read(true)
         .share_mode(0)

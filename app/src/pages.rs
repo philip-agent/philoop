@@ -1,6 +1,3 @@
-//! A Playlist song's editor state: the edit queue and the Undo history.
-//! FL Studio's windows show the song and make its edits.
-//! Philoop remains the only owner of the music.
 use super::*;
 mod saves;
 
@@ -21,8 +18,6 @@ impl Editor {
     pub(super) fn cancel_drag(&mut self) {
         self.gesture_epoch = self.gesture_epoch.wrapping_add(1);
     }
-    /// Notes which version a press began on, so a click never applies to
-    /// music first seen on its release.
     pub(crate) fn track_press(&mut self, ctx: &Context) {
         ctx.input(|i| {
             if i.pointer.any_pressed() {
@@ -58,8 +53,6 @@ impl Editor {
             v["target"].as_str(),
         );
     }
-    /// Where tests find a control or a menu item. Outside tests it does
-    /// nothing.
     pub(crate) fn probe(&mut self, _key: &str, _pos: Pos2) {
         #[cfg(test)]
         self.probes.insert(_key.into(), _pos);
@@ -68,8 +61,6 @@ impl Editor {
 
 impl Studio {
     pub(super) fn page_write(&mut self, cmd: Value) {
-        // Ordinary buttons and toggles can keep their widget ID across
-        // refreshes. Never apply a click to music first seen on release.
         if self
             .pages
             .pressed

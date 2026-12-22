@@ -1,7 +1,3 @@
-//! The agent's replies arrive as Markdown, as Codex and Gemini write them.
-//! Render what their answers use: headings, paragraphs, lists, quotes,
-//! tables, rules, code, bold, italic, strikethrough and links. A line break
-//! stays a line break, as in chat apps. Anything else shows as written.
 use super::*;
 use eframe::egui::text::LayoutJob;
 
@@ -32,7 +28,6 @@ fn rule(line: &str) -> bool {
             .any(|&m| marks.chars().all(|c| c == m))
 }
 
-// A bullet or numbered list item: its marker and text.
 fn item(line: &str) -> Option<(String, &str)> {
     if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
         return Some(("•".into(), rest));
@@ -101,7 +96,6 @@ fn blocks(text: &str) -> Vec<Block> {
             while let Some(next) = lines.next_if(|l| l.trim_start().starts_with('|')) {
                 rows.push(cells(next));
             }
-            // The row of dashes only sets alignment.
             rows.retain(|r| {
                 !r.iter().all(|c| {
                     let c = c.trim_matches(':');
@@ -115,7 +109,6 @@ fn blocks(text: &str) -> Vec<Block> {
         } else if let (true, Some(Block::Item(_, _, text))) =
             (para.is_empty() && indent > 0, out.last_mut())
         {
-            // An indented line continues the item above it.
             text.push('\n');
             text.push_str(trimmed);
         } else {
@@ -143,8 +136,6 @@ fn at(chars: &[char], i: usize, delim: &str) -> bool {
         .all(|(k, d)| chars.get(i + k) == Some(&d))
 }
 
-// Emphasis opens before text and closes after it. Underscores never
-// mark emphasis inside a word, so names like audio_note stay intact.
 fn opens(chars: &[char], i: usize, delim: &str) -> bool {
     let next = chars.get(i + delim.len());
     let prev = i.checked_sub(1).map(|j| chars[j]);
@@ -156,7 +147,6 @@ fn closes(chars: &[char], i: usize, delim: &str) -> bool {
     let prev = i.checked_sub(1).map(|j| chars[j]);
     prev.is_some_and(|c| !c.is_whitespace())
         && !(delim.starts_with('_') && next.is_some_and(|c| c.is_alphanumeric()))
-        // A single star or underscore is not half of a double one.
         && !(delim.len() == 1 && (at(chars, i + 1, delim) || (i > 0 && chars[i - 1] == chars[i])))
 }
 fn closer(chars: &[char], from: usize, delim: &str) -> bool {
@@ -304,7 +294,6 @@ fn job(text: &str, size: f32, color: Color32, strong_all: bool) -> LayoutJob {
     job
 }
 
-/// Lay out a reply's Markdown in the current width.
 pub(super) fn show(ui: &mut Ui, text: &str, id: impl std::hash::Hash + Copy) {
     for (n, block) in blocks(text).into_iter().enumerate() {
         if n > 0 {
@@ -328,7 +317,7 @@ pub(super) fn show(ui: &mut Ui, text: &str, id: impl std::hash::Hash + Copy) {
                 });
             }
             Block::Quote(t) => {
-                // egui draws the quote's left rule for an indent.
+                // EXTERNAL: egui draws the quote's left rule for an indent.
                 ui.indent((id, "quote", n), |ui| {
                     ui.label(job(&t, 14., QUIET, false));
                 });
@@ -397,7 +386,6 @@ mod tests {
         assert_eq!(plain("***both*** done"), "both done");
         let both = styled("***both***")[0].1;
         assert!(both.bold && both.italic);
-        // Code is literal. Underscores inside names and lone marks stay.
         assert_eq!(
             styled("call `audio_note` with **number**")[1],
             (

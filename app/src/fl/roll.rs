@@ -1,11 +1,3 @@
-//! The Piano roll (F7) edits the open MIDI clip. Its bars count from 1,
-//! with the clip's first audible tick on the left. Keys and notes play
-//! through its track. The resizable Control lane underneath edits velocity,
-//! pan, fine pitch and release.
-//! The title bar has FL Studio's snap menu, Tools wrench menu, Draw, Paint,
-//! Paint drums, Delete, Mute, Slice, Select, Zoom and Playback tools, the
-//! 16-color note group swatch. Each gesture or accepted
-//! score tool is one `notes` edit, so one Undo reverses it, and Esc cancels.
 use super::*;
 use egui_phosphor::regular as ph;
 use philoop::MidiClip;
@@ -13,38 +5,24 @@ use philoop_music::playlist::{beat, Note, DEFAULT_RELEASE, PPQ, STEP};
 use philoop_music::Meter;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The keyboard's width.
 const KEYS: f32 = 72.;
-/// The bar ruler's height.
 const RULER: f32 = 22.;
-/// One key's row at default vertical zoom, about as tall as FL Studio's.
 const ROW: f32 = 16.;
-/// Default, compact, minimum and maximum Control lane heights.
 const LANE_DEFAULT: f32 = 148.;
 const LANE_COMPACT: f32 = 64.;
 const LANE_MIN: f32 = 56.;
 const LANE_MAX: f32 = 260.;
-/// Points per sixteenth at the zoom a Piano roll opens with.
 const CELL: f32 = 16.;
-/// Bars shown after the clip's end. A note there makes the clip
-/// longer, as in FL Studio.
 const ROOM: u64 = 4;
-/// FL Studio's notes (color group 1): pale mint green with a darker rim.
 const NOTE: Color32 = rgb(0xbcedc5);
 const RIM: Color32 = rgb(0x709475);
-/// Selected notes turn red, as in FL Studio.
 const PICKED: Color32 = rgb(0xe08a8c);
-/// A key the mouse holds down lights up orange, as in FL Studio.
 const LIT: [Color32; 2] = [rgb(0xda5c01), rgb(0xfd7f24)];
-/// How far the black keys reach across the keyboard, as in FL Studio.
 const BLACK: f32 = 0.65;
-/// FL Studio's keys darken toward their left ends, and each C is darker.
 const IVORY: [Color32; 2] = [rgb(0xbdc1c8), rgb(0xedf1f8)];
 const OCTAVE: [Color32; 2] = [rgb(0x9da1a8), rgb(0xccd0d7)];
 const EBONY: [Color32; 2] = [rgb(0x292a2c), rgb(0x4f5052)];
-/// How loud a new note is until a note is touched, FL Studio's default.
 const LOUD: u8 = 100;
-/// The part of each end of a note that resizes it instead of moving it.
 const EDGE: f32 = 6.;
 const WHITE_ROW: Color32 = rgb(0x2a2c33);
 const BLACK_ROW: Color32 = rgb(0x222328);
@@ -54,7 +32,6 @@ const SCALE_IN_BLACK: Color32 = rgb(0x292c34);
 const SCALE_OUT_ROW: Color32 = rgb(0x1d1e23);
 const GROUND: Color32 = rgb(0x1c1d22);
 
-/// FL Studio's 16 note color groups (fill, rim). Group 1 (`0`) stays FL mint.
 const NOTE_COLORS: [(Color32, Color32); 16] = [
     (NOTE, RIM),
     (rgb(0x8ce0c8), rgb(0x4d8f7d)),
@@ -82,7 +59,6 @@ fn note_color(index: u8) -> (Color32, Color32) {
     NOTE_COLORS[usize::from(index.min(15))]
 }
 
-/// FL Studio's Piano roll tools, in its order.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tool {
     #[default]
@@ -148,7 +124,6 @@ impl Tool {
             Self::Playback => "playback",
         }
     }
-    /// FL Studio's key for the tool.
     fn key(self) -> Key {
         match self {
             Self::Draw => Key::P,
@@ -164,8 +139,6 @@ impl Tool {
     }
 }
 
-/// FL Studio's snap choices. Main follows the toolbar's global snap; Line
-/// follows the finest grid line on screen.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Snap {
     #[default]
@@ -202,7 +175,6 @@ impl Snap {
             Self::Bar => "Bar",
         }
     }
-    /// Where tests find its item in the snap menu.
     fn key(self) -> &'static str {
         match self {
             Self::Main => "main",
@@ -215,12 +187,10 @@ impl Snap {
             Self::Bar => "bar",
         }
     }
-    /// Ticks between snap points at this zoom (for non-Main choices).
     #[cfg(test)]
     fn ticks(self, cell: f32, meter: Meter) -> u64 {
         self.ticks_with_global(cell, meter, 0)
     }
-    /// Ticks between snap points, resolving `Main` via `global_snap`.
     fn ticks_with_global(self, cell: f32, meter: Meter, global: usize) -> u64 {
         match self {
             Self::Main => match global {
@@ -243,7 +213,6 @@ impl Snap {
     }
 }
 
-/// What the bottom `Control ▸` lane edits.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum ControlTarget {
     #[default]
@@ -330,7 +299,6 @@ impl ControlTarget {
             Self::Release => format!("{v}"),
         }
     }
-    /// Normalized 0..=1 (bottom to top) for drawing and picking.
     fn norm(self, v: i32) -> f32 {
         match self {
             Self::Velocity => (v as f32 / 127.).clamp(0., 1.),
@@ -350,7 +318,6 @@ impl ControlTarget {
     }
 }
 
-/// FL Studio's scale highlighting presets.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum ScaleKind {
     #[default]
@@ -429,8 +396,6 @@ fn snap_to_scale(pitch: u8, root: u8, scale: ScaleKind) -> u8 {
     pitch
 }
 
-/// The grid lines at this zoom, finest first. Quarter and half steps, steps,
-/// beats and bars each show once they are far enough apart to aim at.
 fn lines(cell: f32, meter: Meter) -> Vec<u64> {
     let wide: Vec<u64> = [STEP / 4, STEP / 2, STEP, meter.pulse(), meter.bar()]
         .into_iter()
@@ -443,7 +408,6 @@ fn lines(cell: f32, meter: Meter) -> Vec<u64> {
     }
 }
 
-/// The nearest multiple of a snap.
 fn nearest(ticks: f64, unit: u64) -> i64 {
     ((ticks / unit as f64).round() * unit as f64) as i64
 }
@@ -458,8 +422,6 @@ fn frame_to_tick(d: &Pages, frame: u64) -> f64 {
     d.clock.display_beat(frame).unwrap_or(0.) * PPQ as f64
 }
 
-/// A note's complete musical fields, for gestures and
-/// live score-tool previews. Preserves mute, fine pitch, release and color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Hit {
     tick: u64,
@@ -525,8 +487,6 @@ enum Zone {
     End,
 }
 
-/// Which part of a note a press grabbed: either end resizes it, as in FL
-/// Studio, unless left-edge resizing is disabled or the note is too short.
 fn zone(r: Rect, at: Pos2, allow_left: bool) -> Zone {
     if r.width() < 10. {
         return Zone::Body;
@@ -541,7 +501,6 @@ fn zone(r: Rect, at: Pos2, allow_left: bool) -> Zone {
     }
 }
 
-/// Where ticks and pitches sit on screen.
 #[derive(Clone, Copy)]
 struct Roll {
     x: f32,
@@ -578,7 +537,6 @@ impl Roll {
     }
 }
 
-/// Where a slice cut segment crosses a note rectangle horizontally, if at all.
 fn seg_cut_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     let min_y = a.y.min(b.y);
     let max_y = a.y.max(b.y);
@@ -605,42 +563,36 @@ fn seg_cut_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     Some(x_at(y_mid))
 }
 
-/// Notes a right-drag, or the Delete tool, has crossed.
 struct Swipe {
     crossed: BTreeSet<String>,
     last: Option<Pos2>,
     button: PointerButton,
 }
 
-/// Notes the Mute tool has toggled/painted while held.
 struct MuteSwipe {
     target: Option<bool>,
     touched: BTreeMap<String, Hit>,
     last: Option<Pos2>,
 }
 
-/// A cut line dragged by the Slice tool (`C`).
 struct SliceDrag {
     from: Pos2,
     to: Pos2,
     button: PointerButton,
 }
 
-/// Scrub audition via Playback tool (`Y`) or `Alt+right-click`.
 struct Scrub {
     tick: f64,
     sounding: BTreeSet<String>,
     button: PointerButton,
 }
 
-/// A drag across the bottom `Control ▸` lane.
 struct LaneDrag {
     target: ControlTarget,
     values: BTreeMap<String, i32>,
     last: Option<Pos2>,
 }
 
-/// A line of notes the Paint or Paint drums tool lays as it is dragged.
 struct Paint {
     start: u64,
     length: u64,
@@ -651,11 +603,9 @@ struct Paint {
 }
 
 impl Paint {
-    /// The place along the line under a point.
     fn cell(&self, g: &Roll, at: Pos2) -> i64 {
         ((g.tick(at.x) - self.start as f64) / self.length as f64).floor() as i64
     }
-    /// The notes laid so far. None starts before the clip.
     fn notes(&self, base: Hit) -> Vec<Hit> {
         self.cells
             .iter()
@@ -673,7 +623,6 @@ impl Paint {
     }
 }
 
-/// Note properties dialog (`TPRNOTEPROPFORM`), opened by double-clicking a note.
 struct NotePropDialog {
     key: String,
     draft: Hit,
@@ -780,7 +729,6 @@ impl ArpRate {
     }
 }
 
-/// FL Studio's 10 interactive Piano roll score tool dialogs.
 #[derive(Clone, Debug, PartialEq)]
 enum ScoreTool {
     Quantize {
@@ -957,7 +905,6 @@ struct ToolPreview {
     added: Vec<Hit>,
 }
 
-/// Actions chosen from the Tools wrench menu or window menu.
 enum RollAction {
     OpenTool(ScoreTool),
     QuickQuantize { end: bool },
@@ -973,7 +920,6 @@ enum RollAction {
     AddMarker,
 }
 
-/// What a finished gesture writes, as one `notes` edit.
 enum Commit {
     None,
     Add(Hit),
@@ -982,41 +928,24 @@ enum Commit {
     Paint(Vec<Hit>, BTreeSet<String>),
 }
 
-/// What the Piano roll keeps between frames.
 pub(crate) struct State {
     tool: Tool,
     snap: Snap,
-    /// Horizontal zoom, as a power of two.
     zoom: f32,
-    /// Vertical zoom, as a power of two (`0.0` => `ROW = 16 pt`).
     vzoom: f32,
-    /// Active note color group (`0..=15`, displayed as `1..=16`).
     active_color: u8,
-    /// Scale / note grid highlighting (`Alt+B`, default OFF).
     scale_highlight: bool,
-    /// Scale root (`0..12`, `0` = C).
     scale_root: u8,
     scale_kind: ScaleKind,
-    /// Resizable bottom `Control ▸` lane state.
     lane_height: f32,
     lane_compact: bool,
     lane_target: ControlTarget,
-    /// The clip shown. A change of clip clears the selection and dialogs.
     shown: Option<String>,
-    /// The clip's trim offset when last shown; a change invalidates open
-    /// dialogs holding clip-relative ticks.
     shown_offset: u64,
-    /// Selected notes by event ID.
     picked: BTreeSet<String>,
-    /// A gesture chose the selection this frame, for the agent's focus.
     chose: bool,
-    /// The last note touched. A new note copies its length and velocity,
-    /// as in FL Studio.
     template: Option<Hit>,
-    /// Modifier keys held at the last press, so a gesture keeps its meaning.
     press: Modifiers,
-    /// Gestures under way end, under new widget IDs, on Esc and while a
-    /// new revision of the song arrives.
     epoch: u64,
     stopped: bool,
     swipe: Option<Swipe>,
@@ -1030,7 +959,6 @@ pub(crate) struct State {
     middle_pan: Option<Pos2>,
     note_prop: Option<NotePropDialog>,
     score_tool: Option<ScoreToolState>,
-    /// The key the mouse holds down, lit as in FL Studio.
     held: Option<u8>,
 }
 
@@ -1073,19 +1001,16 @@ impl Default for State {
 }
 
 impl State {
-    /// Selects exactly these notes.
     fn pick(&mut self, keys: impl IntoIterator<Item = String>) {
         self.picked = keys.into_iter().collect();
         self.chose = true;
     }
-    /// Adds a note to the selection, or takes it out.
     fn toggle(&mut self, key: &str) {
         if !self.picked.remove(key) {
             self.picked.insert(key.into());
         }
         self.chose = true;
     }
-    /// Ends every gesture under way.
     fn cancel(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.swipe = None;
@@ -1108,8 +1033,6 @@ fn fresh_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Group notes into chords whose start ticks fall within `window` ticks of
-/// each chord's earliest note.
 fn group_chords(
     own: &BTreeMap<String, Hit>,
     targets: &[String],
@@ -1134,7 +1057,6 @@ fn group_chords(
     groups
 }
 
-/// Pure deterministic preview for all 10 FL Studio Piano roll score tools.
 fn preview_score_tool(
     tool: &ScoreTool,
     own: &BTreeMap<String, Hit>,
@@ -1523,7 +1445,6 @@ fn preview_score_tool(
     out
 }
 
-/// Quick quantize (`Ctrl+Q` start & end, `Shift+Q` start only).
 fn quick_quantize(
     own: &BTreeMap<String, Hit>,
     targets: &[String],
@@ -1555,7 +1476,6 @@ fn quick_quantize(
     out
 }
 
-/// Quick legato (`Ctrl+L`): extend/trim each note to meet the next note's start.
 fn quick_legato(own: &BTreeMap<String, Hit>, targets: &[String]) -> BTreeMap<String, Option<Hit>> {
     let mut list: Vec<(&String, Hit)> = targets
         .iter()
@@ -1581,7 +1501,6 @@ fn quick_legato(own: &BTreeMap<String, Hit>, targets: &[String]) -> BTreeMap<Str
     out
 }
 
-/// Glue (`Ctrl+G`): merge touching/overlapping notes of the same pitch.
 fn quick_glue(own: &BTreeMap<String, Hit>, targets: &[String]) -> BTreeMap<String, Option<Hit>> {
     let mut by_pitch: BTreeMap<u8, Vec<(String, Hit)>> = BTreeMap::new();
     for k in targets {
@@ -1618,7 +1537,6 @@ fn quick_glue(own: &BTreeMap<String, Hit>, targets: &[String]) -> BTreeMap<Strin
     out
 }
 
-/// Quick chop (`Ctrl+U`): slice target notes at every snap grid line inside them.
 fn quick_chop(
     own: &BTreeMap<String, Hit>,
     targets: &[String],
@@ -1659,7 +1577,6 @@ fn quick_chop(
     out
 }
 
-/// Rotate selected notes horizontally within their bounding span (`Ctrl+Shift+Left/Right`).
 fn rotate_notes(
     own: &BTreeMap<String, Hit>,
     targets: &[String],
@@ -1716,8 +1633,6 @@ fn displacement(hit: &Response) -> Vec2 {
         .map_or(Vec2::ZERO, |(a, b)| b - a)
 }
 
-/// FL Studio draws a note with its name, color group tint, mute dimming and a
-/// velocity bar along its bottom.
 fn paint_note(p: &Painter, r: Rect, n: &Hit, fill: Color32, outline: Color32) {
     let (fill, outline) = if n.mute {
         (blend(fill, GROUND, 0.58), blend(outline, GROUND, 0.45))
@@ -1761,8 +1676,6 @@ fn black(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// Where a white key's wide end reaches, top and bottom. As on a piano, it
-/// runs halfway into each black key beside it.
 fn reach(g: &Roll, pitch: u8) -> (f32, f32) {
     let top = g.top(pitch);
     let up = if pitch < 127 && black(pitch + 1) {
@@ -1778,8 +1691,6 @@ fn reach(g: &Roll, pitch: u8) -> (f32, f32) {
     (up, down)
 }
 
-/// The key at a point on the keyboard. Past the black keys' ends, each
-/// white key widens around them, so a press there plays the white key.
 fn key_at(g: &Roll, keys: Rect, at: Pos2) -> u8 {
     let pitch = g.pitch(at.y);
     if !black(pitch) || at.x < keys.left() + keys.width() * BLACK {
@@ -1791,7 +1702,6 @@ fn key_at(g: &Roll, keys: Rect, at: Pos2) -> u8 {
     }
 }
 
-/// A rectangle shaded between the colors at its corners, top then bottom.
 fn shade(p: &Painter, r: Rect, [top, bottom]: [[Color32; 2]; 2]) {
     let mut mesh = Mesh::default();
     mesh.colored_vertex(r.left_top(), top[0]);
@@ -1803,9 +1713,6 @@ fn shade(p: &Painter, r: Rect, [top, bottom]: [[Color32; 2]; 2]) {
     p.add(Shape::mesh(mesh));
 }
 
-/// FL Studio's piano keyboard. Each white key is notched around the black
-/// keys beside it, and the key the mouse holds down lights up in its whole
-/// shape.
 fn paint_keys(p: &Painter, g: &Roll, keys: Rect, held: Option<u8>) {
     p.block(keys, 0, PANEL);
     let hi = g.pitch(keys.top());
@@ -1869,7 +1776,6 @@ fn paint_keys(p: &Painter, g: &Roll, keys: Rect, held: Option<u8>) {
     p.rule(keys.right_top(), keys.right_bottom(), DARK);
 }
 
-/// A title bar menu's rows, as short as the window menu's.
 fn menu_rows(ui: &mut Ui) {
     let s = ui.spacing_mut();
     s.interact_size.y = 22.;
@@ -1879,7 +1785,6 @@ fn menu_rows(ui: &mut Ui) {
 }
 
 impl Studio {
-    /// Draws the Piano roll window: its title, tools, menus, body and dialogs.
     pub(super) fn roll(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         let clip = d
             .view
@@ -1917,15 +1822,12 @@ impl Studio {
             st.score_tool = None;
             st.cancel();
         }
-        // Esc, and a new revision of the song, end the gesture under way.
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
         let stop = escape || self.suppressed || self.reloading || self.pages.needs_refresh;
         if escape {
             st.note_prop = None;
             st.score_tool = None;
         }
-        // Invalidate presses that began before a refresh and those made
-        // while waiting for it. Neither can commit into the new score.
         if stop != st.stopped {
             st.cancel();
         }
@@ -1947,7 +1849,6 @@ impl Studio {
         }
     }
 
-    /// Window menu for scale highlighting, resizing and time markers.
     fn roll_window_menu(&mut self, bar: &mut TitleBar) -> Option<RollAction> {
         let mut action = None;
         bar.menu(|ui| {
@@ -2015,8 +1916,6 @@ impl Studio {
         action
     }
 
-    /// Selected notes are what a request to the agent is about. Letting go
-    /// of them lets go of that focus, unless another window has taken it.
     fn roll_focus(&mut self, clip: &str, before: &BTreeSet<String>) {
         let st = &mut self.fl.roll;
         if !std::mem::take(&mut st.chose) && st.picked == *before {
@@ -2035,8 +1934,6 @@ impl Studio {
         }
     }
 
-    /// The snap menu, Tools wrench menu, all 9 FL Studio tools and the
-    /// 16-color note group swatch in the title bar.
     fn roll_tools(&mut self, ui: &mut Ui, bar: &mut TitleBar) -> Option<RollAction> {
         let snap = self.fl.roll.snap;
         let magnet = bar.tool(ph::MAGNET, &format!("Snap: {}", snap.name()), false);
@@ -2260,7 +2157,6 @@ impl Studio {
         action
     }
 
-    /// Executes an action from the Tools wrench menu, window menu or shortcut.
     fn roll_run_action(
         &mut self,
         action: RollAction,
@@ -2375,8 +2271,6 @@ impl Studio {
         }
     }
 
-    /// Draw and edit in clip time. Source ticks before the trim start stay
-    /// in the song, outside the reach of selection and score tools.
     fn piano_roll(
         &mut self,
         ui: &mut Ui,
@@ -2414,7 +2308,6 @@ impl Studio {
             }
         }
 
-        // A gesture keeps the meaning of the keys held when it began.
         let area = ui.max_rect();
         ui.input(|i| {
             for event in &i.events {
@@ -2434,7 +2327,6 @@ impl Studio {
         let cell = (CELL * self.fl.roll.zoom.exp2()).clamp(2., 512.);
         let row = (ROW * self.fl.roll.vzoom.exp2()).clamp(8., 40.);
         let grid = lines(cell, meter);
-        // Hold Alt to place freely, as in FL Studio.
         let snap_unit = self
             .fl
             .roll
@@ -2474,7 +2366,6 @@ impl Studio {
             0.
         };
         let view_h = full - RULER - lane_h;
-        // The clip and some bars after it, and at least the view.
         let wide = (f64::from((ui.available_width() - KEYS).max(0.) / cell) * STEP as f64) as u64;
         let room = length
             .saturating_add(ROOM * meter.bar())
@@ -2485,9 +2376,6 @@ impl Studio {
             .id_salt(salt)
             .auto_shrink([false, false])
             .drag_to_scroll(false);
-        // A clip opens on the keys that show the most of its
-        // notes, centered on them, or on C5 without notes. Until you
-        // scroll, the view follows the window's size.
         let visited = ui.id().with(("roll-visited", id));
         let opened = ui.data(|m| m.get_temp::<(f32, f32)>(visited));
         let scrolled_id = ui.make_persistent_id(Id::new(salt));
@@ -2518,7 +2406,6 @@ impl Studio {
             scroll = scroll.vertical_scroll_offset(at);
             ui.data_mut(|m| m.insert_temp(visited, (view_h, at)));
         }
-        // Ctrl+wheel / zoom-box / fit-view scroll anchor applied as the next frame starts.
         let anchor = ui.id().with(("roll-anchor", id));
         if let Some((ox, oy)) = ui.data_mut(|m| m.remove_temp::<(Option<f32>, Option<f32>)>(anchor))
         {
@@ -2530,7 +2417,6 @@ impl Studio {
             }
         }
 
-        // Precompute live preview for any open Score tool or Note properties dialog.
         let tool_preview = self.fl.roll.score_tool.as_ref().map(|st| {
             preview_score_tool(
                 &st.tool,
@@ -2551,8 +2437,8 @@ impl Studio {
         let mut next_scroll: Option<(Option<f32>, Option<f32>)> = None;
         let mut view_left_tick = 0u64;
 
-        // Capture and consume Alt+wheel BEFORE `ScrollArea::show` runs so the
-        // grid never scrolls when adjusting note velocity with Alt+wheel.
+        // EXTERNAL: Capture and consume Alt+wheel BEFORE `ScrollArea::show` runs so the
+        //   grid never scrolls when adjusting note velocity with Alt+wheel.
         let line_speed = ui.ctx().options(|o| o.line_scroll_speed).max(1.);
         let intercepted = std::mem::take(&mut self.fl.roll_alt_wheel);
         let roll_rect = ui.available_rect_before_wrap();
@@ -2643,7 +2529,6 @@ impl Studio {
                 }
             }
 
-            // Middle-click drag pans X/Y smoothly.
             let middle_down = ui.input(|i| i.pointer.button_down(PointerButton::Middle));
             if middle_down {
                 if let Some(now) = pointer {
@@ -2660,7 +2545,6 @@ impl Studio {
                 self.fl.roll.middle_pan = None;
             }
 
-            // The grid: scale highlighting or black/white rows, then snap/step/beat/bar lines.
             let p = ui.painter().with_clip_rect(body);
             p.block(body, 0, GROUND);
             let hi = g.pitch(body.top());
@@ -2715,8 +2599,6 @@ impl Studio {
                 p.rule(pos2(x, body.top()), pos2(x, body.bottom()), line);
             }
 
-            // Everything the pointer can grab, bottom to top:
-            // blank -> notes -> keyboard -> ruler -> lane -> divider -> Control ▸.
             let allow_left = self.fl.allow_left_resize;
             let blank = ui.interact(
                 body,
@@ -2786,7 +2668,6 @@ impl Studio {
                 self.pages.probe("lane", lane.center());
                 r
             });
-            // Resizable divider between the piano grid and the Control lane.
             if lane_h > 0. {
                 let div_rect =
                     Rect::from_min_max(pos2(left, bottom - 3.), pos2(view.right(), bottom + 3.));
@@ -2826,7 +2707,6 @@ impl Studio {
             let mut fit_view = false;
             let mut active_drag_for_autoscroll = false;
 
-            // Apply live score-tool or note-properties preview before gesture overlays.
             if let Some(prev) = &tool_preview {
                 shown.extend(prev.changed.iter().map(|(k, v)| (k.clone(), *v)));
                 added.extend(prev.added.iter().copied());
@@ -2835,7 +2715,6 @@ impl Studio {
                 shown.insert(k.clone(), Some(draft));
             }
 
-            // Alt+wheel over a note (or selected notes) adjusts velocity by ±4 per notch.
             if alt_wheel_y != 0. && pointer.is_some_and(|at| body.contains(at)) {
                 let hovered_note = hits
                     .iter()
@@ -2894,7 +2773,6 @@ impl Studio {
             let special_secondary =
                 mods.alt || tool == Tool::Slice || tool == Tool::Zoom || mods.command;
 
-            // Note clicks, double-clicks (Note properties), right-clicks and drag starts.
             for (key, n, r, hit) in &hits {
                 if hit.double_clicked_by(PointerButton::Primary)
                     && !mods.command
@@ -2931,7 +2809,6 @@ impl Studio {
                 }
             }
 
-            // Paint (`B`) and Paint drums (`N`) tools.
             let drum_step = if unit > 1 { unit } else { grid[0].max(1) };
             if matches!(tool, Tool::Paint | Tool::PaintDrums)
                 && !mods.command
@@ -2956,7 +2833,6 @@ impl Studio {
                 }
             }
 
-            // Zoom tool (`Z`): drag rectangle zooms X/Y; right-click fits view.
             if tool == Tool::Zoom && !mods.command {
                 if (blank.drag_started_by(PointerButton::Primary)
                     || hits
@@ -3004,7 +2880,6 @@ impl Studio {
                 }
             }
 
-            // Playback tool (`Y`) OR Alt+right-click scrub audition.
             let pressed = ui.input(|i| i.pointer.primary_pressed());
             let sec_pressed = ui.input(|i| i.pointer.secondary_pressed());
             let in_body = pointer.is_some_and(|at| body.contains(at));
@@ -3074,7 +2949,6 @@ impl Studio {
                 }
             }
 
-            // Mute tool (`T`): click or swipe toggles/paints `note.mute`.
             if tool == Tool::Mute
                 && !mods.command
                 && pressed
@@ -3131,8 +3005,6 @@ impl Studio {
                 }
             }
 
-            // Slice tool (`C`): drag cut line (Shift vertical snap, Alt unsnap);
-            // right-drag slices and deletes shorter piece.
             if tool == Tool::Slice && !mods.command && self.fl.roll.slice.is_none() {
                 let started_pri = blank.drag_started_by(PointerButton::Primary)
                     || hits
@@ -3222,7 +3094,6 @@ impl Studio {
                 }
             }
 
-            // Primary drag on blank or own notes (Draw, Move, Resize, Copy, Select box).
             let held = std::iter::once((None, &blank))
                 .chain(hits.iter().enumerate().map(|(i, h)| (Some(i), &h.3)))
                 .find(|(_, r)| {
@@ -3445,7 +3316,6 @@ impl Studio {
                 }
             }
 
-            // Right-drag erase (when not Slice/Zoom/Alt-scrub/Ctrl) or Delete tool (`D`).
             let right = !special_secondary
                 && (blank.drag_started_by(PointerButton::Secondary)
                     || hits
@@ -3502,7 +3372,6 @@ impl Studio {
                 }
             }
 
-            // Edge auto-scroll during active drags / box selections when pointer nears grid edges.
             if active_drag_for_autoscroll {
                 if let Some(now) = pointer {
                     const MARGIN: f32 = 24.;
@@ -3524,7 +3393,6 @@ impl Studio {
                 }
             }
 
-            // Fit view (`Tool::Zoom` right-click or `Ctrl+right-click` on empty grid).
             if fit_view {
                 if own.is_empty() {
                     self.fl.roll.zoom = 0.;
@@ -3556,8 +3424,6 @@ impl Studio {
                 ui.data_mut(|m| m.insert_temp(visited, (view_h, -1.)));
             }
 
-            // Like FL Studio, pressing a note or key plays it and lights its
-            // key until you let go, and a drag to another pitch plays that one.
             let down = ui.input(|i| i.pointer.primary_down());
             let held_on = |r: &Response| (r.is_pointer_button_down_on() && down) || r.clicked();
             if self.fl.roll.scrub.is_none() {
@@ -3585,7 +3451,6 @@ impl Studio {
                 }
             }
 
-            // Ctrl+click a key to select every note of that pitch.
             let hover = piano.hover_pos().map(|at| key_at(&g, keys, at));
             if let Some(pitch) = hover {
                 self.hint(style::note_name(i32::from(pitch)));
@@ -3605,10 +3470,6 @@ impl Studio {
                 }
             }
 
-            // Ruler interactions:
-            // - Ctrl+drag sets time selection (`set_range`).
-            // - Right-click clears the range if set, otherwise it seeks.
-            // - Plain left-click leaves the song position alone.
             if ruler_resp.drag_started_by(PointerButton::Primary) && mods.command {
                 if let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(pointer) {
                     let t = nearest(g.tick(origin.x).max(0.), unit).max(0) as u64;
@@ -3645,7 +3506,6 @@ impl Studio {
                 }
             }
 
-            // Bottom `Control ▸` lane: velocity, pan, fine pitch or release.
             let target = self.fl.roll.lane_target;
             let top_pad = (lane.height() * 0.15).clamp(10., 22.);
             let bot_pad = 6.0_f32;
@@ -3743,7 +3603,6 @@ impl Studio {
                 .as_ref()
                 .map(|ld| (ld.target, ld.values.clone()));
 
-            // The clip's notes as the gesture leaves them, selected ones on top.
             let hovered: BTreeSet<&str> =
                 hits.iter().filter(|h| h.3.hovered()).map(|h| h.0).collect();
             let chosen: BTreeSet<String> = match &boxed {
@@ -3819,13 +3678,11 @@ impl Studio {
                 self.pages.probe("roll-scrub", pos2(sx, body.center().y));
             }
 
-            // The keyboard, the ruler and the lane sit above the notes.
             let kp = ui.painter().with_clip_rect(keys);
             paint_keys(&kp, &g, keys, self.fl.roll.held);
 
             let rp = ui.painter().with_clip_rect(ruler);
             rp.block(ruler, 0, HEADER);
-            // Active time selection highlight on ruler.
             let range_ticks = if let Some((a, b)) = self.fl.roll.ruler_drag {
                 (a != b).then_some((a.min(b) as f64, a.max(b) as f64))
             } else if let Some([fa, fb]) = self.range {
@@ -3939,7 +3796,6 @@ impl Studio {
                         WHITE,
                     );
                 }
-                // Clickable `Control ▸` selector on the left of the event lane.
                 let label =
                     Rect::from_min_max(pos2(left, bottom), pos2(left + KEYS, view.bottom()));
                 let ctrl_btn = ui.interact(
@@ -4031,7 +3887,7 @@ impl Studio {
             self.roll_commit(clip, &own, commit);
         });
 
-        // Apply scroll updates outside `ScrollArea::show` so `ScrollArea::end` never overwrites them.
+        // EXTERNAL: Apply scroll updates outside `ScrollArea::show` so `ScrollArea::end` never overwrites them.
         if let Some((ox, oy)) = next_scroll {
             let mut state = out.state;
             if let Some(x) = ox {
@@ -4050,7 +3906,6 @@ impl Studio {
             ui.ctx().request_repaint();
         }
 
-        // Foreground dialogs (Note properties and Score tools).
         self.roll_note_prop_dialog(ui.ctx(), clip, &own);
         self.roll_score_tool_dialog(ui.ctx(), clip, &own);
 
@@ -4063,7 +3918,6 @@ impl Studio {
         }
     }
 
-    /// Note properties dialog (`TPRNOTEPROPFORM`), opened by double-clicking a note.
     fn roll_note_prop_dialog(
         &mut self,
         ctx: &Context,
@@ -4210,7 +4064,6 @@ impl Studio {
         }
     }
 
-    /// Live-preview Score tool dialogs (`Alt+Q/L/U/Y/R/S/A/F/K/X`).
     fn roll_score_tool_dialog(
         &mut self,
         ctx: &Context,
@@ -4514,8 +4367,6 @@ impl Studio {
         }
     }
 
-    /// Store only the changed notes, translating clip time back to the
-    /// shared source once, for every tool and gesture.
     fn roll_commit(&mut self, clip: &MidiClip, own: &BTreeMap<String, Hit>, commit: Commit) {
         let (set, remove): (BTreeMap<String, Hit>, BTreeSet<String>) = match commit {
             Commit::None => return,
@@ -4571,7 +4422,6 @@ impl Studio {
         self.fl_edit(op);
     }
 
-    /// FL Studio's Piano roll keyboard shortcuts while the window has focus.
     #[allow(clippy::too_many_arguments)]
     fn roll_keys(
         &mut self,
@@ -4624,7 +4474,6 @@ impl Studio {
                     let shift = modifiers.shift;
                     let alt = modifiers.alt;
                     match (cmd, shift, alt, *key) {
-                        // Plain tool keys, Delete/Backspace, PageUp/PageDown.
                         (false, false, false, k) => {
                             if let Some(t) = Tool::ALL.iter().find(|t| t.key() == k) {
                                 tool = Some(*t);
@@ -4642,7 +4491,6 @@ impl Studio {
                                 true
                             }
                         }
-                        // Ctrl shortcuts.
                         (true, false, false, Key::A) => {
                             all = true;
                             false
@@ -4695,7 +4543,6 @@ impl Studio {
                             dp -= 12;
                             false
                         }
-                        // Shift shortcuts.
                         (false, true, false, Key::I) => {
                             action = Some(RollAction::InvertSelection);
                             false
@@ -4732,7 +4579,6 @@ impl Studio {
                             dt -= 1;
                             false
                         }
-                        // Ctrl+Shift shortcuts.
                         (true, true, false, Key::ArrowRight) => {
                             rotate += 1;
                             false
@@ -4741,12 +4587,10 @@ impl Studio {
                             rotate -= 1;
                             false
                         }
-                        // Shift+Alt shortcuts.
                         (false, true, true, Key::M) => {
                             action = Some(RollAction::MuteSelected(false));
                             false
                         }
-                        // Alt shortcuts: view toggles, markers, recolor, mute, score tools.
                         (false, false, true, Key::B) => {
                             toggle_scale = true;
                             false
@@ -4954,7 +4798,6 @@ impl Studio {
         self.roll_commit(clip, own, Commit::Change(notes));
     }
 
-    /// Adds a Playlist marker at the current playhead / song position (`Alt+T`).
     fn roll_add_marker(&mut self, d: &Pages) {
         let tick = frame_to_tick(d, self.position).round().max(0.) as u64;
         let name = (1..)
@@ -4966,7 +4809,6 @@ impl Studio {
         );
     }
 
-    /// The song position in ticks from the start of the open clip.
     fn roll_playhead(&self, d: &Pages, clip: &MidiClip) -> Option<f64> {
         if !self.playing || self.playing_file {
             return None;
@@ -4979,14 +4821,11 @@ impl Studio {
     }
 }
 
-/// For the rehearsals: what the Piano roll lights, selects and configures.
 #[cfg(test)]
 impl Studio {
-    /// The key the mouse holds down, lit orange.
     pub(crate) fn roll_held(&self) -> Option<u8> {
         self.fl.roll.held
     }
-    /// The selected notes, in order.
     pub(crate) fn roll_picked(&self) -> Vec<String> {
         self.fl.roll.picked.iter().cloned().collect()
     }
@@ -5018,7 +4857,6 @@ impl Studio {
     pub(crate) fn roll_has_score_tool(&self) -> bool {
         self.fl.roll.score_tool.is_some()
     }
-    /// Sets Note properties dialog fields directly for precise rehearsal checks.
     pub(crate) fn roll_set_note_prop(
         &mut self,
         velocity: u8,
@@ -5037,7 +4875,6 @@ impl Studio {
             np.draft.mute = mute;
         }
     }
-    /// Adjusts Scale levels dialog parameters for precise rehearsal checks.
     pub(crate) fn roll_set_scale_levels(&mut self, multiply: f32, offset: i32) {
         if let Some(st) = &mut self.fl.roll.score_tool {
             if let ScoreTool::ScaleLevels {
@@ -5164,7 +5001,6 @@ mod tests {
         .into();
         let keys: Vec<String> = own.keys().cloned().collect();
 
-        // Flip vertical mirrors 60..67 -> 67, 63, 60.
         let flip = preview_score_tool(
             &ScoreTool::Flip {
                 horizontal: false,
@@ -5180,13 +5016,11 @@ mod tests {
         assert_eq!(flip.changed["b"].unwrap().pitch, 63);
         assert_eq!(flip.changed["c"].unwrap().pitch, 60);
 
-        // Strum offsets chord notes ascending.
         let strum = preview_score_tool(&ScoreTool::strum(), &own, &keys, 0, ScaleKind::Major);
         assert_eq!(strum.changed["a"].unwrap().tick, 0);
         assert_eq!(strum.changed["b"].unwrap().tick, 40);
         assert_eq!(strum.changed["c"].unwrap().tick, 80);
 
-        // Arpeggiate replaces 3 chord notes across 960 ticks at step 240 with 4 notes.
         let arp = preview_score_tool(&ScoreTool::arpeggiate(), &own, &keys, 0, ScaleKind::Major);
         assert!(arp.changed.values().all(Option::is_none));
         assert_eq!(arp.added.len(), 4);

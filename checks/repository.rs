@@ -1,4 +1,4 @@
-use crate::capture;
+use crate::{capture, comments};
 use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use std::{borrow::Cow, fs, io::ErrorKind, path::Path, sync::LazyLock};
@@ -14,7 +14,6 @@ static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)python|\.py\b|\bpip\b|pybind|pyo3|^#!.*\bpy\b|import numpy|numpy==").unwrap()
 });
 
-// Even files that legitimately mention Python must not invoke or embed it.
 static INTERPRETER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|",
@@ -45,10 +44,15 @@ pub fn check_script(path: &str, body: &str) -> Result<()> {
 }
 
 fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
+    if path.ends_with(".rs") {
+        comments::check(
+            path,
+            std::str::from_utf8(bytes).with_context(|| format!("read {path}"))?,
+        )?;
+    }
     if matches!(path, "checks/repository.rs" | "checks/dependencies.rs") {
         return Ok(());
     }
-    // The engine and music fixtures must be text. Other paths can contain artwork.
     let contents = String::from_utf8_lossy(bytes);
     if path.starts_with("music/")
         || path.starts_with("audio/")
@@ -113,12 +117,25 @@ fn check_path(path: &str) -> Result<()> {
 
 pub fn check() -> Result<()> {
     let files = capture("git", &["ls-files", "-z"])?;
+    let new_rust = capture(
+        "git",
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.rs",
+        ],
+    )?;
     let mut count = 0;
     let mut lock = false;
-    for name in files.split_terminator('\0') {
+    for name in files
+        .split_terminator('\0')
+        .chain(new_rust.split_terminator('\0'))
+    {
         let path = Path::new(name);
         let metadata = match fs::symlink_metadata(path) {
-            // Git also lists the old path of an unstaged move.
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             result => result.with_context(|| format!("inspect {name}"))?,
         };
@@ -130,7 +147,7 @@ pub fn check() -> Result<()> {
         count += 1;
     }
     ensure!(lock, "Expected a tracked root Cargo.lock");
-    println!("Checked {count} tracked files");
+    println!("Checked {count} repository files");
     Ok(())
 }
 
@@ -166,6 +183,17 @@ mod tests {
             "benches/iteration.rs",
         ] {
             assert!(check_source(path, header).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn audit_sources_follow_the_same_comment_policy() {
+        for path in [
+            "checks/repository.rs",
+            "checks/dependencies.rs",
+            "app/src/lib.rs",
+        ] {
+            assert!(check_source(path, b"// Just trust this value.").is_err());
         }
     }
 

@@ -307,7 +307,6 @@ impl Tempo {
             self.changes.get(next).map(|&(from, ..)| from),
         )
     }
-    /// The tempo at `frame`, and how many of `frames` from there play at it.
     pub(crate) fn run(&self, frame: u64, frames: usize) -> (f64, usize) {
         let (bpm, next) = self.at(frame);
         let until = next.map_or(frames, |next| {
@@ -360,8 +359,6 @@ impl Tempo {
             ..Transport::default()
         };
         t.ppq_pos = t.ppq_at(0, rate);
-        // Bars of this meter from the song's start, found from the same
-        // position a plugin works out, so the two always agree.
         let bar_len = f64::from(beats) * 4.0 / f64::from(unit);
         let bar = (t.ppq_pos / bar_len).floor();
         t.bar_number = bar as i32;
@@ -408,7 +405,6 @@ impl Default for HostInfo {
 }
 
 impl HostInfo {
-    /// Tell a plugin opening the render mode and its track.
     fn open(&self, inst: &mut PactInstance) -> Result<()> {
         inst.set_render_mode(if self.offline {
             RENDER_OFFLINE
@@ -513,7 +509,6 @@ pub fn parse_midi_events(raw_events: &Value) -> Result<Vec<TimelineEvent>> {
 pub fn step_events(manifest: &Manifest, automation: &Value) -> Result<Vec<TimelineEvent>> {
     let mut events = Vec::new();
     for (key, curve) in automation.as_object().into_iter().flatten() {
-        // Preserve obsolete curves in the score without sending them to DSP.
         let Some(param) = parameter(manifest, key).filter(|p| !p.readonly) else {
             continue;
         };
@@ -567,7 +562,6 @@ fn param_table(manifest: &Manifest) -> (BTreeMap<String, usize>, Vec<u32>) {
 }
 
 const INSTRUMENT_CHUNK: usize = 64;
-/// Notes an instrument keeps track of at once.
 const HELD: usize = 64;
 
 /// Whether a note-off or choke for `channel` and `key` ends `note`, by its
@@ -660,7 +654,6 @@ pub struct PactEffect {
     control_ids: Vec<u32>,
     host: HostInfo,
     rate: f64,
-    /// The range Repeat plays, as the engine last said.
     looping: Option<[u64; 2]>,
 }
 
@@ -761,7 +754,6 @@ impl Effect for PactEffect {
     fn relocate(&mut self, position: u64) {
         self.pending.clear();
         self.next_step = self.steps.partition_point(|s| s.frame <= position);
-        // Replay just the last value of each parameter at the landing.
         for step in self.steps[..self.next_step].iter().rev() {
             let Event::ParamChange { id, .. } = step.event else {
                 continue;
@@ -804,11 +796,9 @@ pub struct PactInstrument {
     inst: PactInstance,
     events: Vec<TimelineEvent>,
     cursor: usize,
-    // Next event for the same controller, computed off the render thread.
     superseded: Vec<usize>,
     ringing: bool,
     held: Vec<(u8, u8, i32)>,
-    /// Scratch for a relocation: the note-ons still sounding there.
     sounding: Vec<usize>,
     frame_events: Vec<Event>,
     buf_l: [f32; INSTRUMENT_CHUNK],
@@ -820,7 +810,6 @@ pub struct PactInstrument {
     control_ids: Vec<u32>,
     host: HostInfo,
     rate: f64,
-    /// The range Repeat plays, as the engine last said.
     looping: Option<[u64; 2]>,
 }
 
@@ -865,8 +854,6 @@ impl PactInstrument {
             ringing: false,
             held: Vec::with_capacity(HELD),
             sounding: Vec::with_capacity(HELD),
-            // A chunk's own events, after a relocation's note-offs and
-            // struck notes.
             frame_events: Vec::with_capacity(pact_spec::abi::MAX_EVENTS_PER_BLOCK),
             buf_l: [0.0; INSTRUMENT_CHUNK],
             buf_r: [0.0; INSTRUMENT_CHUNK],
@@ -882,13 +869,11 @@ impl PactInstrument {
     }
 
     fn render_chunk(&mut self, position: u64, remaining: usize) -> bool {
-        // A chunk ends where the tempo changes.
         let (_, len) = self
             .host
             .time
             .run(position, remaining.min(INSTRUMENT_CHUNK));
         let chunk_end = position.saturating_add(len as u64);
-        // A relocation or ring-out may have queued events for this chunk.
         if !self.ringing {
             while let Some(te) = self.events.get(self.cursor) {
                 if te.frame >= chunk_end {
@@ -1000,10 +985,6 @@ impl Effect for PactInstrument {
         self.buf_pos = 0;
     }
 
-    /// Repeat started over, or playback jumped, at `position`. End the
-    /// notes still held, as a note-off does, and like FL Studio's Play
-    /// truncated notes on transport, strike the notes that started earlier
-    /// and still sound there.
     fn relocate(&mut self, position: u64) {
         self.ringing = false;
         self.frame_events.clear();
@@ -1020,8 +1001,6 @@ impl Effect for PactInstrument {
                 });
             }
         }
-        // At the landing frame, end notes first, then deliver the latest
-        // controls before restriking held notes and any new note-ons.
         let boundary = self.events.partition_point(|te| te.frame < position);
         self.cursor = self.events.partition_point(|te| {
             te.frame < position
@@ -1149,8 +1128,6 @@ voice {fn render(note:Note)->(f32,f32){(gain,gain)}}"#,
             value: 0.75,
         },
     });
-    // Compare the value delivered to the core after a fresh seek and a
-    // backwards loop with the value it heard playing straight through.
     let mut timeline = events.clone();
     let id = bundle.manifest.params[0].id;
     timeline.push(TimelineEvent {

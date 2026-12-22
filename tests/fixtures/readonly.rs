@@ -1,7 +1,5 @@
 use philoop_engine::pact::{lang, spec::PluginBundle};
 
-// The DSL emits writable parameters. Change the JSON returned by
-// pact_describe too, keeping its byte length (and Wasm offsets) intact.
 pub fn bundle(source: &str, key: &str) -> PluginBundle {
     let mut core = lang::compile(source).unwrap();
     let old = serde_json::to_vec(&core.manifest).unwrap();

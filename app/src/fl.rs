@@ -1,6 +1,3 @@
-//! The toolbar, browser, docked panes and plugins share the track selection,
-//! the open MIDI clip, transport, meters, hint bar and agent focus.
-//! Instrument and effect windows can detach to another monitor.
 use super::*;
 use crate::controls::Live;
 use crate::windows::{Dropped, TitleBar, Win, Windows};
@@ -15,13 +12,9 @@ mod playlist;
 mod plugin_ui;
 mod roll;
 mod toolbar;
-// Rehearsals name the browser's labels.
 #[cfg(test)]
 pub(crate) use browser::Label;
 
-/// What the musician picked in a window, which a request to the agent is
-/// about. Nothing picked means the whole song, or the ruler's range. The
-/// window modules set it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Focus {
     #[default]
@@ -31,13 +24,10 @@ pub(crate) enum Focus {
         clip: String,
         events: Vec<String>,
     },
-    /// A MIDI clip picked on the Playlist.
     Clip(String),
-    /// An audio clip picked on the Playlist.
     Audio(String),
 }
 
-/// A change to a window, asked for while the windows draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
     Open,
@@ -46,7 +36,6 @@ enum Act {
     Forget,
 }
 
-/// Shared clipboard for Piano roll notes, Playlist clips and control values.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Clipboard {
     pub(crate) notes: Vec<philoop_music::playlist::Note>,
@@ -55,7 +44,6 @@ pub(crate) struct Clipboard {
     pub(crate) value: Option<f64>,
 }
 
-/// What the shared FL-style Rename & color popup (`F2`) is editing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RenameTarget {
     Track(String),
@@ -82,7 +70,6 @@ pub(crate) struct TypeValue {
     pub(crate) focus: bool,
 }
 
-/// Which PACT plugin the "Save to Library…" modal is saving or exporting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SavePluginTarget {
     Track(String),
@@ -97,7 +84,6 @@ pub(crate) struct SavePluginPrompt {
     pub(crate) focus: bool,
 }
 
-/// A muted palette for tracks and clips.
 pub(crate) fn fl_palette() -> [Color32; 24] {
     [
         rgb(0xb85a5a),
@@ -141,7 +127,6 @@ pub(crate) fn format_hex_color(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-/// The Playlist stays above the two views that can occupy the bottom pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Pane {
     #[serde(skip)]
@@ -155,7 +140,6 @@ pub(crate) enum Pane {
 pub(crate) struct Bottom {
     tab: Pane,
     pub(crate) collapsed: bool,
-    /// Use 40% until the musician chooses a height in points.
     pub(crate) height: Option<f32>,
 }
 
@@ -166,51 +150,32 @@ pub(crate) struct WorkspaceLayout {
     pub(crate) bottom: Bottom,
 }
 
-/// The workspace's shared state, and each editor's own.
 pub(crate) struct Fl {
     pub(crate) windows: Windows,
     pub(crate) bottom: Bottom,
     active: Pane,
     pub(crate) playlist_rect: Rect,
     pub(crate) bottom_rect: Rect,
-    /// The height at the start of a divider drag.
     resizing: Option<f32>,
-    /// The selected strip (Master is `backing`) and the complete selection.
     pub(crate) track: String,
     pub(crate) tracks: BTreeSet<String>,
-    /// The MIDI clip edited in the Piano roll.
     pub(crate) clip: Option<String>,
     pub(crate) focus: Focus,
-    /// The hint bar's text for this frame, from what is under the mouse.
     hint: Option<String>,
-    /// Shared clipboard across windows and controls.
     pub(crate) clipboard: Clipboard,
-    /// Shared rename + color dialog (`F2` / right-click Rename, color…).
     pub(crate) rename: RenameColor,
-    /// Shared "Type in value…" popup for knobs and faders.
     pub(crate) type_value: TypeValue,
-    /// Modal prompt for saving/exporting a PACT instrument or effect to the User Library.
     pub(crate) save_plugin_prompt: Option<SavePluginPrompt>,
-    /// Toolbar global snap index (`0` = Line, `1` = Cell, `2` = None, `3` = 1/4 beat, `4` = 1/2 beat, `5` = Beat, `6` = Bar).
     pub(crate) global_snap: usize,
-    /// Whether left-edge resizing is enabled (`Ctrl+Alt+Home`).
     pub(crate) allow_left_resize: bool,
-    /// Whether the toolbar clock displays `BAR:BEAT:STEP` instead of `M:S:CS`.
     pub(crate) clock_bars: bool,
-    /// Where playback started so Stop (`Space`) returns there while `Ctrl+Space` pauses in place.
     pub(crate) play_origin: u64,
-    /// Whether playback is currently paused in place (`Ctrl+Space`).
     pub(crate) paused_in_place: bool,
-    /// While the windows draw, changes to them wait here.
     drawing: bool,
     queue: Vec<(Act, Win)>,
-    /// Alt+wheel delta intercepted before egui's smooth-scroll for the Piano roll.
     pub(crate) roll_alt_wheel: f32,
-    /// The levels shared by track headers and Mixer strips.
     pub(crate) meters: Meters,
-    /// The browser on the left, with the agent sessions.
     pub(crate) browser: browser::State,
-    // Each window's own state.
     playlist: playlist::State,
     roll: roll::State,
     mixer: mixer::State,
@@ -253,7 +218,6 @@ impl Default for Fl {
     }
 }
 
-/// Display names fall back to the ID if a peer removed the row.
 pub(crate) fn track_name(d: &Pages, id: &str) -> String {
     if id == "backing" {
         return "Master".into();
@@ -273,14 +237,11 @@ pub(crate) fn clip_name(d: &Pages, id: &str) -> String {
         .map_or_else(|| id.into(), |c| c.name.clone())
 }
 
-/// The time in FL Studio's clock, minutes, seconds and hundredths, as
-/// "1:02:50".
 pub(crate) fn clock(frame: u64, rate: u64) -> String {
     let cs = frame.saturating_mul(100) / rate.max(1);
     format!("{}:{:02}:{:02}", cs / 6000, cs / 100 % 60, cs % 100)
 }
 
-/// FL Studio's `BAR:BEAT:STEP` song position display (1-based bar and beat, 00..99 sub-beat).
 pub(crate) fn clock_bars_text(
     clock: &philoop_music::Clock,
     meter: philoop_music::Meter,
@@ -298,28 +259,21 @@ pub(crate) fn clock_bars_text(
 }
 
 impl Studio {
-    /// Queue one undoable Playlist edit. It shows at once and saves in order.
     pub(crate) fn fl_edit(&mut self, op: Value) {
         self.page_write(op);
     }
 
-    /// One edit that brings in a file, such as an import or a sample. It
-    /// waits for the edit before it to save.
     pub(crate) fn fl_edit_later(&mut self, op: Value) {
         self.queue_file_edit(op);
     }
 
-    /// Previews a knob or fader live while it moves.
     pub(crate) fn fl_ride(&mut self, path: &[&str], value: f64) {
-        // Swing changes event timing. The session previews only mixer controls.
         if path == ["playlist", "swing"] || self.reloading || self.pages.needs_refresh {
             return;
         }
         self.preview(json!({"op":"ride","phase":"hold","edits":[{"path":path,"value":value}]}));
     }
 
-    /// Ends a knob or fader gesture, or a turn of its wheel, with one
-    /// undoable edit. The new level stays audible until it is saved.
     pub(crate) fn fl_ride_commit(&mut self, path: &[&str], value: f64) {
         let Some(op) = ride_op(path, value) else {
             self.fl_ride_cancel();
@@ -342,15 +296,10 @@ impl Studio {
         }
     }
 
-    /// Drops a live knob or fader preview, as Esc does. The level goes back
-    /// to the saved one.
     pub(crate) fn fl_ride_cancel(&mut self) {
         self.cancel_preview();
     }
 
-    /// Takes what a dragged knob or fader did this frame: previews while it
-    /// moves, saves when it ends, drops the preview on Esc, and shows its
-    /// name and value in the hint bar.
     pub(crate) fn fl_control(&mut self, path: &[&str], live: &Live) {
         if let Some(hint) = &live.hint {
             self.hint(hint.clone());
@@ -364,14 +313,11 @@ impl Studio {
         }
     }
 
-    /// The stereo meter of a track or Master, with 24 dB/s decay.
     pub(crate) fn fl_level_track(&self, id: &str) -> [f32; 2] {
         let now = self.ctx.input(|i| i.time);
         Meters::level(&self.fl.meters.tracks, id, now)
     }
 
-    /// Handles a knob or fader like [`Self::fl_control`], plus FL Studio's
-    /// right-click menu (`Reset`, `Copy value`, `Paste value`, `Type in value…`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fl_control_menu(
         &mut self,
@@ -438,7 +384,6 @@ impl Studio {
         }
     }
 
-    /// Both track menus save the instrument of the clicked track.
     fn save_instrument_item(&mut self, ui: &mut Ui, track: &philoop::TrackView, probe: &str) {
         if track.instrument.as_ref().is_some_and(|i| i.op == "pact") {
             let item = ui.button("Save to Library…");
@@ -453,7 +398,6 @@ impl Studio {
         }
     }
 
-    /// Opens the "Save to Library…" modal for a PACT instrument or effect.
     pub(crate) fn open_save_plugin_prompt(
         &mut self,
         target: SavePluginTarget,
@@ -467,7 +411,6 @@ impl Studio {
         });
     }
 
-    /// Opens the shared FL Studio-style Rename & color popup.
     pub(crate) fn open_rename_color(
         &mut self,
         target: RenameTarget,
@@ -483,7 +426,6 @@ impl Studio {
         };
     }
 
-    /// Opens the Rename & color popup for whichever element is focused (`F2`).
     pub(crate) fn context_rename(&mut self, d: &Pages) {
         match self.active_pane() {
             Some(Pane::Playlist | Pane::Mixer) => {
@@ -817,7 +759,6 @@ impl Studio {
         }
     }
 
-    /// Plays a specific note through an instrument track while stopped.
     pub(crate) fn audition_note(&mut self, track: &str, note: philoop_music::playlist::Note) {
         let Some(epoch) = self.note_epoch() else {
             return;
@@ -828,7 +769,6 @@ impl Studio {
         self.send(json!({"op":"play_note","track":track,"note":note,"reference_epoch":epoch}));
     }
 
-    /// Plays one key through an instrument track while stopped.
     pub(crate) fn audition(&mut self, track: &str, pitch: u8) {
         self.audition_note(
             track,
@@ -839,17 +779,13 @@ impl Studio {
         );
     }
 
-    /// Selects just this track across the Playlist and Mixer.
     pub(crate) fn select_track(&mut self, id: &str) {
         self.fl.track = id.into();
         self.fl.tracks = [id.into()].into();
         self.focus(Focus::Track(id.into()));
     }
 
-    /// Opens the clip in the Piano roll without moving the song position.
     pub(crate) fn open_clip(&mut self, clip: &str) {
-        // Borrow the projection here so callers never need a second song
-        // owner across the next frame's session updates.
         let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
             return;
         };
@@ -863,12 +799,10 @@ impl Studio {
         self.show_pane(Pane::PianoRoll);
     }
 
-    /// Toggles the instrument window belonging to this track.
     pub(crate) fn open_instrument(&mut self, track: &str) {
         self.toggle_window(Win::Instrument(track.into()));
     }
 
-    /// Selected strip in the song's track order, Master first.
     #[cfg(test)]
     pub(crate) fn track(&self, s: &Song) -> usize {
         s.tracks
@@ -877,12 +811,10 @@ impl Studio {
             .unwrap_or(0)
     }
 
-    /// Shows a window in front with focus, as it was when it closed.
     pub(crate) fn open_window(&mut self, win: Win) {
         self.window_do(Act::Open, win);
     }
 
-    /// The same opener hides a plugin that is already in front.
     pub(crate) fn toggle_window(&mut self, win: Win) {
         if self.fl.drawing {
             self.fl.queue.push((Act::Toggle, win));
@@ -893,7 +825,6 @@ impl Studio {
         }
     }
 
-    /// Hides a window.
     pub(crate) fn close_window(&mut self, win: Win) {
         self.window_do(Act::Close, win);
     }
@@ -912,17 +843,14 @@ impl Studio {
         }
     }
 
-    /// Sets the hint bar's text for this frame, as what is under the mouse.
     pub(crate) fn hint(&mut self, text: impl Into<String>) {
         self.fl.hint = Some(text.into());
     }
 
-    /// Sets what a request to the agent is about.
     pub(crate) fn focus(&mut self, focus: Focus) {
         self.fl.focus = focus;
     }
 
-    /// Moves the song position, as a click on the Playlist ruler does.
     pub(crate) fn song_position(&mut self, frame: u64) {
         let Some(s) = self.song.clone() else {
             return;
@@ -934,9 +862,6 @@ impl Studio {
         }
     }
 
-    /// Where a click on the ruler puts the playhead. A range stays: after
-    /// it, the playhead goes to the same point in the loop, and before it
-    /// to its start.
     fn in_range(&self, frame: u64) -> u64 {
         match self.range {
             Some([a, _]) if frame < a => a,
@@ -945,7 +870,6 @@ impl Studio {
         }
     }
 
-    /// Discard selections and plugin windows whose targets disappeared.
     pub(crate) fn fl_follow(&mut self) {
         let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
             return;
@@ -1042,8 +966,6 @@ impl Studio {
         }
     }
 
-    /// A new or changed Agent View raises the corresponding floating plugin.
-    /// Dismissing a view leaves the plugin open on its usual controls.
     pub(crate) fn follow_agent_views(&mut self, previous: &Song, next: &Song) {
         let (Some(prev), Some(curr)) = (previous.pages.as_ref(), next.pages.as_ref()) else {
             return;
@@ -1070,7 +992,6 @@ impl Studio {
         }
     }
 
-    /// A new song opens with the first track selected and no clip open.
     pub(crate) fn fl_opened(&mut self, s: &Song) {
         let track = s
             .pages
@@ -1088,7 +1009,6 @@ impl Studio {
         self.fl.meters = Default::default();
         self.fl.rename = Default::default();
         self.fl.type_value = Default::default();
-        // On launch fl_follow checks restored plugin ids against the first song.
         if self.song.is_none() {
             return;
         }
@@ -1103,7 +1023,6 @@ impl Studio {
         }
     }
 
-    /// The toolbar, the browser and the workspace with its windows.
     pub(crate) fn studio(&mut self, ui: &mut Ui, s: &Song) {
         let r = ui.max_rect();
         let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + TOP));
@@ -1132,7 +1051,6 @@ impl Studio {
         self.hint_bar(ui);
     }
 
-    /// Local keys reach exactly one editor, including while plugins overlap it.
     pub(crate) fn active_pane(&self) -> Option<Pane> {
         self.fl
             .windows
@@ -1162,7 +1080,6 @@ impl Studio {
         }
     }
 
-    /// Ignore panes underneath plugins, popups and dialogs.
     fn pane_at(&self, at: Pos2) -> Option<Pane> {
         if self
             .ctx
@@ -1323,9 +1240,6 @@ impl Studio {
         }
     }
 
-    /// The windows in the workspace and on other monitors. Keys typed into
-    /// a detached window and files dropped on any window go where they
-    /// would from the main window.
     fn workspace(&mut self, ui: &mut Ui, s: &Song, d: &Pages, space: Rect) {
         self.apply_queue();
         self.panes(ui, s, d, space);
@@ -1347,11 +1261,8 @@ impl Studio {
                 self.dropped(s, d, &win, paths);
             }
         }
-        // Files dropped on the browser: a folder joins Places, and audio
-        // the shown session's message. Dropping a `.phlp` song onto the
-        // workspace background opens it, as dropping one on FL Studio does.
-        // An unplaced drop, as Windows sends during some drags, joins the
-        // shown session's message: attaching changes nothing in the song.
+        // EXTERNAL: An unplaced drop, as Windows sends during some drags, joins the
+        //   shown session's message: attaching changes nothing in the song.
         let session = self.fl.browser.shows_session() && self.agent.shown().is_some();
         if !self.fl.windows.paused && !had_window_drop {
             let files: Vec<PathBuf> = ctx.input(|i| {
@@ -1382,7 +1293,6 @@ impl Studio {
                 _ => {}
             }
         }
-        // The microphone never records out of view.
         if !session && self.agent.recording() {
             if let Some(e) = self.agent.finish_recording() {
                 self.dialog = Dialog::Error(e);
@@ -1399,7 +1309,6 @@ impl Studio {
         }
     }
 
-    /// Fills a window: its title, tools and menu, and its body.
     fn window(&mut self, win: &Win, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         match win {
             Win::Instrument(id) => self.instrument(id, ui, bar, s, d),
@@ -1407,7 +1316,6 @@ impl Studio {
         }
     }
 
-    /// Song drops open a project. Each editor handles its own media drops.
     fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>) {
         if files.len() == 1 && philoop::is_song_path(&files[0]) {
             self.prompt_open(files.into_iter().next().unwrap());
@@ -1419,7 +1327,6 @@ impl Studio {
         }
     }
 
-    /// Keeps the windows' layout for the next launch, in settings.json.
     pub(crate) fn remember_layout(&self) {
         match serde_json::to_value(WorkspaceLayout {
             windows: self.fl.windows.clone(),
@@ -1430,7 +1337,6 @@ impl Studio {
         }
     }
 
-    /// Restore the browser, Playlist and Mixer at their initial sizes.
     pub(crate) fn default_layout(&mut self) {
         self.fl.windows = Windows::default();
         self.fl.bottom = Bottom::default();
@@ -1441,10 +1347,8 @@ impl Studio {
         self.remember_browser();
     }
 
-    /// Each frame the workspace's selections follow the song.
     pub(crate) fn fl_frame(&mut self) {
         self.fl.hint = None;
-        // Falling meters draw until they reach the floor.
         if self.fl.meters.moving(self.ctx.input(|i| i.time)) {
             self.ctx.request_repaint();
         }
@@ -1453,16 +1357,13 @@ impl Studio {
     }
 }
 
-/// How fast a meter falls once the sound stops, in dB a second.
 const METER_FALL: f32 = 24.;
 
-/// Per-track stereo peaks with their last rise times, including Master.
 #[derive(Default)]
 pub(crate) struct Meters {
     tracks: HashMap<String, [Fall; 2]>,
 }
 
-/// One side of a meter: the level it rose to, in dB, and when.
 #[derive(Clone, Copy)]
 struct Fall {
     db: f32,
@@ -1482,7 +1383,6 @@ impl Fall {
     fn at(&self, now: f64) -> f32 {
         (self.db - METER_FALL * (now - self.at).max(0.) as f32).max(controls::FLOOR)
     }
-    /// A louder level shows at once. A quieter one waits for the fall.
     fn hear(&mut self, gain: f32, now: f64) {
         let db = controls::meter_db(gain);
         if db >= self.at(now) {
@@ -1492,7 +1392,6 @@ impl Fall {
 }
 
 impl Meters {
-    /// Take the session's levels and forget any removed tracks.
     pub(crate) fn hear(&mut self, levels: philoop_music::Levels, now: f64) {
         self.tracks.retain(|key, _| levels.tracks.contains_key(key));
         for (key, [l, r]) in levels.tracks {
@@ -1510,7 +1409,6 @@ impl Meters {
             })
         })
     }
-    /// Whether any meter is still falling.
     fn moving(&self, now: f64) -> bool {
         self.tracks
             .values()
@@ -1519,10 +1417,8 @@ impl Meters {
     }
 }
 
-/// The toolbar's height, two rows as in FL Studio.
 pub(crate) const TOP: f32 = 64.;
 
-/// The shared editor operation that commits a live ride.
 fn ride_op(path: &[&str], value: f64) -> Option<Value> {
     match path {
         ["tracks", track, field @ ("gain" | "pan" | "stereo_sep")] => {
@@ -1595,17 +1491,13 @@ mod tests {
         };
         meters.hear(heard(0.5), 1.);
         assert!((level(&meters, 1.) - 0.5).abs() < 1e-6);
-        // A quieter reading waits for the fall: -6 dB is -30 dB a second
-        // later.
         meters.hear(heard(0.01), 2.);
         let db = 20. * level(&meters, 2.).log10();
         assert!((db - (20. * 0.5f32.log10() - 24.)).abs() < 0.01, "{db}");
         assert!(meters.moving(2.));
-        // It reaches silence, and stops asking for frames.
         assert_eq!(level(&meters, 5.), 0.);
         assert!(!meters.moving(5.));
         assert!((Meters::level(&meters.tracks, "kick", 1.)[1] - 0.5).abs() < 1e-6);
-        // A track the song lost goes.
         meters.hear(philoop_music::Levels::default(), 6.);
         assert!(meters.tracks.is_empty());
     }

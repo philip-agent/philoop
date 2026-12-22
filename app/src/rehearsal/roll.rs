@@ -1,15 +1,9 @@
-//! The Piano roll through the real frame, as FL Studio's: its Draw, Paint,
-//! Delete and Select tools, the snap menu, linked copies, the
-//! velocity lane, the notes and keys you hear, the song playhead
-//! and the agent's focus on selected notes. Each gesture is
-//! one edit, so one Undo reverses it, and Esc cancels a drag.
 use super::pages::{self, at, click, settle, token};
 use super::*;
 use crate::fl::Focus;
 use philoop_music::playlist::{Note, STEP};
 use std::collections::BTreeMap;
 
-/// Open one of the fixture's clips, leaving every other clip alone.
 fn show(d: &mut Desktop, clip: &str) {
     d.app.open_clip(clip);
     d.frame(vec![]);
@@ -37,7 +31,6 @@ fn events<'a>(d: &'a Desktop, clip: &str) -> &'a BTreeMap<String, Note> {
 fn note(d: &Desktop, key: &str) -> Option<Note> {
     events(d, "keys.1").get(key).cloned()
 }
-/// The one note of Keys that the fixture song did not have.
 fn added(d: &Desktop) -> Note {
     let mut new = events(d, "keys.1")
         .iter()
@@ -67,7 +60,6 @@ fn press(d: &mut Desktop, at: Pos2, button: PointerButton, pressed: bool, modifi
         },
     ]);
 }
-/// Press, move in a few steps and let go, holding keys from the start.
 fn gesture(d: &mut Desktop, from: Pos2, to: Pos2, button: PointerButton, modifiers: Modifiers) {
     d.motion(from);
     press(d, from, button, true, modifiers);
@@ -88,15 +80,12 @@ fn right_click(d: &mut Desktop, at: Pos2) {
     }
     d.frame(vec![]);
 }
-/// Points per sixteenth, from the two-step Keys note's ends.
 fn cell(d: &Desktop) -> f32 {
     (at(d, "end-key4").x - at(d, "start-key4").x + 5.) / 2.
 }
-/// Points per semitone, from the chord's F and C seven semitones apart.
 fn row(d: &Desktop) -> f32 {
     (at(d, "hit-key0").y - at(d, "hit-key1").y) / 7.
 }
-/// The middle of a pitch's row, from C5's.
 fn pitch_y(d: &Desktop, pitch: u8) -> f32 {
     at(d, "hit-key1").y - (f32::from(pitch) - 60.) * row(d)
 }
@@ -111,8 +100,6 @@ fn notes_focus(clip: &str, events: &[&str]) -> Focus {
         events: events.iter().map(|e| e.to_string()).collect(),
     }
 }
-/// What the Keys Sampler plays for a pitch you press, as the Piano roll
-/// plays a key or a note, heard through a separate session.
 fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
     let path = d.workspace();
     let mut s = Session::open_native(&path, "check", philoop_music::Stop::default()).unwrap();
@@ -174,17 +161,14 @@ fn the_piano_roll_waits_for_a_double_click_then_edits_that_clip() {
 fn a_new_note_copies_the_last_note_touched() {
     let mut d = keys();
     pages::motion::Film("roll", 0).snap(&mut d, "Keys in FL Studio's Piano roll");
-    // Touch the two-step note, then click earlier on its row.
     click(&mut d, "hit-key4");
     assert_eq!(d.app.roll_picked(), ["key4"]);
-    // The selected note is what a request to the agent is about.
     assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key4"]));
     let at = pos2(at(&d, "hit-key0").x, at(&d, "hit-key4").y);
     let t = token(&d);
     let before = d.reference();
     d.motion(at);
     d.button(at, true);
-    // Like FL Studio, the note shows as soon as you press.
     pages::motion::Film("roll", 1).snap(&mut d, "The new note shows while the button is down");
     d.button(at, false);
     settle(&mut d, &t);
@@ -193,8 +177,6 @@ fn a_new_note_copies_the_last_note_touched() {
     assert_eq!((new.pitch, new.duration, new.velocity), (67, 480, 75));
     assert!(new.tick > 240 && new.tick < 2880, "{}", new.tick);
     assert_ne!(before, d.reference());
-    // Clicking empty space lets go of the selection, as in FL Studio, and
-    // of the agent's focus with it.
     assert!(d.app.roll_picked().is_empty());
     assert_eq!(d.app.fl.focus, Focus::None);
     undo(&mut d);
@@ -205,35 +187,29 @@ fn a_new_note_copies_the_last_note_touched() {
 fn drag_a_note_to_move_it_or_its_ends_to_resize_it() {
     let mut d = keys();
     let (step, semitone) = (cell(&d), row(&d));
-    // One step later and a semitone up. The note lands on the grid.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step + 3., -semitone));
     settle(&mut d, &t);
     let moved = note(&d, "key4").unwrap();
     assert_eq!((moved.tick, moved.pitch, moved.duration), (3120, 68, 480));
     assert_eq!(d.app.roll_picked(), ["key4"]);
-    // The right end grows by three steps. Past the bar's end the clip
-    // grows by a bar, as FL Studio's automatic length does.
     let t = token(&d);
     drag(&mut d, "end-key4", vec2(step * 3., 0.));
     settle(&mut d, &t);
     let longer = note(&d, "key4").unwrap();
     assert_eq!((longer.tick, longer.duration), (3120, 1200));
     assert_eq!(length(&d, "keys.1"), 2 * 3840);
-    // The left end trims the start and keeps the end.
     let t = token(&d);
     drag(&mut d, "start-key4", vec2(step, 0.));
     settle(&mut d, &t);
     let trimmed = note(&d, "key4").unwrap();
     assert_eq!((trimmed.tick, trimmed.duration), (3360, 960));
     pages::motion::Film("roll", 2).snap(&mut d, "Moved, lengthened and trimmed");
-    // Each gesture is one edit.
     undo(&mut d);
     assert_eq!(note(&d, "key4"), Some(longer));
     undo(&mut d);
     assert_eq!(note(&d, "key4"), Some(moved));
     assert_eq!(length(&d, "keys.1"), 3840);
-    // A new note copies the last note touched, the trimmed one.
     let at = at(&d, "hit-key0") + vec2(0., -semitone * 3.);
     let t = token(&d);
     d.click(at);
@@ -256,10 +232,8 @@ fn right_drag_removes_every_note_it_crosses() {
     );
     settle(&mut d, &t);
     assert_eq!(events(&d, "keys.1").keys().collect::<Vec<_>>(), ["key4"]);
-    // One edit removed all four, and one Undo brings them back.
     undo(&mut d);
     assert_eq!(events(&d, "keys.1").len(), 5);
-    // A right-click removes just the note under the pointer.
     let t = token(&d);
     let at = at(&d, "hit-key2");
     right_click(&mut d, at);
@@ -271,7 +245,6 @@ fn right_drag_removes_every_note_it_crosses() {
 fn ctrl_drag_selects_notes_for_the_keys() {
     let mut d = keys();
     let (high, low) = (at(&d, "hit-key2"), at(&d, "hit-key1"));
-    // Ctrl+drag a box over the two middle notes of the chord.
     gesture(
         &mut d,
         high + vec2(-20., -6.),
@@ -282,7 +255,6 @@ fn ctrl_drag_selects_notes_for_the_keys() {
     assert_eq!(d.app.roll_picked(), ["key1", "key2"]);
     assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key1", "key2"]));
     pages::motion::Film("roll", 3).snap(&mut d, "Two selected notes turn red");
-    // Shift+Up raises both a semitone as one edit, Ctrl+Up an octave.
     let t = token(&d);
     d.key(Key::ArrowUp, Modifiers::SHIFT);
     settle(&mut d, &t);
@@ -292,12 +264,10 @@ fn ctrl_drag_selects_notes_for_the_keys() {
     d.key(Key::ArrowUp, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!((pitch(&d, "key1"), pitch(&d, "key2")), (73, 77));
-    // Shift+Right moves them later by the snap, a step here.
     let t = token(&d);
     d.key(Key::ArrowRight, Modifiers::SHIFT);
     settle(&mut d, &t);
     assert_eq!(note(&d, "key1").unwrap().tick, 14 + 240);
-    // Delete removes the selection, and Undo restores it.
     let t = token(&d);
     d.key(Key::Delete, Modifiers::NONE);
     settle(&mut d, &t);
@@ -306,7 +276,6 @@ fn ctrl_drag_selects_notes_for_the_keys() {
     assert_eq!(d.app.fl.focus, Focus::None);
     undo(&mut d);
     assert_eq!(pitch(&d, "key1"), 73);
-    // Ctrl+A selects every note and Ctrl+D none.
     d.key(Key::A, Modifiers::COMMAND);
     d.frame(vec![]);
     assert_eq!(
@@ -340,7 +309,6 @@ fn shift_drag_copies_the_notes() {
     );
     let copy = added(&d);
     assert_eq!((copy.tick, copy.pitch, copy.duration), (1920, 65, 480));
-    // The copy is the selection now.
     let id = events(&d, "keys.1")
         .iter()
         .find(|(k, _)| !k.starts_with("key"))
@@ -358,7 +326,6 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
     let stem = at(&d, "stem-key4");
     let lane = at(&d, "lane");
     let original = d.reference();
-    // Drag the Keys note's stem up to the top of the lane.
     let t = token(&d);
     gesture(
         &mut d,
@@ -375,7 +342,6 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
         .all(|k| note(&d, k).unwrap().velocity == 75));
     assert_ne!(original, d.reference());
     pages::motion::Film("roll", 4).snap(&mut d, "A louder stem in the velocity lane");
-    // Esc cancels a lane drag in progress.
     let stem = at(&d, "stem-key4");
     d.motion(stem);
     d.button(stem, true);
@@ -384,7 +350,6 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
     d.button(stem + vec2(0., 30.), false);
     pages::saved(&mut d);
     assert_eq!(note(&d, "key4").unwrap().velocity, louder);
-    // A sweep across the chord's stems sets all four as one edit.
     let first = at(&d, "stem-key0");
     let last = at(&d, "stem-key3");
     let t = token(&d);
@@ -403,7 +368,6 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
         .all(|k| note(&d, k).unwrap().velocity == soft));
     undo(&mut d);
     assert_eq!(note(&d, "key0").unwrap().velocity, 75);
-    // With notes selected, the lane edits only them, as in FL Studio.
     click(&mut d, "hit-key1");
     let t = token(&d);
     let end = at(&d, "stem-key4").x + 4.;
@@ -424,7 +388,6 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
 #[test]
 fn ctrl_click_a_key_for_its_notes() {
     let mut d = keys();
-    // Ctrl+click the low F, F4, on the keyboard left of the grid.
     let key = at(&d, "key-53");
     d.motion(key);
     press(
@@ -444,7 +407,6 @@ fn ctrl_click_a_key_for_its_notes() {
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key0"]);
     assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key0"]));
-    // A plain click on a key changes nothing.
     d.click(key);
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key0"]);
@@ -455,23 +417,18 @@ fn ctrl_click_a_key_for_its_notes() {
 fn a_note_or_key_you_press_plays_and_lights_up() {
     let mut d = keys();
     let semitone = row(&d);
-    // Selecting another strip leaves the open clip and its instrument alone.
     d.app.select_track("hat");
-    // Like FL Studio, pressing a note plays it through the clip's track and
-    // lights its key until you let go.
     let at = at(&d, "hit-key4");
     d.motion(at);
     d.button(at, true);
     assert_eq!(d.app.roll_held(), Some(67));
     pages::motion::Film("roll", 5).snap(&mut d, "A held note plays and lights its key");
     assert_eq!(d.pull(4800), played(&d, 67, 4800));
-    // Dragging it a semitone higher plays the new pitch.
     for i in 1..=4 {
         d.motion(at - vec2(0., semitone * i as f32 / 4.));
     }
     assert_eq!(d.app.roll_held(), Some(68));
     assert_eq!(d.pull(4800), played(&d, 68, 4800));
-    // Letting go stops the light, and Undo puts the note back.
     let t = token(&d);
     press(
         &mut d,
@@ -483,7 +440,6 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
     settle(&mut d, &t);
     assert_eq!(d.app.roll_held(), None);
     undo(&mut d);
-    // A key plays its pitch.
     let key = pages::at(&d, "key-69");
     d.motion(key);
     d.button(key, true);
@@ -492,9 +448,7 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
     d.button(key, false);
     d.frame(vec![]);
     assert_eq!(d.app.roll_held(), None);
-    // The Sampler plays its tone to the end, then stops.
     d.pull(48000);
-    // Ctrl+click selects that key's notes in silence.
     press(
         &mut d,
         key,
@@ -513,7 +467,6 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key3"]);
     assert!(d.pull(4800).iter().all(|x| *x == [0.; 2]));
-    // During playback a press lights the key but never stops the song.
     d.space();
     d.pull(9600);
     let at = pages::at(&d, "hit-key2");
@@ -537,21 +490,17 @@ fn hold_and_drag_along_the_keyboard_for_a_glissando() {
     let key = |d: &Desktop, pitch: u8| at(d, &format!("key-{pitch}"));
     d.motion(key(&d, 60));
     d.button(key(&d, 60), true);
-    // Up a third and back down. Each key plays as the pointer reaches it.
     for pitch in [60, 61, 62, 63, 64, 63, 62] {
         d.motion(key(&d, pitch));
         assert_eq!(d.app.roll_held(), Some(pitch));
         assert_eq!(d.pull(2400), played(&d, pitch, 2400));
     }
-    // A held key stays lit, long after a click would have timed out.
     (0..90).for_each(|_| d.frame(vec![]));
     assert_eq!(d.app.roll_held(), Some(62));
     pages::motion::Film("roll", 6).snap(&mut d, "A held white key lights up orange");
     d.button(key(&d, 62), false);
     d.frame(vec![]);
     assert_eq!(d.app.roll_held(), None);
-    // Past the black keys' ends a white key widens, as on a piano, so the
-    // upper half of C#5's row plays D5 there and the lower half C5.
     let (right, c5) = (at(&d, "roll-bar-1").x - 6., key(&d, 60).y);
     for (y, pitch) in [(c5 - semitone * 1.25, 62), (c5 - semitone * 0.75, 60)] {
         let at = pos2(right, y);
@@ -560,7 +509,6 @@ fn hold_and_drag_along_the_keyboard_for_a_glissando() {
         assert_eq!(d.app.roll_held(), Some(pitch));
         d.button(at, false);
     }
-    // Playing the keys changes no notes.
     assert_eq!(events(&d, "keys.1").len(), 5);
 }
 
@@ -568,17 +516,12 @@ fn hold_and_drag_along_the_keyboard_for_a_glissando() {
 fn a_note_pushed_past_the_clip_end_grows_it_on_the_grid() {
     let mut d = keys();
     let step = cell(&d);
-    // In FL Studio an untrimmed clip is as long as the bars its notes reach. Pushed
-    // twelve steps on, past the end, the note lands on the grid in bar 2
-    // and Keys grows to two bars.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step * 12., 0.));
     settle(&mut d, &t);
     let moved = note(&d, "key4").unwrap();
     assert_eq!(moved.tick, 2880 + 12 * 240);
     assert_eq!(length(&d, "keys.1"), 2 * 3840);
-    // A note drawn in bar 3 lands on the grid there too, and Keys grows
-    // to three bars.
     let t = token(&d);
     let at = pos2(at(&d, "roll-bar-1").x + 33.3 * step, at(&d, "hit-key0").y);
     d.click(at);
@@ -586,7 +529,6 @@ fn a_note_pushed_past_the_clip_end_grows_it_on_the_grid() {
     let drawn = added(&d);
     assert_eq!(drawn.tick, 33 * 240);
     assert_eq!(length(&d, "keys.1"), 3 * 3840);
-    // Undo takes Keys back to its bar, one gesture at a time.
     undo(&mut d);
     assert_eq!(length(&d, "keys.1"), 2 * 3840);
     undo(&mut d);
@@ -599,28 +541,21 @@ fn every_clip_counts_from_its_own_bar_1() {
     let bar1 = at(&d, "roll-bar-1");
     let step = cell(&d);
     assert!((at(&d, "roll-bar-2").x - bar1.x - 16. * step).abs() < 0.5);
-    // Stopped, there is no playhead, even with the song's position inside
-    // a clip of Keys, half way through its sixth bar.
     let start = 5 * 96000 + 48000;
     d.app.position = start;
     d.app.pages.probes.remove("roll-cursor");
     d.frame(vec![]);
     assert!(!d.app.pages.probes.contains_key("roll-cursor"));
-    // While the song plays, the playhead shows how far into that clip the
-    // song is, counted from the clip's bar 1: eight steps and on.
     d.space();
     d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.position > start);
     d.frame(vec![]);
     let x = at(&d, "roll-cursor").x;
-    // At 120 BPM a tick is 25 frames.
     let into = (d.app.position - 5 * 96000) as f32 / 25.;
     let expected = bar1.x + into / 240. * step;
     assert!((x - expected).abs() < 0.5, "{x} {expected}");
     assert!(into > 8. * 240.);
-    // Stop returns to where playback began. The ruler belongs to the
-    // clip, so a click there leaves the song alone.
     d.space();
     assert_eq!(d.app.position, start);
     let ruler = pos2(bar1.x + 4. * step, at(&d, "roll-ruler").y);
@@ -647,8 +582,6 @@ fn trimmed_clip_starts_at_bar_one_and_edits_source_ticks() {
     settle(&mut d, &t);
     assert_eq!(events(&d, "snare.6")["snare-4"].tick, 1200);
     undo(&mut d);
-    // The trimmed clip occupies three beats at bar six. Its playhead starts
-    // at local tick zero on each pass through this song range.
     let start = 5 * 96000;
     let span = [start, start + 72000];
     d.app.set_range(Some(span));
@@ -674,9 +607,7 @@ fn the_view_follows_the_pane_size_until_you_scroll() {
             .filter(|k| d.app.pages.probes.contains_key(&format!("hit-{k}")))
             .count()
     };
-    // The Piano roll opens on the notes.
     assert_eq!(shown(&mut d), 5);
-    // A shorter pane centers again on the keys with the most notes.
     let edge = |d: &Desktop| at(d, "dock-divider");
     let from = edge(&d);
     gesture(
@@ -688,7 +619,6 @@ fn the_view_follows_the_pane_size_until_you_scroll() {
     );
     assert!(d.app.fl.bottom_rect.height() < 340.);
     assert_eq!(shown(&mut d), 4);
-    // Once you scroll, the view stays where you put it.
     let unscrolled = at(&d, "hit-key2").y;
     let inside = at(&d, "roll");
     d.frame(vec![
@@ -727,8 +657,6 @@ fn space_plays_the_song_even_when_the_open_clip_is_elsewhere() {
     d.app.pages.probes.remove("roll-cursor");
     d.frame(vec![]);
     assert!(!d.app.pages.probes.contains_key("roll-cursor"));
-    // Opening the clip at the current position reveals the playhead without
-    // changing what plays or starting over.
     show(&mut d, "keys.4");
     assert!(d.app.pages.probes.contains_key("roll-cursor"));
     compare(&d.pull(4800), &song[4800..]);
@@ -741,9 +669,6 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     let mut d = keys();
     let step = cell(&d);
     let bar1 = at(&d, "roll-bar-1");
-    // B picks the Paint tool. A drag along an empty row lays a line of
-    // notes, each as long as the last note touched, here FL Studio's
-    // default step, as one edit.
     d.key(Key::B, Modifiers::NONE);
     let from = pos2(bar1.x + step * 0.25, pitch_y(&d, 72));
     let t = token(&d);
@@ -770,9 +695,6 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     );
     undo(&mut d);
     assert!(line(&d, 72).is_empty());
-    // With Shift it paints a monophonic line that follows the pointer up
-    // and down and replaces the notes it covers: four steps rising from
-    // C6 over the chord leave only its answer.
     let from = pos2(bar1.x + step * 0.25, pitch_y(&d, 72));
     let t = token(&d);
     d.motion(from);
@@ -797,8 +719,6 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     assert_eq!(laid, [(0, 72), (240, 72), (480, 74), (720, 76)]);
     undo(&mut d);
     assert_eq!(events(&d, "keys.1").len(), 5);
-    // D picks the Delete tool: a click removes a note and a drag every
-    // note it crosses, one edit each.
     d.key(Key::D, Modifiers::NONE);
     let t = token(&d);
     click(&mut d, "hit-key4");
@@ -818,9 +738,6 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     undo(&mut d);
     undo(&mut d);
     assert_eq!(events(&d, "keys.1").len(), 5);
-    // E picks the Select tool: a drag from empty space draws a selection
-    // box with no Ctrl, Shift adds to it, and a click on empty space lets
-    // go. Nothing is drawn.
     d.key(Key::E, Modifiers::NONE);
     let empty = pos2(bar1.x + step * 9.5, pitch_y(&d, 70));
     let corner = pos2(bar1.x + step * 4., pitch_y(&d, 59));
@@ -845,7 +762,6 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     d.frame(vec![]);
     assert!(d.app.roll_picked().is_empty());
     assert_eq!(events(&d, "keys.1").len(), 5);
-    // The title bar's tools do the same, as in FL Studio.
     click(&mut d, "roll-draw");
     let t = token(&d);
     d.click(empty);
@@ -871,10 +787,7 @@ fn notes_snap_to_the_finest_line_or_the_snap_menu_and_alt_frees_them() {
         undo(d);
         tick
     };
-    // At this zoom the finest line is a step, so a note lands on the
-    // nearest step.
     assert_eq!(draw(&mut d, 2.3), 480);
-    // Zoomed in with Ctrl+wheel, half steps show, and Line follows them.
     let corner = pos2(at(&d, "roll-bar-1").x + 1., row);
     d.frame(vec![Input::PointerMoved(corner), Input::Zoom(2.)]);
     d.frame(vec![]);
@@ -884,12 +797,10 @@ fn notes_snap_to_the_finest_line_or_the_snap_menu_and_alt_frees_them() {
     d.frame(vec![Input::PointerMoved(corner), Input::Zoom(0.5)]);
     d.frame(vec![]);
     d.frame(vec![]);
-    // Alt places freely.
     d.app.probes.modifiers = Modifiers::ALT;
     let free = draw(&mut d, 2.3);
     d.app.probes.modifiers = Modifiers::NONE;
     assert!(free % 60 != 0 && free.abs_diff(552) <= 2, "{free}");
-    // The snap menu's Bar puts the note on the nearest bar line.
     click(&mut d, "roll-snap");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -921,8 +832,6 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
     };
     let primary = PointerButton::Primary;
     let empty = pos2(at(&d, "roll-bar-1").x + step * 9.5, pitch_y(&d, 70));
-    // Moving a note, either end of it, drawing a new one, a right-drag
-    // across the chord and a selection box.
     for (from, to, button, modifiers) in [
         (
             at(&d, "hit-key4"),
@@ -968,8 +877,6 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
         Modifiers::COMMAND,
     );
     assert_eq!(d.app.roll_picked(), picked);
-    // A line of painted notes, a sweep of the Delete tool, a stem of the
-    // velocity lane.
     d.key(Key::B, Modifiers::NONE);
     cancel(
         &mut d,
@@ -986,14 +893,12 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
     cancel(&mut d, stem, stem + vec2(0., 30.), primary, Modifiers::NONE);
     assert_eq!(token(&d), start);
     assert_eq!(events(&d, "keys.1"), &original);
-    // After Esc the next gesture works as ever.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step + 3., 0.));
     settle(&mut d, &t);
     assert_eq!(note(&d, "key4").unwrap().tick, 3120);
 }
 
-/// A free cell on the Kick track between its existing notes.
 fn kick_cell(d: &Desktop, step: u8) -> Pos2 {
     let bar = at(d, "roll-bar-1").x;
     let cell = (at(d, "roll-bar-2").x - bar) / 16.;
@@ -1059,8 +964,6 @@ fn a_peer_between_receipts_cannot_receive_our_queued_tail() {
     d.frame(vec![]);
     d.app.bridge.events = original;
     pages::saved(&mut d);
-    // The peer's hit and our first stay. The two queued after it wait
-    // for review instead of changing the peer's revision.
     assert_eq!(events(&d, "kick.1")["peer"].velocity, 111);
     assert_eq!(events(&d, "kick.1").len(), 5);
     assert_eq!(d.app.pages.history(true).as_deref(), token.as_str());
@@ -1124,12 +1027,10 @@ fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
     let old = peer
         .request(&json!({"op":"open","path":path}), false)
         .unwrap();
-    // Hold the answer and drag it on.
     let from = at(&d, "hit-key4");
     d.motion(from);
     d.button(from, true);
     d.motion(from + vec2(step * 2., 0.));
-    // A peer lowers the chord's root while the note is held.
     let now = peer
         .request(
             &json!({"op":"notes","token":old["token"],"clip":"keys.1","set":{"key0":
@@ -1142,11 +1043,9 @@ fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
     d.button(from + vec2(step * 3., 0.), false);
     (0..5).for_each(|_| d.frame(vec![]));
     pages::saved(&mut d);
-    // The drag ended with the new revision, which keeps the peer's edit.
     assert_eq!(token(&d), now["token"].as_str().unwrap());
     assert_eq!(note(&d, "key4").unwrap().tick, 2880);
     assert_eq!(note(&d, "key0").unwrap().pitch, 52);
-    // The next drag works on the peer's revision.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step + 3., 0.));
     settle(&mut d, &t);
@@ -1160,7 +1059,6 @@ fn a_drag_back_to_where_it_began_makes_no_edit() {
     let original = events(&d, "keys.1").clone();
     let start = token(&d);
     let step = cell(&d);
-    // Out and back: a note, its end and a stem in the velocity lane.
     for (key, out) in [
         ("hit-key4", vec2(step * 3., -40.)),
         ("end-key4", vec2(step * 2., 0.)),
@@ -1180,9 +1078,6 @@ fn a_drag_back_to_where_it_began_makes_no_edit() {
     assert_eq!(events(&d, "keys.1"), &original);
 }
 
-/// Duplicate the first bar into the last and edit the copy. Listen for
-/// changes in just the last bar or both linked bars, then undo and redo
-/// after reopening the song.
 fn scope(control: &str, shared: bool) {
     let mut film = pages::motion::Film(
         if shared {
@@ -1261,7 +1156,6 @@ fn scope(control: &str, shared: bool) {
         assert_eq!(hit.velocity != 105, control == "velocity" && changes);
         assert_eq!(hit.tick != 960, control != "velocity" && changes);
     }
-    // One gesture is one edit, which Undo and Redo reverse after saving and reopening.
     d.save_song();
     for (key, view, expected) in [(Key::Z, &before, &original), (Key::Y, &after, &now)] {
         let t = token(&d);
@@ -1310,7 +1204,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     let step = cell(&d);
     let bar1 = at(&d, "roll-bar-1");
 
-    // T picks the Mute tool: click toggles a note's mute state, swipe mutes a chord.
     d.key(Key::T, Modifiers::NONE);
     d.frame(vec![]);
     assert_eq!(d.app.roll_tool_name(), "Mute");
@@ -1340,8 +1233,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
         assert!(!note(&d, k).unwrap().mute, "{k}");
     }
 
-    // C picks the Slice tool: left-drag splits a crossed note into two;
-    // right-drag slices and deletes the shorter piece.
     d.key(Key::C, Modifiers::NONE);
     d.frame(vec![]);
     assert_eq!(d.app.roll_tool_name(), "Slice");
@@ -1363,7 +1254,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     assert_eq!(events(&d, "keys.1").len(), 5);
     assert_eq!(note(&d, "key4").unwrap().duration, 480);
 
-    // Right-drag slice across key0 (0..2160) at step 2 (tick 480) drops the shorter left piece.
     let cut_x = bar1.x + step * 2.;
     let k0_y = at(&d, "hit-key0").y;
     let t = token(&d);
@@ -1381,8 +1271,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     undo(&mut d);
     assert_eq!(note(&d, "key0").unwrap().tick, 0);
 
-    // N picks Paint drums: spaces notes by the snap grid on a single pitch row,
-    // even after touching a 2-step note.
     d.key(Key::P, Modifiers::NONE);
     d.frame(vec![]);
     click(&mut d, "hit-key4");
@@ -1409,7 +1297,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     undo(&mut d);
     assert_eq!(events(&d, "keys.1").len(), 5);
 
-    // Z picks the Zoom tool: dragging a box zooms in, right-click fits view.
     d.key(Key::Z, Modifiers::NONE);
     d.frame(vec![]);
     assert_eq!(d.app.roll_tool_name(), "Zoom");
@@ -1432,7 +1319,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     d.frame(vec![]);
     assert_ne!(d.app.roll_zoom().0, z1);
 
-    // Y picks the Playback tool: scrub auditions notes crossed; Alt+right-click auditions in any tool.
     d.key(Key::Y, Modifiers::NONE);
     d.frame(vec![]);
     assert_eq!(d.app.roll_tool_name(), "Playback");
@@ -1454,7 +1340,6 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     assert_eq!(d.app.roll_held(), None);
     assert_eq!(events(&d, "keys.1").len(), 5);
 
-    // Alt+wheel over a note adjusts velocity by ±4 per notch as one edit.
     let t = token(&d);
     d.frame(vec![
         Input::PointerMoved(k4),
@@ -1484,8 +1369,6 @@ fn note_properties_dialog_and_field_preservation_across_gestures() {
     let mut d = keys();
     let step = cell(&d);
 
-    // Double-click a note to open Note properties, edit fine pitch, release,
-    // pan, color group and mute, and accept as one edit.
     pages::double_click(&mut d, "hit-key4");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1507,7 +1390,6 @@ fn note_properties_dialog_and_field_preservation_across_gestures() {
     };
     check_fields(&note(&d, "key4").unwrap());
 
-    // Move, resize and Shift+drag clone must preserve every extended note field.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step + 2., 0.));
     settle(&mut d, &t);
@@ -1537,7 +1419,6 @@ fn note_properties_dialog_and_field_preservation_across_gestures() {
     check_fields(&cloned);
     undo(&mut d);
 
-    // Esc cancels Note properties without saving.
     pages::double_click(&mut d, "hit-key4");
     d.frame(vec![]);
     assert!(d.app.roll_has_note_prop());
@@ -1545,7 +1426,6 @@ fn note_properties_dialog_and_field_preservation_across_gestures() {
     d.frame(vec![]);
     assert!(!d.app.roll_has_note_prop());
 
-    // Ctrl+Alt+Home disables left-edge resizing so dragging start moves the note instead.
     d.key(Key::Home, Modifiers::COMMAND | Modifiers::ALT);
     d.frame(vec![]);
     assert!(!d.app.fl.allow_left_resize);
@@ -1568,7 +1448,6 @@ fn control_lane_target_switching_and_divider_resize() {
     let initial_h = d.app.roll_lane_height();
     assert!(initial_h >= 140., "{initial_h}");
 
-    // Drag the divider upward to make the Control lane taller, and Shift+Enter toggles compact.
     let div = at(&d, "roll-lane-divider");
     gesture(
         &mut d,
@@ -1594,7 +1473,6 @@ fn control_lane_target_switching_and_divider_resize() {
         d.frame(vec![]);
     };
 
-    // Switch to Pan: drag sets pan right, Alt+click resets to 0.
     switch_target(&mut d, "roll-control-pan");
     assert_eq!(d.app.roll_lane_target(), "pan");
     let stem = at(&d, "stem-key4");
@@ -1616,7 +1494,6 @@ fn control_lane_target_switching_and_divider_resize() {
     settle(&mut d, &t);
     assert_eq!(note(&d, "key4").unwrap().pan, 0);
 
-    // Switch to Fine pitch: drag raises cents, Alt+click resets to 0.
     switch_target(&mut d, "roll-control-fine-pitch");
     assert_eq!(d.app.roll_lane_target(), "fine-pitch");
     let stem = at(&d, "stem-key4");
@@ -1638,7 +1515,6 @@ fn control_lane_target_switching_and_divider_resize() {
     settle(&mut d, &t);
     assert_eq!(note(&d, "key4").unwrap().fine_pitch, 0);
 
-    // Switch to Release: drag raises release, Alt+click resets to 64.
     switch_target(&mut d, "roll-control-release");
     assert_eq!(d.app.roll_lane_target(), "release");
     let stem = at(&d, "stem-key4");
@@ -1668,16 +1544,12 @@ fn control_lane_target_switching_and_divider_resize() {
 fn clipboard_duplicate_and_quick_keyboard_operations() {
     let mut d = keys();
 
-    // Shift+I inverts selection.
     click(&mut d, "hit-key4");
     assert_eq!(d.app.roll_picked(), ["key4"]);
     d.key(Key::I, Modifiers::SHIFT);
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key0", "key1", "key2", "key3"]);
 
-    // Ctrl+C / Ctrl+X / Ctrl+V use the shared note clipboard.
-    // Pause past egui's double-click window so clicking hit-key4 again selects
-    // it instead of opening Note properties.
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -1702,7 +1574,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     undo(&mut d);
     assert!(note(&d, "key4").is_some());
 
-    // Ctrl+B duplicates selected notes right after their end.
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -1715,7 +1586,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!((dup.tick, dup.duration, dup.pitch), (3360, 480, 67));
     undo(&mut d);
 
-    // Ctrl+Q / Shift+Q quantize off-grid strummed notes to the grid.
     d.key(Key::D, Modifiers::COMMAND);
     d.frame(vec![]);
     let t = token(&d);
@@ -1732,7 +1602,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!(note(&d, "key2").unwrap().tick, 0);
     undo(&mut d);
 
-    // Shift+D discards note lengths to the snap step.
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -1743,7 +1612,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!(note(&d, "key4").unwrap().duration, 240);
     undo(&mut d);
 
-    // Ctrl+L quick legato extends key0 to meet key4's start.
     click(&mut d, "hit-key0");
     let k4 = at(&d, "hit-key4");
     press(&mut d, k4, PointerButton::Primary, true, Modifiers::SHIFT);
@@ -1757,7 +1625,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!(d.app.range, None);
     undo(&mut d);
 
-    // Ctrl+U quick chop slices key4 at every snap grid line, then Ctrl+G glues them back.
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -1775,7 +1642,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!(events(&d, "keys.1").len(), 5);
     assert_eq!(note(&d, "key4").unwrap().duration, 480);
 
-    // Alt+M / Shift+Alt+M mute and unmute selected notes.
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -1789,7 +1655,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     settle(&mut d, &t);
     assert!(!note(&d, "key4").unwrap().mute);
 
-    // Note color swatch, Alt+C recolor, Shift+C select by color, Ctrl+Enter range, Alt+T marker, PgUp/PgDn zoom.
     click(&mut d, "roll-color");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1827,7 +1692,6 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
 fn scale_highlighting() {
     let mut d = keys();
     assert!(!d.app.roll_scale_highlight());
-    // Alt+B toggles scale highlighting.
     d.key(Key::B, Modifiers::ALT);
     d.frame(vec![]);
     assert!(d.app.roll_scale_highlight());
@@ -1840,7 +1704,6 @@ fn scale_highlighting() {
 fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     let mut d = keys();
 
-    // Flip (Alt+Y): flip vertically mirrors pitches around selection midpoint as one edit.
     d.key(Key::Y, Modifiers::ALT);
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1862,7 +1725,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     undo(&mut d);
     assert_eq!(note(&d, "key0").unwrap().pitch, 53);
 
-    // Quantize (Alt+Q): snaps strummed chord starts to 1/16 grid.
     d.key(Key::Q, Modifiers::ALT);
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1876,7 +1738,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     undo(&mut d);
     assert_eq!(note(&d, "key3").unwrap().tick, 42);
 
-    // Strum (Alt+S): offsets chord voices by 40 ticks ascending.
     d.key(Key::S, Modifiers::ALT);
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1890,7 +1751,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     );
     undo(&mut d);
 
-    // Arpeggiate (Alt+A): converts the chord into stepped arpeggio notes in one edit.
     d.key(Key::A, Modifiers::ALT);
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1902,7 +1762,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     undo(&mut d);
     assert_eq!(events(&d, "keys.1").len(), 5);
 
-    // Scale levels (Alt+X): shifts velocity of every note by +20 in one edit.
     d.key(Key::X, Modifiers::ALT);
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1916,7 +1775,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     undo(&mut d);
     assert!(events(&d, "keys.1").values().all(|n| n.velocity == 75));
 
-    // Tools wrench menu opens dialogs too, and Esc cancels without editing.
     click(&mut d, "roll-tools");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1933,10 +1791,6 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
 fn stale_note_properties_and_score_tool_reset_after_trim_or_note_delete() {
     let mut d = keys();
 
-    // 1. Open Note properties on key4 (source tick 2880), then left-trim
-    // keys.1 by 960 ticks so clip.offset becomes 960 (key4 is now at clip
-    // tick 1920). Note properties must reset instead of keeping stale
-    // clip-relative tick 2880 (which on Accept would shift key4 to 3840!).
     pages::double_click(&mut d, "hit-key4");
     d.frame(vec![]);
     d.frame(vec![]);
@@ -1958,8 +1812,6 @@ fn stale_note_properties_and_score_tool_reset_after_trim_or_note_delete() {
     assert_eq!(note(&d, "key4").unwrap().tick, 2880);
     undo(&mut d);
 
-    // 2. Open a Score tool targeting key4, then delete key4 behind the dialog.
-    // The Score tool dialog must close instead of staying open with no targets.
     click(&mut d, "hit-key4");
     d.key(Key::Y, Modifiers::ALT);
     d.frame(vec![]);

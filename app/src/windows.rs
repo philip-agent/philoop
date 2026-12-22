@@ -1,16 +1,3 @@
-//! Floating plugin windows in the workspace under the toolbar, as in FL
-//! Studio. Each window is an egui area, so egui stacks and hit-tests them
-//! as drawn. A press in a docked pane gives it focus instead.
-//!
-//! As in FL, any window can be detached from its menu. It gets its own OS
-//! window where it showed on screen, for the musician to move to another
-//! monitor, maximize there or put back. That window is an egui immediate
-//! viewport with the same title bar, filled by the same content callback,
-//! so window code never asks where it is. On Windows the main window owns
-//! it: it stays above the main window and off the taskbar, and hides while
-//! Philoop is minimized. Elsewhere it is an ordinary top-level window.
-//! Where egui embeds viewports, a detached window stays in the workspace.
-//!
 //! The main window's keys reach [`Windows::keys`] through
 //! `raw_input_hook`, which a detached window's never pass. `show` reads
 //! those in the window's own pass instead: the window keys work there as
@@ -24,19 +11,14 @@ use eframe::egui::*;
 use egui_phosphor::regular as ph;
 use serde::{Deserialize, Serialize};
 
-/// The height of a title bar.
 pub(crate) const BAR: f32 = 26.;
-/// Edges this close snap together.
 const SNAP: f32 = 8.;
-/// The width of a minimized window.
 const MINI: f32 = 240.;
-/// How far in from the border an edge or a corner resizes.
 const EDGE: f32 = 5.;
 const CORNER: f32 = 10.;
 /// Seconds an OS window may take to reach a shape Philoop asked for
 /// before what it reports counts again.
 const SETTLE: f64 = 0.5;
-/// The longest side a saved detached window comes back with, in points.
 const LONGEST: f32 = 16384.;
 const UNIT: Rect = Rect {
     min: Pos2::ZERO,
@@ -48,7 +30,6 @@ const SHADOW: Shadow = Shadow {
     spread: 0,
     color: Color32::from_black_alpha(100),
 };
-/// The title bar, then each edge and each corner.
 const GRABS: [Grab; 9] = [
     Grab::Move,
     Grab::Size(-1, 0),
@@ -63,9 +44,7 @@ const GRABS: [Grab; 9] = [
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Win {
-    /// One instrument window per instrument track.
     Instrument(String),
-    /// One mixer effect's plugin window, by effect id.
     Effect(String),
 }
 
@@ -75,8 +54,6 @@ impl Win {
             Win::Instrument(name) | Win::Effect(name) => name,
         }
     }
-    /// Where the window first opens, as fractions of the workspace, which
-    /// starts right of the browser.
     fn home(&self) -> Rect {
         let [l, t, r, b] = match self {
             Win::Instrument(_) => [0.35, 0.13, 0.85, 0.6],
@@ -90,7 +67,6 @@ impl Win {
     fn layer(&self) -> LayerId {
         LayerId::new(Order::Middle, Id::new(("window", self)))
     }
-    /// The viewport of its own OS window, while detached.
     pub(crate) fn viewport(&self) -> ViewportId {
         ViewportId::from_hash_of(("philoop-window", self))
     }
@@ -102,7 +78,6 @@ impl Win {
             Win::Effect(name) => format!("{name} - Effect - Philoop"),
         }
     }
-    /// Its window menu.
     fn menu(&self) -> Id {
         Id::new(("window-menu", self))
     }
@@ -120,47 +95,26 @@ struct Place {
     win: Win,
     open: bool,
     state: State,
-    /// Where the window sits when neither minimized nor maximized, as
-    /// fractions of the workspace.
     rect: Rect,
-    /// What a minimized window restores to.
     restore: State,
-    /// The top-right corner of a minimized window the musician moved, as
-    /// fractions of the workspace.
     bar: Option<Pos2>,
-    /// Its own OS window, while detached. Its rects stand in for `rect`
-    /// and `bar`.
     detached: Option<Detached>,
 }
 
-/// A detached window's own OS window. Rects are on screen, in points as
-/// egui reports them.
 #[derive(Clone, Debug)]
 struct Detached {
-    /// Where it sits when neither minimized nor maximized.
     screen: Rect,
-    /// The top-right corner of its minimized title bar, when moved, or
-    /// minimized from maximized.
     bar: Option<Pos2>,
-    // The rest is not saved.
     /// The builder its OS window was made with. Egui moves or remakes a
     /// window whose builder changes, so this one stays.
     built: Option<ViewportBuilder>,
-    /// The main window's pass it last showed in.
     pass: Option<u64>,
-    /// The state its OS window was last shaped for and the extent asked
-    /// of it, and when, until the OS agrees.
     asked: Option<(State, Extent)>,
     since: Option<f64>,
-    /// Its OS window's rect, as last reported.
     live: Option<Rect>,
-    /// Its OS window has keyboard focus.
     focused: bool,
-    /// The main window owns its OS window.
     owned: bool,
-    /// The OS moved or resized it this frame. It is saved once it rests.
     moving: bool,
-    /// Egui embeds it in the main window, so it shows in the workspace.
     embedded: bool,
 }
 
@@ -182,16 +136,12 @@ impl Detached {
     }
 }
 
-/// Where a detached window's OS window is, or that it is maximized.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Extent {
     At(Rect),
-    /// Filling its monitor but the taskbar, as the OS maximizes.
     Maximized,
 }
 
-/// Where a detached window's state puts its OS window. Minimized, it is a
-/// title bar under the window's top-right corner.
 fn extent(state: State, d: &Detached) -> Extent {
     match state {
         State::Normal => Extent::At(d.screen),
@@ -209,7 +159,6 @@ fn extent(state: State, d: &Detached) -> Extent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Grab {
     Move,
-    /// An edge or a corner, by direction from the center.
     Size(i8, i8),
 }
 
@@ -221,34 +170,22 @@ struct Gesture {
     press: Pos2,
 }
 
-/// What happened to the windows this frame.
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub focused: Option<Win>,
-    /// A window whose menu arrow was clicked, and the arrow, in the
-    /// window's own viewport. Its menu opens under the arrow, filled by
-    /// [`TitleBar::menu`].
     pub menu: Option<(Win, Rect)>,
-    /// The layout changed and is worth saving.
     pub changed: bool,
-    /// Keys typed into detached windows that are not window keys, in
-    /// order, for the caller's global shortcuts. The main window's stay in
-    /// its own input.
     pub keys: Vec<Event>,
-    /// Files dropped on a window this frame.
     pub dropped: Vec<Dropped>,
 }
 
-/// Files dropped on a window.
 #[derive(Clone, Debug)]
 pub struct Dropped {
     pub win: Win,
     pub files: Vec<DroppedFile>,
-    /// Where they landed, as the window's body is drawn, when known.
     pub at: Option<Pos2>,
 }
 
-/// The tool icons after a window's menu arrow, its title and its menu.
 pub struct TitleBar {
     ui: Ui,
     x: f32,
@@ -257,16 +194,13 @@ pub struct TitleBar {
     title: String,
     focused: bool,
     minimized: bool,
-    /// The menu arrow, while the window menu is open.
     menu: Option<Response>,
     popup: Id,
     detached: Option<bool>,
-    /// The musician checked or unchecked Detached.
     toggled: bool,
 }
 
 impl TitleBar {
-    /// The same tools and menu in a fixed pane. Leave space for tabs on the left.
     pub(crate) fn pane(
         parent: &mut Ui,
         name: &str,
@@ -317,11 +251,9 @@ impl TitleBar {
         }
     }
 
-    /// The title with its context, as "Piano roll - Keys › Chord".
     pub fn title(&mut self, title: impl Into<String>) {
         self.title = title.into();
     }
-    /// A tool icon after the earlier ones. A minimized window shows none.
     pub fn tool(&mut self, glyph: &str, tip: &str, active: bool) -> Response {
         let at = pos2(self.x + 11., self.ui.max_rect().center().y);
         let r = Rect::from_center_size(at, vec2(22., 20.));
@@ -331,7 +263,6 @@ impl TitleBar {
             return self.ui.interact(Rect::NOTHING, id, Sense::hover());
         }
         self.x += 24.;
-        // Drags too, so they never move the window.
         let response = self
             .ui
             .interact(r, id, Sense::CLICK | Sense::DRAG)
@@ -351,7 +282,6 @@ impl TitleBar {
         );
         response
     }
-    /// A title bar widget such as a note color swatch. Minimized windows skip it.
     pub fn custom<R>(&mut self, width: f32, add: impl FnOnce(&mut Ui, Rect) -> R) -> Option<R> {
         let r = Rect::from_min_size(
             pos2(self.x, self.ui.max_rect().center().y - 10.),
@@ -370,9 +300,6 @@ impl TitleBar {
     pub fn minimized(&self) -> bool {
         self.minimized
     }
-    /// Fills the window menu under its arrow while it is open, in the
-    /// window's own viewport, and ends it with FL's Detached checkbox. A
-    /// window whose content adds nothing gets the checkbox alone.
     pub fn menu<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
         let arrow = self.menu.take()?;
         let detached = self.detached;
@@ -383,7 +310,6 @@ impl TitleBar {
             &arrow,
             PopupCloseBehavior::CloseOnClick,
             |ui| {
-                // FL's menus have short rows, as the main menu's.
                 let s = ui.spacing_mut();
                 s.interact_size.y = 22.;
                 s.item_spacing.y = 0.;
@@ -405,30 +331,20 @@ impl TitleBar {
     }
 }
 
-/// The plugin windows, back to front, and how each sits in the workspace
-/// or on screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "Layout", into = "Layout")]
 pub struct Windows {
     list: Vec<Place>,
     blurred: bool,
-    /// While a dialog is open the windows ignore keys and the pointer.
     pub paused: bool,
     space: Rect,
     gesture: Option<Gesture>,
     dirty: bool,
-    /// The main window's inner top-left on screen, which takes the
-    /// workspace's points to the screen's.
     origin: Vec2,
-    /// Egui embeds viewports, so detached windows show in the workspace.
     embed: bool,
-    /// The monitors' rects on screen, as last asked.
     screens: Vec<Rect>,
-    /// The OS window of Philoop's with keyboard focus, if one has it.
     os: Option<ViewportId>,
-    /// The focused window when the OS last agreed.
     synced: Option<Win>,
-    /// The main window's title, which tells it from the others.
     title: String,
 }
 
@@ -461,13 +377,11 @@ impl Windows {
     fn place_mut(&mut self, win: &Win) -> Option<&mut Place> {
         self.list.iter_mut().find(|p| p.win == *win)
     }
-    /// Whether egui shows the window in its own OS window.
     fn floats(&self, p: &Place) -> bool {
         p.detached
             .as_ref()
             .is_some_and(|d| !self.embed && !d.embedded)
     }
-    /// The open windows in the workspace, back to front.
     fn in_workspace(&self) -> Vec<Win> {
         self.list
             .iter()
@@ -475,7 +389,6 @@ impl Windows {
             .map(|p| p.win.clone())
             .collect()
     }
-    /// The open windows in their own OS windows, back to front.
     fn floating(&self) -> Vec<Win> {
         self.list
             .iter()
@@ -487,8 +400,6 @@ impl Windows {
     pub fn is_visible(&self, win: &Win) -> bool {
         self.place(win).is_some_and(|p| p.open)
     }
-    /// The open window in the workspace at a point, as drawn last, for
-    /// what the browser drops there.
     pub fn at(&self, ctx: &Context, pos: Pos2) -> Option<Win> {
         let layer = ctx.layer_id_at(pos)?;
         self.list
@@ -506,14 +417,12 @@ impl Windows {
             self.front()
         }
     }
-    /// A click on a pane can take keyboard focus without changing plugin order.
     pub fn front(&self) -> Option<&Win> {
         self.list.iter().rev().find(|p| p.open).map(|p| &p.win)
     }
     pub fn state(&self, win: &Win) -> Option<State> {
         self.place(win).map(|p| p.state)
     }
-    /// The instrument windows known, open or not.
     pub fn instruments(&self) -> Vec<Win> {
         self.list
             .iter()
@@ -521,7 +430,6 @@ impl Windows {
             .map(|p| p.win.clone())
             .collect()
     }
-    /// The floating mixer effect windows known, open or not.
     pub fn effects(&self) -> Vec<Win> {
         self.list
             .iter()
@@ -529,13 +437,9 @@ impl Windows {
             .map(|p| p.win.clone())
             .collect()
     }
-    /// Whether the window has its own OS window, as FL's Detached.
     pub fn is_detached(&self, win: &Win) -> bool {
         self.place(win).is_some_and(|p| p.detached.is_some())
     }
-    /// Where the window shows in the workspace last drawn, open or not. A
-    /// window in its own OS window gives that window's rect, from the main
-    /// window's top-left.
     pub fn rect(&self, win: &Win) -> Option<Rect> {
         let p = self.place(win)?;
         let space = self.space;
@@ -563,15 +467,12 @@ impl Windows {
             }
         })
     }
-    /// A window's rect in the workspace when neither minimized nor
-    /// maximized, before it is fitted in.
     fn normal(&self, p: &Place) -> Rect {
         match &p.detached {
             Some(d) => d.screen.translate(-self.origin),
             None => px(p.rect, self.space),
         }
     }
-    /// The top-right corner of a minimized window's bar, if it was moved.
     fn corner(&self, p: &Place) -> Option<Pos2> {
         match &p.detached {
             Some(d) => d.bar.map(|bar| bar - self.origin),
@@ -579,10 +480,8 @@ impl Windows {
         }
     }
 
-    /// Shows a window in front with focus, as it was when it closed.
     pub fn open(&mut self, win: &Win) {
         if self.index(win).is_none() {
-            // Instrument and effect windows cascade, like FL's plugin windows.
             let n = self.list.len();
             let step = 0.02 * (n % 8) as f32;
             self.list.push(Place {
@@ -601,8 +500,6 @@ impl Windows {
         }
         self.raise(win);
     }
-    /// Hides a window. It keeps its place and state for next time, and a
-    /// detached one its own OS window.
     pub fn close(&mut self, win: &Win) {
         if let Some(p) = self.list.iter_mut().find(|p| p.win == *win) {
             self.dirty |= p.open;
@@ -619,7 +516,6 @@ impl Windows {
         }
         self.gesture = None;
     }
-    /// Brings a window to the front, which gives an open one focus.
     pub fn raise(&mut self, win: &Win) {
         self.blurred = false;
         if let Some(i) = self.index(win).filter(|i| i + 1 < self.list.len()) {
@@ -628,13 +524,11 @@ impl Windows {
             self.dirty = true;
         }
     }
-    /// Minimizes a window to its title bar, or restores a minimized one.
     pub fn minimize(&mut self, win: &Win) {
         let Some(p) = self.place_mut(win) else {
             return;
         };
         if p.state == State::Minimized {
-            // A bar moved while minimized takes the window's corner along.
             if p.restore == State::Normal {
                 match &mut p.detached {
                     Some(d) => {
@@ -654,8 +548,6 @@ impl Windows {
                 d.bar = None;
             }
         } else {
-            // Minimized from maximized on a monitor, its bar stays at the
-            // monitor's top-right.
             if let Some(d) = &mut p.detached {
                 d.bar = d
                     .live
@@ -669,10 +561,6 @@ impl Windows {
         self.open(win);
         self.dirty = true;
     }
-    /// Gives a window its own OS window where it shows on screen, as FL's
-    /// Detached, for the musician to move to any monitor. A minimized one
-    /// stays a title bar there, and a maximized one keeps its size. Needs
-    /// the workspace drawn once.
     pub fn detach(&mut self, win: &Win) {
         let (space, origin) = (self.space, self.origin);
         if self.is_detached(win) || !space.is_positive() {
@@ -690,7 +578,6 @@ impl Windows {
                 p.state = State::Normal;
                 shows
             }
-            // It restores with its top-right corner at the bar's.
             State::Minimized => {
                 let normal = fit(px(p.rect, space), win.min_size(), space);
                 normal.translate(shows.right_top() - normal.right_top())
@@ -703,8 +590,6 @@ impl Windows {
         }
         self.dirty = true;
     }
-    /// Puts a detached window back in the workspace where its OS window is
-    /// on screen, moved inside the workspace. Only the OS can maximize a plugin.
     pub fn attach(&mut self, win: &Win) {
         let (space, origin) = (self.space, self.origin);
         let Some(p) = self.list.iter_mut().find(|p| p.win == *win) else {
@@ -738,7 +623,6 @@ impl Windows {
             self.detach(win)
         }
     }
-    /// Removes an instrument or effect window, as when it is deleted.
     pub fn forget(&mut self, win: &Win) {
         if let Some(i) = self.index(win) {
             self.close(win);
@@ -746,7 +630,6 @@ impl Windows {
             self.dirty = true;
         }
     }
-    /// F12 closes floating plugins. Text fields and dialogs keep their keys.
     pub fn keys(&mut self, ctx: &Context, input: &mut RawInput) {
         if self.paused || ctx.wants_keyboard_input() {
             return;
@@ -762,10 +645,7 @@ impl Windows {
             _ => true,
         });
     }
-    /// Whether the key is a window key, and if `act`, what it does.
     fn key(&mut self, key: Key, act: bool) -> bool {
-        // Outside text fields, keep Tab from moving focus to an arbitrary
-        // egui widget and swallowing subsequent transport and pane keys.
         if key == Key::Tab {
             return true;
         }
@@ -778,9 +658,6 @@ impl Windows {
         true
     }
 
-    /// Draws the open plugins over the panes in the workspace, back to
-    /// front, and the detached ones in their own OS windows. `content`
-    /// sets each window's title, tools and menu and fills its body.
     pub fn show(
         &mut self,
         ctx: &Context,
@@ -799,8 +676,6 @@ impl Windows {
         self.embed = ctx.embed_viewports();
         let typing = main.focused == Some(true);
         let away = main.focused == Some(false);
-        // Back in the main window from a detached one, the window on top
-        // there has focus.
         if typing
             && self.os.is_some_and(|os| os != ViewportId::ROOT)
             && self
@@ -851,8 +726,6 @@ impl Windows {
             }
         }
         self.follow(ctx, typing);
-        // A window menu closes with its window, and when the musician goes
-        // to another OS window, whose clicks it never sees.
         let left = |p: &Place| match &p.detached {
             Some(d) if self.floats(p) => !d.focused,
             _ => away,
@@ -871,7 +744,6 @@ impl Windows {
         shown
     }
 
-    /// A press anywhere in a window raises it, as egui raises its area.
     fn press(&mut self, ctx: &Context) {
         if !ctx.input(|i| i.pointer.any_pressed()) {
             return;
@@ -909,8 +781,6 @@ impl Windows {
         }
     }
 
-    /// Applies what the pointer did to a window's frame as drawn last. The
-    /// OS moves and resizes a detached window's own OS window.
     fn handle(&mut self, ctx: &Context, win: &Win, shown: &mut Shown) {
         let id = win.layer().id;
         let clicked = |part: &str| ctx.read_response(id.with(part)).filter(Response::clicked);
@@ -932,7 +802,6 @@ impl Windows {
         }
         let state = self.state(win);
         if self.place(win).is_some_and(|p| self.floats(p)) {
-            // The OS takes over from the press, across monitors too.
             for grab in GRABS {
                 if !read(grab).is_some_and(|r| r.drag_started()) {
                     continue;
@@ -960,7 +829,7 @@ impl Windows {
             let Some(response) = read(grab) else {
                 continue;
             };
-            // The OS can maximize a detached plugin during a drag.
+            // EXTERNAL: The OS can maximize a detached plugin during a drag.
             let allowed = match grab {
                 Grab::Move => state != Some(State::Maximized),
                 Grab::Size(..) => state == Some(State::Normal),
@@ -978,7 +847,6 @@ impl Windows {
                     .gesture
                     .as_ref()
                     .is_some_and(|g| g.win == *win && g.grab == grab);
-            // The release lands where the pointer was let go.
             if let (true, Some(to)) = (mine && (response.dragged() || response.drag_stopped()), to)
             {
                 self.drag(to, alt);
@@ -994,7 +862,6 @@ impl Windows {
         }
     }
 
-    /// Files dropped on a window in the workspace.
     fn drops(&self, ctx: &Context, shown: &mut Shown) {
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         if files.is_empty() {
@@ -1015,8 +882,6 @@ impl Windows {
         }
     }
 
-    /// Moves or resizes the window being dragged so it follows the
-    /// pointer. Its edges snap unless Alt is held.
     fn drag(&mut self, to: Pos2, alt: bool) {
         let Some(g) = self.gesture.clone() else {
             return;
@@ -1060,8 +925,6 @@ impl Windows {
             Grab::Size(sx, sy) => {
                 let min = g.win.min_size();
                 let mut r = g.from;
-                // Each edge in hand follows the pointer and snaps, then
-                // holds the minimum size inside the workspace.
                 match sx {
                     -1 => r.min.x += d.x,
                     1 => r.max.x += d.x,
@@ -1104,8 +967,6 @@ impl Windows {
         }
     }
 
-    /// Shows a detached window in its own OS window, an immediate
-    /// viewport, and takes what the musician did there.
     fn float(
         &mut self,
         ctx: &Context,
@@ -1114,7 +975,7 @@ impl Windows {
         shown: &mut Shown,
     ) {
         let pass = ctx.cumulative_pass_nr();
-        // Egui closes a viewport left out of a pass, so this one is new.
+        // EXTERNAL: Egui closes a viewport left out of a pass, so this one is new.
         if self
             .place(win)
             .and_then(|p| p.detached.as_ref())
@@ -1131,7 +992,6 @@ impl Windows {
         };
         ctx.show_viewport_immediate(win.viewport(), builder, |ctx, class| {
             if class == ViewportClass::Embedded {
-                // No OS windows here, so it shows in the workspace.
                 if let Some(d) = self.place_mut(win).and_then(|p| p.detached.as_mut()) {
                     d.embedded = true;
                 }
@@ -1142,9 +1002,6 @@ impl Windows {
         });
     }
 
-    /// Readies a detached window's new OS window: back over the workspace
-    /// if no monitor shows it now, as when one was unplugged, and built for
-    /// its state.
     fn make(&mut self, ctx: &Context, win: &Win) {
         if let Some(screens) = monitors(ctx.zoom_factor()) {
             self.screens = screens;
@@ -1192,8 +1049,6 @@ impl Windows {
         d.moving = false;
     }
 
-    /// A detached window's own pass, in its viewport: follows its OS
-    /// window, takes its keys, clicks and drops, and draws it.
     fn pass(
         &mut self,
         ctx: &Context,
@@ -1214,7 +1069,6 @@ impl Windows {
         {
             d.owned = own(&win.os_title(), main);
         }
-        // As Alt+F4 there.
         if info.close_requested() {
             self.close(win);
         }
@@ -1251,10 +1105,6 @@ impl Windows {
         }
     }
 
-    /// Follows what the OS did to a detached window: the musician moved,
-    /// resized, maximized, restored or focused it. Right after Philoop
-    /// reshaped it, waits a moment for the OS to agree, and a state
-    /// Philoop changed since is on its way, so the OS's does not count.
     fn track(&mut self, ctx: &Context, win: &Win, info: &ViewportInfo, now: f64) {
         let Some(p) = self.list.iter_mut().find(|p| p.win == *win) else {
             return;
@@ -1284,8 +1134,8 @@ impl Windows {
             if d.since.is_none() && p.state == shaped {
                 let before = (d.screen, d.bar, p.state);
                 if maximized != (shaped == State::Maximized) {
-                    // The OS maximized or restored it, as Windows does for
-                    // Win+Up and Win+Down.
+                    // EXTERNAL: The OS maximized or restored it, as Windows does for
+                    //   Win+Up and Win+Down.
                     p.state = if maximized {
                         State::Maximized
                     } else {
@@ -1295,8 +1145,6 @@ impl Windows {
                 if let Some(live) = live.filter(|_| !maximized) {
                     match (p.state, p.restore) {
                         (State::Normal, _) => d.screen = live,
-                        // A bar moved while minimized takes the window's
-                        // corner along.
                         (State::Minimized, State::Normal) => {
                             d.screen = d.screen.translate(live.right_top() - d.screen.right_top())
                         }
@@ -1365,8 +1213,6 @@ impl Windows {
         }
     }
 
-    /// Asks a detached window's OS window for the shape its state gives
-    /// it, once that changed.
     fn reshape(&mut self, ctx: &Context, win: &Win, now: f64) {
         let Some(p) = self.place_mut(win) else {
             return;
@@ -1385,7 +1231,6 @@ impl Windows {
                 if matches!(d.asked, Some((_, Extent::Maximized))) {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
                 }
-                // A title bar alone is smaller than the window may be.
                 let min = if state == State::Minimized {
                     vec2(MINI, BAR)
                 } else {
@@ -1404,9 +1249,6 @@ impl Windows {
         d.since = Some(now);
     }
 
-    /// Gives keyboard focus to the focused window's OS window when a key,
-    /// a click or the caller moved focus there from the OS window the
-    /// musician is in. Philoop never takes focus from another program.
     fn follow(&mut self, ctx: &Context, typing: bool) {
         let os = if typing {
             Some(ViewportId::ROOT)
@@ -1434,8 +1276,6 @@ impl Windows {
         self.os = os;
     }
 
-    /// Draws a window at `r`, clipped to `space`, and fills it. True when
-    /// the musician checked or unchecked Detached in its menu.
     fn draw(
         &self,
         ctx: &Context,
@@ -1545,7 +1385,6 @@ impl Windows {
                 let mut inner = ui.new_child(inner);
                 inner.set_clip_rect(body.intersect(space));
                 content(win, &mut inner, &mut title);
-                // The menu has Detached even when the content adds nothing.
                 title.menu(|_| ());
                 toggled = title.toggled;
                 let text = Rect::from_min_max(
@@ -1578,8 +1417,6 @@ impl Windows {
     }
 }
 
-/// Sets where a window sits when neither minimized nor maximized, from
-/// its rect in the workspace.
 fn set_normal(p: &mut Place, r: Rect, space: Rect, origin: Vec2) {
     match &mut p.detached {
         Some(d) => d.screen = r.translate(origin),
@@ -1587,19 +1424,15 @@ fn set_normal(p: &mut Place, r: Rect, space: Rect, origin: Vec2) {
     }
 }
 
-/// FL's Detached checkbox, which ends every window menu.
 fn detached_check(ui: &mut Ui, on: bool) -> Response {
     let mut on = on;
     let response = ui.checkbox(&mut on, "Detached");
-    // Where tests find it.
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(Id::new("detached-item"), response.rect));
     response
 }
 
-/// A title bar button. It takes drags as well, so they never move the
-/// window.
 fn chrome(ui: &Ui, r: Rect, id: Id, tip: &str) -> Response {
     let response = ui
         .interact(r, id, Sense::CLICK | Sense::DRAG)
@@ -1646,7 +1479,6 @@ fn grip(ui: &Ui, r: Rect, id: Id, grab: Grab) {
     }
 }
 
-/// The OS's resize from an edge or a corner, by direction from the center.
 fn direction(sx: i8, sy: i8) -> ResizeDirection {
     match (sx, sy) {
         (-1, 0) => ResizeDirection::West,
@@ -1660,8 +1492,6 @@ fn direction(sx: i8, sy: i8) -> ResizeDirection {
     }
 }
 
-/// The lines an edge snaps to: the workspace's edges and those of other
-/// windows level with `r`, vertical lines first.
 fn lines(r: Rect, others: &[Rect], space: Rect) -> [Vec<f32>; 2] {
     let mut lines = [
         vec![space.left(), space.right()],
@@ -1678,7 +1508,6 @@ fn lines(r: Rect, others: &[Rect], space: Rect) -> [Vec<f32>; 2] {
     lines
 }
 
-/// The shortest pull, up to SNAP, that lands one of `edges` on a line.
 fn pull(edges: &[f32], lines: &[f32]) -> f32 {
     let mut best = (SNAP, 0.);
     for e in edges {
@@ -1691,18 +1520,15 @@ fn pull(edges: &[f32], lines: &[f32]) -> f32 {
     best.1
 }
 
-/// `r` moved, and shrunk if need be, to lie in `space`.
 fn inside(r: Rect, space: Rect) -> Rect {
     let size = r.size().min(space.size());
     Rect::from_min_size(r.min.min(space.max - size).max(space.min), size)
 }
 
-/// `r` at least `min` in size, inside `space`.
 fn fit(r: Rect, min: Vec2, space: Rect) -> Rect {
     inside(Rect::from_min_size(r.min, r.size().max(min)), space)
 }
 
-/// Whether two rects on screen agree, but for rounding to pixels.
 fn near(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() < 2. && (a.max - b.max).length() < 2.
 }
@@ -1733,7 +1559,6 @@ fn own(title: &str, main: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumThreadWindows, GetWindowTextLengthW, GetWindowTextW, SetWindowLongPtrW, GWLP_HWNDPARENT,
     };
-    /// Each title sought, and the window found with it.
     type Search = [(Vec<u16>, HWND); 2];
     extern "system" fn each(hwnd: HWND, search: LPARAM) -> BOOL {
         // SAFETY: `own` passes its search, which outlives the enumeration.
@@ -1744,7 +1569,7 @@ fn own(title: &str, main: &str) -> bool {
             if found.is_null() && title.len() == len {
                 let mut text = vec![0u16; len + 1];
                 // SAFETY: writes at most `text.len()` characters, the
-                // terminating null included.
+                //   terminating null included.
                 let n = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
                 if text[..n.max(0) as usize] == title[..] {
                     *found = hwnd;
@@ -1759,7 +1584,7 @@ fn own(title: &str, main: &str) -> bool {
         (wide(main), std::ptr::null_mut()),
     ];
     // SAFETY: the callback reads titles and writes only to `search`, which
-    // lives through the call.
+    //   lives through the call.
     unsafe {
         EnumThreadWindows(
             GetCurrentThreadId(),
@@ -1772,19 +1597,16 @@ fn own(title: &str, main: &str) -> bool {
         return false;
     }
     // SAFETY: both are live top-level windows of this thread. On a
-    // top-level window GWLP_HWNDPARENT sets the owner.
+    //   top-level window GWLP_HWNDPARENT sets the owner.
     unsafe { SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as _) };
     true
 }
 
-/// Elsewhere, and in tests, a detached window is an ordinary top-level
-/// window.
 #[cfg(not(all(windows, not(test))))]
 fn own(_: &str, _: &str) -> bool {
     true
 }
 
-/// Each monitor's rect on screen, in points as egui counts them there.
 #[cfg(all(windows, not(test)))]
 fn monitors(zoom: f32) -> Option<Vec<Rect>> {
     use windows_sys::core::BOOL;
@@ -1795,7 +1617,7 @@ fn monitors(zoom: f32) -> Option<Vec<Rect>> {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> BOOL {
         // SAFETY: `monitors` passes its list, which outlives the
-        // enumeration.
+        //   enumeration.
         let found = unsafe { &mut *(found as *mut Vec<(RECT, u32)>) };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -1803,7 +1625,7 @@ fn monitors(zoom: f32) -> Option<Vec<Rect>> {
         };
         let (mut dpi, mut _y) = (96, 96);
         // SAFETY: both write only to what they are given. A failed DPI
-        // leaves 96.
+        //   leaves 96.
         if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
             unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
             found.push((info.rcMonitor, dpi));
@@ -1812,7 +1634,7 @@ fn monitors(zoom: f32) -> Option<Vec<Rect>> {
     }
     let mut found: Vec<(RECT, u32)> = vec![];
     // SAFETY: the callback writes only to `found`, which lives through the
-    // call.
+    //   call.
     unsafe {
         EnumDisplayMonitors(
             std::ptr::null_mut(),
@@ -1834,16 +1656,11 @@ fn monitors(zoom: f32) -> Option<Vec<Rect>> {
     (!rects.is_empty()).then_some(rects)
 }
 
-/// Where Philoop cannot ask, and in tests, which set the monitors, no
-/// window counts as off screen.
 #[cfg(not(all(windows, not(test))))]
 fn monitors(_: f32) -> Option<Vec<Rect>> {
     None
 }
 
-/// The saved layout: each window back to front, whether it is open, its
-/// state and its rect as fractions of the workspace, and a detached
-/// window's place on screen.
 #[derive(Serialize, Deserialize)]
 struct Layout {
     windows: Vec<Saved>,
@@ -1854,18 +1671,13 @@ struct Saved {
     win: Win,
     open: bool,
     state: State,
-    /// Left, top, right and bottom.
     rect: [f32; 4],
     restore: State,
     bar: Option<[f32; 2]>,
-    /// Its own OS window, while detached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detached: Option<Screen>,
 }
 
-/// A detached window on screen, in points: its rect when neither minimized
-/// nor maximized, left, top, right and bottom, and the top-right corner of
-/// its minimized bar if moved.
 #[derive(Serialize, Deserialize)]
 struct Screen {
     rect: [f32; 4],
@@ -1900,7 +1712,6 @@ impl From<Windows> for Layout {
 }
 
 impl From<Layout> for Windows {
-    /// Clamp saved sizes and ignore duplicate plugin windows.
     fn from(layout: Layout) -> Self {
         let clamp = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
         let mut windows = Self::default();
@@ -1914,8 +1725,6 @@ impl From<Layout> for Windows {
             } else {
                 s.win.home()
             };
-            // A detached window needs a whole rect. Monitors decide where
-            // it may be, when it shows.
             let detached = s.detached.and_then(|d| {
                 let [l, t, r, b] = d.rect;
                 let point =

@@ -331,8 +331,6 @@ fn need(job: &Job, keys: &Value, base: Option<&Baseline>) -> Result<Map> {
                 if partial {
                     let look = num(&caps["lookahead"]);
                     if block > 0 {
-                        // After the first changed frame no later baseline state
-                        // is safe. Advance once through the last needed block.
                         let a = num(&row["resume"]["frame"]);
                         let b = work.last().unwrap()[1]
                             .div_ceil(block)
