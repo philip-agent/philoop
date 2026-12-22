@@ -1,23 +1,23 @@
 # Philoop’s philosophy
 
-The output of Philoop is a musical project. The rendered waveform is one expression of that project.
+Philoop’s output is an editable musical project. A render is one way it can sound.
 
-Music expresses human intention. A musician may begin with a rough idea, hear something unexpected, change direction and discover what they wanted by taking something away. The first prompt is one moment in that process. The musician needs to be able to keep a surprising detail, change the rest and follow the idea wherever it leads.
+Music expresses human intention. A musician may only discover what they want after hearing the first draft. They might keep one unexpected detail, strip everything else away and take the song in a new direction.
 
-An agent should be free to invent synthesis techniques, write custom processors and build arrangements that would take months to produce by hand. The musician should be able to explore those choices at whatever depth interests them. They can understand how a sound works by examining the project and hearing its parts, without access to the model’s private reasoning.
+An agent should be free to invent synthesis techniques, write custom processors and build arrangements that would take months by hand. The musician chooses how deep to go. They can edit every detail or direct the entire session by listening.
 
 ## Five principles
 
-- Inspectability — Every instrument, layer, effect, automation and routing decision can be examined.
-- Manipulability — Anything the agent creates can be independently modified by the human.
-- Explainability — The agent can explain how a sound was achieved and demonstrate the contribution of individual decisions.
-- Reversibility — Creative experimentation never destroys previous possibilities.
-- Learnability — Musicians learn to hear what makes a difference and give more precise creative direction.
+- **Inspectability** — The musician can examine every instrument, layer, effect, automation curve and routing decision.
+- **Manipulability** — The musician can change any part of the agent’s work independently.
+- **Explainability** — The agent can explain how it made a sound and let the musician hear what each choice contributes.
+- **Reversibility** — The musician can try alternatives without losing earlier choices.
+- **Learnability** — Musicians learn to hear what makes a difference and ask for it more precisely.
 
 ## Learning by listening
 
-Suppose a musician asks why the chorus feels wider. If the project uses doubled vocals panned left and right, an agent should be able to point to the takes and prepare two previews of the same chorus, one with the doubles and one without. Everything else stays the same. The musician can hear how much the doubles contribute, try a narrower pan and return to the original mix.
+“Why does the chorus sound wider?”
 
-A faithful remake gives a musician a chance to study a technique they recognize by ear. What they hear can turn “make the chorus bigger” into a more precise prompt for their own song. “Keep the voice close and alone until the last line. Then bring in the doubles wide on either side.”
+In a faithful remake, the agent points out two vocal doubles panned left and right. It plays the same chorus with and without the doubles, keeping everything else fixed. The musician tries a narrower pan, then restores the original mix.
 
-The musician can make those edits by hand if they want. They can also direct the entire session by listening, deciding what to keep and telling the agent what to try next.
+Now the musician can take what they heard into their own song. “Make the chorus bigger” becomes “Keep the voice close and alone until the last line. Then bring in the doubles wide on either side.”
