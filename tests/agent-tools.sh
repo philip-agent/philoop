@@ -25,7 +25,7 @@ done
 scratch=$(fresh) || { echo 'agent tools: could not make a scratch folder' >&2; exit 1; }
 
 # The guard, run the way .claude/settings.json and .codex/hooks.json run it.
-guard() { git -c "alias.philoop-guard=!awk -f tools/guard.awk" philoop-guard; }
+guard() { git -c "alias.philoop-guard=!awk -f hooks/guard.awk" philoop-guard; }
 # A request for one shell command, escaped as JSON by awk: bash 3.2 on macOS
 # doesn't double backslashes in ${s//\\/\\\\}.
 request() {
@@ -307,8 +307,9 @@ if ! windows; then
     unset CARGO_BUILD_TARGET
     dev=$scratch/dev-window
     mkdir -p "$scratch/release" "$dev/idle" "$dev/busy" "$dev/fresh" "$dev/extra" "$dev/home" "$dev/listed" "$scratch/elsewhere"
+    # The desktop and helpers must launch even if xtask was never built.
     programs=$(CARGO_TARGET_DIR=$scratch cargo metadata --no-deps --locked --format-version 1 |
-        grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed 's/.*"name":"\([^"]*\)".*/\1/')
+        grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed 's/.*"name":"\([^"]*\)".*/\1/' | grep -vx xtask)
     for program in $programs; do printf '#!/bin/sh\n' > "$scratch/release/$program"; done
     # The window writes where it started, its process group, its home and
     # its playback helper, a line each, and exits.
@@ -375,11 +376,13 @@ if ! windows; then
     [ "$home" = "$scratch/home" ] || fail "the window got PHILOOP_HOME $home"
     [ "$output" = "$copy/philoop-output" ] || fail "the window got PHILOOP_OUTPUT $output"
     [ -n "$group" ] && [ "$group" != "$(ps -o pgid= -p $$ | tr -d ' ')" ] || fail 'the window shares the agent task'"'"'s process group'
-    # A second window opened at once gets a copy of its own.
+    # A second window opened at once gets a copy of its own, without xtask.
+    cp "$scratch/release/$helper" "$scratch/release/xtask"
     CARGO_TARGET_DIR=$scratch tools/dev-window.sh -PhiloopHome "$scratch/second" >/dev/null || fail 'the second dev-window.sh failed'
     second=
     waitfor "$scratch/second.started" 10 && IFS= read -r second < "$scratch/second.started" || fail 'the second window did not start'
     [ "${second%/philoop}" != "$copy" ] || fail 'two windows share one copy'
+    [ ! -e "$(dirname "$second")/xtask" ] || fail 'dev-window.sh copied xtask'
     # Built for a given target, the programs come from that target's folder.
     mkdir -p "$scratch/some-target"
     cp -Rp "$scratch/release" "$scratch/some-target/release"

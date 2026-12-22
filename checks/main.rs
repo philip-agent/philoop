@@ -1,0 +1,66 @@
+//! cargo xtask audit checks repository policy. cargo xtask check also builds and tests.
+mod architecture;
+mod dependencies;
+mod repository;
+
+use anyhow::{bail, ensure, Context, Result};
+use std::{env, path::Path, process::Command};
+
+fn capture(program: &str, args: &[&str]) -> Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("start {program}"))?;
+    ensure!(
+        output.status.success(),
+        "{program} {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn cargo(args: &[&str]) -> Result<()> {
+    println!("cargo {}", args.join(" "));
+    let status = Command::new("cargo").args(args).status()?;
+    ensure!(status.success(), "cargo {} failed", args[0]);
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
+    let args: Vec<_> = env::args().skip(1).collect();
+    let full = match args.as_slice() {
+        [cmd] if cmd == "headless" => return architecture::headless(),
+        [cmd] if cmd == "audit" => false,
+        [cmd] if cmd == "check" => true,
+        _ => bail!(
+            "Use cargo xtask check (full), audit (repository) or headless (agent dependencies)"
+        ),
+    };
+    repository::check()?;
+    dependencies::check()?;
+    architecture::headless()?;
+    if full {
+        cargo(&["fmt", "--all", "--check"])?;
+        cargo(&[
+            "clippy",
+            "--workspace",
+            "--locked",
+            "--release",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ])?;
+        cargo(&["build", "--workspace", "--locked", "--release", "--bins"])?;
+        cargo(&[
+            "test",
+            "--workspace",
+            "--locked",
+            "--release",
+            "--no-fail-fast",
+        ])?;
+    }
+    Ok(())
+}

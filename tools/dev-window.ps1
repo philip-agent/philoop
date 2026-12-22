@@ -17,7 +17,8 @@ $Release = if ($env:CARGO_BUILD_TARGET) {
 } else {
     Join-Path $Metadata.target_directory 'release'
 }
-$Programs = @($Metadata.packages.targets | Where-Object { $_.kind -contains 'bin' } | ForEach-Object { "$($_.name).exe" })
+# Copy only runtime programs. The xtask binary runs repository checks.
+$Programs = @($Metadata.packages.targets | Where-Object { $_.kind -contains 'bin' -and $_.name -cne 'xtask' } | ForEach-Object { "$($_.name).exe" })
 foreach ($Program in $Programs) {
     if (!(Test-Path -LiteralPath (Join-Path $Release $Program) -PathType Leaf)) {
         throw "Missing $(Join-Path $Release $Program). Build first with cargo build --workspace --release --locked."

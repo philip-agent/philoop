@@ -1,5 +1,5 @@
 # PreToolUse hook for Claude Code and Codex on every platform. Both run it
-# through git, as `git -c "alias.philoop-guard=!awk -f tools/guard.awk"
+# through git, as `git -c "alias.philoop-guard=!awk -f hooks/guard.awk"
 # philoop-guard`, so it needs only the awk that comes with Git for Windows and
 # with macOS and Linux. It refuses shell commands that stop or close processes
 # found by name, path, window title or command line. Every worktree runs the

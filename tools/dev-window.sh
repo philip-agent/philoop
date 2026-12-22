@@ -18,10 +18,10 @@ if [ "$#" -gt 0 ]; then
     case $2 in /*) home=$2 ;; *) home=$PWD/$2 ;; esac
 fi
 repo=$(cd "$here/.." && pwd -P)
-# Cargo's target folder and the workspace's programs, as dev-window.ps1 reads them.
+# Copy only runtime programs. The xtask binary runs repository checks.
 metadata=$(cd "$repo" && cargo metadata --no-deps --locked --format-version 1)
 target=$(printf '%s\n' "$metadata" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-programs=$(printf '%s\n' "$metadata" | grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed 's/.*"name":"\([^"]*\)".*/\1/')
+programs=$(printf '%s\n' "$metadata" | grep -o '{[^{}]*"kind":\["bin"\][^{}]*}' | sed -e 's/.*"name":"\([^"]*\)".*/\1/' -e '/^xtask$/d')
 [ -n "$target" ] && [ -n "$programs" ] || { echo 'cargo metadata named no target folder or programs.' >&2; exit 1; }
 # Cargo builds for a target it's given in a folder named after that target.
 release=$target/release

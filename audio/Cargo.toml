@@ -21,18 +21,14 @@ name = "studio"
 path = "examples/studio.rs"
 test = true
 
-# Keep development tools available via cargo run --example without adding binaries.
-[[example]]
-name = "audio_audit"
-path = "../tools/audio_audit.rs"
-
+# Keep the benchmarks available via cargo run --example.
 [[example]]
 name = "iteration"
-path = "../tools/iteration.rs"
+path = "../benches/iteration.rs"
 
 [[example]]
 name = "session_latency"
-path = "../tools/session_latency.rs"
+path = "../benches/session_latency.rs"
 
 [features]
 default = ["devices"]

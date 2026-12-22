@@ -23,33 +23,25 @@ jobs:
           }) -join ';'
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
           "PATH=$env:PATH" >> $env:GITHUB_ENV
-      - run: cargo fmt --all --check
       - name: Check the agent tools for parallel worktrees
         shell: bash
         run: bash tests/agent-tools.sh
-      - run: cargo clippy --workspace --locked --release --all-targets -- -D warnings
-      - run: cargo build --workspace --locked --release --bins
-      - if: runner.os == 'Windows'
-        name: Audit the locked workspace
-        shell: pwsh
-        run: ./tools/audit.ps1
-      - run: cargo test --workspace --locked --release --no-fail-fast
+      - name: Audit, format-check, lint, build and test the locked workspace
+        run: cargo xtask check
       # Also check each engine with its own features, without caller unification.
       - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings
       - run: cargo build -p philoop-music --target-dir target/file-only --release --locked
       - run: cargo test -p philoop-music --target-dir target/file-only --release --locked
       - run: cargo run -p philoop-music --target-dir target/file-only --release --locked --example production -- trial
-      - run: cargo run -p philoop-music --target-dir target/file-only --release --locked --example music_audit
       - run: cargo clippy -p philoop-engine --locked --all-features --all-targets -- -D warnings
       - run: cargo build -p philoop-engine --locked --release --bins
       - run: cargo test -p philoop-engine --locked --release
-      - name: Check the audio sources and offline tests
+      - name: Run offline audio tests
         shell: bash
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
-          cargo run -p philoop-engine --locked --release --example audio_audit
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
@@ -71,13 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Verify headless dependency tree has no GUI or audio-device crates
-        shell: bash
-        run: |
-          tree=$(cargo tree -p philoop-agent --locked -e normal,build --prefix none)
-          if printf '%s\n' "$tree" | grep -Eq '^(eframe|egui|rfd|cpal|audio_thread_priority|alsa|wayland|x11)\S* '; then
-            echo "Unexpected GUI or audio-device dependency in philoop-agent" >&2
-            exit 1
-          fi
+        run: cargo xtask headless
       - run: cargo clippy -p philoop-agent --locked --release --all-targets -- -D warnings
       - run: cargo build -p philoop-agent --locked --release
       - run: cargo test -p philoop-agent --locked --release --no-fail-fast

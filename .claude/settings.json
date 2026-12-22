@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "git",
-            "args": ["-C", "${CLAUDE_PROJECT_DIR}", "-c", "alias.philoop-guard=!awk -f tools/guard.awk", "philoop-guard"],
+            "args": ["-C", "${CLAUDE_PROJECT_DIR}", "-c", "alias.philoop-guard=!awk -f hooks/guard.awk", "philoop-guard"],
             "timeout": 10
           }
         ]

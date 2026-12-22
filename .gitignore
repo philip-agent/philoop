@@ -1,7 +1,8 @@
 # Rust builds and local tools
 target/
 build/
-/.cargo/config.toml
+/.cargo/*
+!/.cargo/config.toml
 .deps/
 *.exe
 *.dll
