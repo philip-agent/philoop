@@ -1,0 +1,42 @@
+name: Philoop extended verification
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 0'
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [performance, mutate]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install desktop build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
+      - name: Run verification
+        shell: bash
+        env:
+          PHILOOP_SOAK_SECONDS: '300'
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          {
+            echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH"
+            rustc -V
+            lscpu
+            tools/run.sh "cargo xtask $SUITE"
+          } 2>&1 | tee "target/$SUITE.log"
+      - name: Keep measurements and failure details
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.suite }}-${{ github.run_attempt }}
+          path: target/${{ matrix.suite }}.log
+          retention-days: 60

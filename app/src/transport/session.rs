@@ -85,7 +85,6 @@ pub struct Update {
     pub playback_epoch: Option<u64>,
     pub queued: Duration,
     pub recovered: Vec<String>,
-    pub saved: Option<Instant>,
     pub confirmed: Vec<String>,
     pub drafts: Value,
     pub levels: Option<philoop_music::Levels>,
@@ -385,7 +384,6 @@ impl Worker {
                                 if let Some(id) = receipt["operation"].as_str() {
                                     update.confirmed.push(id.to_owned());
                                 }
-                                update.saved = Some(Instant::now());
                             }
                             Some("external" | "reset" | "error") => {
                                 self.generation += 1;

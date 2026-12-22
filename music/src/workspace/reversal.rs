@@ -300,6 +300,29 @@ pub fn advance_history(
     redo.clear();
 }
 
+#[test]
+fn a_new_edit_after_undo_replaces_the_redo_branch() {
+    let mut undo = Vec::new();
+    let mut redo = Vec::new();
+    for (receipt, target) in [
+        ("cut", None),
+        ("move", None),
+        ("undo-move", Some("move")),
+        ("redo-move", Some("undo-move")),
+        ("undo-again", Some("redo-move")),
+    ] {
+        advance_history(&mut undo, &mut redo, receipt.into(), target);
+    }
+    assert_eq!(undo, ["cut"]);
+    assert_eq!(redo, ["undo-again"]);
+    advance_history(&mut undo, &mut redo, "trim".into(), None);
+    assert_eq!(undo, ["cut", "trim"]);
+    assert!(
+        redo.is_empty(),
+        "a new edit must discard the abandoned redo branch"
+    );
+}
+
 pub(super) fn describe(
     tx: &Transaction,
     score: &Value,

@@ -525,17 +525,78 @@ fn double_click_loads_the_sample_while_its_preview_is_starting() {
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
 }
 
-#[test]
-fn preview_timeout_and_note_controls_belong_only_to_the_current_file() {
-    let mut d = super::untitled::launch();
-    let sample = d.dir.path().join("Kick.wav");
-    let note = d.dir.path().join("Voice.wav");
+fn preview_files(d: &Desktop) -> (PathBuf, PathBuf) {
+    let sample = d.dir.path().join("sample.wav");
+    let note = d.dir.path().join("note.wav");
     wav(&sample);
     std::fs::write(
         &note,
         philoop::listen::wav(48000, &vec![[0.5, 0.5]; 4800], false).unwrap(),
     )
     .unwrap();
+    (sample, note)
+}
+
+#[test]
+fn a_blocked_file_start_cannot_outlive_the_last_preview_or_note_command() {
+    #[derive(Clone, Copy, Debug)]
+    enum Command {
+        Sample,
+        Note,
+        Stop,
+        StopNote,
+        ExpireSample,
+    }
+    use Command::*;
+
+    let mut d = super::untitled::launch();
+    let (sample, note) = preview_files(&d);
+    let issue = |d: &mut Desktop, command| match command {
+        Sample => d.app.preview_sample(&sample),
+        Note => d.app.play_audio_note(note.clone()),
+        Stop => d.app.stop(),
+        StopNote => d.app.stop_audio_note(),
+        ExpireSample => d.app.tick_preview(Instant::now() + Duration::from_secs(6)),
+    };
+    for blocked in [Sample, Note] {
+        for replacement in [Sample, Note, Stop] {
+            for last in [Sample, Note, Stop, StopNote, ExpireSample] {
+                let trace = [blocked, replacement, last];
+                eprintln!("Blocked start {trace:?}");
+                interrupt_start(
+                    &mut d,
+                    |d| issue(d, blocked),
+                    |d| {
+                        issue(d, replacement);
+                        issue(d, last);
+                    },
+                );
+                let (expected, playing_note) = match (replacement, last) {
+                    (_, Sample) | (Sample, StopNote) => (Some([0.25, -0.25]), None),
+                    (_, Note) | (Note, ExpireSample) => (Some([0.5, 0.5]), Some(note.as_path())),
+                    _ => (None, None),
+                };
+                let audio = d.pull(128);
+                assert_eq!(d.app.playing_file(), expected.is_some(), "{trace:?}");
+                assert_eq!(
+                    d.app.audio_note().map(|(file, _)| file),
+                    playing_note,
+                    "{trace:?}"
+                );
+                assert!(
+                    audio.iter().all(|&v| v == expected.unwrap_or_default()),
+                    "{trace:?}"
+                );
+                d.app.stop();
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_timeout_and_note_controls_belong_only_to_the_current_file() {
+    let mut d = super::untitled::launch();
+    let (sample, note) = preview_files(&d);
     d.app.preview_sample(&sample);
     assert_eq!(d.pull(128), vec![[0.25, -0.25]; 128]);
     d.app.play_audio_note(note.clone());
@@ -564,7 +625,10 @@ fn preview_cannot_replace_a_song_and_stop_cancels_its_deferred_start() {
     assert!(d.app.playing_song() && d.app.play_pending());
     d.app.stop();
     super::pages::settle(&mut d, &before);
-    assert!(!d.app.play_pending() && !d.app.playing());
+    assert!(
+        !d.app.play_pending() && !d.app.playing(),
+        "stop must cancel the queued start"
+    );
     assert!(!d.inspect(|s| s.status()["playing"] == true));
 }
 

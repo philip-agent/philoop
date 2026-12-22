@@ -353,7 +353,10 @@ fn a_new_bus_and_its_send_are_queued_together_without_previewing_either() {
         tick: 0
     }));
     assert!(d.app.edit(Edit::SendToNewBus("kick")));
-    assert!(!d.app.edit(json!({"op":"track","track":"kick","mute":true})));
+    assert!(
+        !d.app.edit(json!({"op":"track","track":"kick","mute":true})),
+        "a preview must wait for every queued file edit"
+    );
     d.app.show_release();
     assert_eq!(score(&d)["playlist"]["markers"]["Intro"], 0);
     assert_eq!(score(&d)["tracks"], before["tracks"]);
@@ -370,6 +373,89 @@ fn a_new_bus_and_its_send_are_queued_together_without_previewing_either() {
     d.key(Key::Z, Modifiers::COMMAND);
     d.saved();
     assert_eq!(score(&d), &before);
+}
+
+#[test]
+fn only_committed_gains_reach_a_deferred_song_start() {
+    #[derive(Clone, Copy, Debug)]
+    enum Release {
+        Commit,
+        Cancel,
+        ReturnToOrigin,
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum Transport {
+        Continue,
+        Stop,
+        Restart,
+    }
+
+    let mut d = Desktop::open("basic", Output::Manual);
+    let original = d.render(256);
+    let gain = crate::editor::Parameter::Gain("backing".into());
+    let mut saved = 1.;
+    let mut revision = 0;
+    let mut case = 0_u32;
+    for release in [Release::Commit, Release::Cancel, Release::ReturnToOrigin] {
+        for transport in [Transport::Continue, Transport::Stop, Transport::Restart] {
+            for play_while_held in [true, false] {
+                case += 1;
+                let tick = u64::from(case) * 96;
+                let value = f64::from(case) / 32.;
+                eprintln!(
+                    "Case {case} {release:?} {transport:?} play_while_held={play_while_held}"
+                );
+                assert!(d.app.edit(Edit::Marker { name: "Cue", tick }));
+                revision += 1;
+                gain.hold(&mut d.app, value);
+                assert!(d.app.gesture.is_some());
+                if play_while_held {
+                    d.app.play();
+                }
+                match release {
+                    Release::Commit => {
+                        assert!(gain.finish(&mut d.app, saved, value));
+                        saved = value;
+                        revision += 1;
+                    }
+                    Release::Cancel => d.app.cancel_preview(),
+                    Release::ReturnToOrigin => assert!(!gain.finish(&mut d.app, saved, saved)),
+                }
+                assert!(d.app.gesture.is_none());
+                if !play_while_held {
+                    d.app.play();
+                }
+                assert!(d.app.play_pending());
+                match transport {
+                    Transport::Continue => {}
+                    Transport::Stop => d.app.stop(),
+                    Transport::Restart => {
+                        d.app.stop();
+                        d.app.play();
+                    }
+                }
+                d.saved();
+                let snapshot = philoop::snapshot(&d.workspace(), None).unwrap();
+                assert_eq!(snapshot["score"]["playlist"]["markers"]["Cue"], tick);
+                assert_eq!(snapshot["score"]["tracks"]["backing"]["gain"], saved);
+                assert!(super::pages::token(&d).ends_with(&format!(".{revision}")));
+                assert!(!d.app.play_pending());
+                let audio = d.pull(256);
+                if matches!(transport, Transport::Stop) {
+                    assert!(!d.app.playing());
+                    assert!(audio.iter().all(|v| *v == [0.; 2]));
+                } else {
+                    assert!(d.app.playing_song());
+                    let expected = original[128..]
+                        .iter()
+                        .map(|frame| frame.map(|v| v * saved as f32))
+                        .collect::<Vec<_>>();
+                    compare(&audio[128..], &expected);
+                    d.app.stop();
+                }
+            }
+        }
+    }
 }
 
 #[test]

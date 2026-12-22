@@ -2,6 +2,7 @@ mod architecture;
 mod comments;
 mod dependencies;
 mod desktop;
+mod mutations;
 mod realtime;
 mod repository;
 
@@ -34,11 +35,26 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let full = match args.as_slice() {
         [cmd] if cmd == "headless" => return architecture::headless(),
+        [cmd] if cmd == "mutate" => return mutations::run(),
+        [cmd] if cmd == "performance" => {
+            return cargo(&[
+                "test",
+                "--release",
+                "--locked",
+                "-p",
+                "philoop",
+                "--bin",
+                "philoop",
+                "tests::timing::",
+                "--",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+        }
         [cmd] if cmd == "audit" => false,
         [cmd] if cmd == "check" => true,
-        _ => bail!(
-            "Use cargo xtask check (full), audit (repository) or headless (agent dependencies)"
-        ),
+        _ => bail!("Use cargo xtask check, audit, mutate, performance or headless"),
     };
     repository::check()?;
     dependencies::check()?;

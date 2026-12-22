@@ -146,10 +146,6 @@ impl Studio {
         if update.serial > control.received {
             self.probes.queues.push(update.queued)
         }
-        #[cfg(test)]
-        if let Some(saved) = update.saved {
-            self.probes.saved = Some((saved, std::time::Instant::now()))
-        }
         if let Some(drafts) = update.drafts.as_array() {
             for draft in drafts {
                 self.agent.change(format!("Unconfirmed edit\n{draft}"));

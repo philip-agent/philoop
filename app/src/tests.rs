@@ -13,7 +13,6 @@ pub struct Probes {
     pub open_path: Option<PathBuf>,
     pub folder_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
-    pub saved: Option<(Instant, Instant)>,
     pub modifiers: Modifiers,
 }
 impl Default for Probes {
@@ -24,7 +23,6 @@ impl Default for Probes {
             open_path: None,
             folder_path: None,
             queues: vec![],
-            saved: None,
             modifiers: Modifiers::NONE,
         }
     }

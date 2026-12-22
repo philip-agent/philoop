@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{ensure, Context, Result};
 use philoop_music::*;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -328,6 +328,72 @@ fn exact_tempo_region_retime_and_route() -> Result<()> {
     assert_eq!(route, json!([expected, [54633, 102637], expected]));
     assert!(span(&score, 48000, 150000, &json!([0, 150001])).is_err());
     assert_eq!(beat_frame(&json!({}), 48000, &json!("1/48000"))?, 1);
+    Ok(())
+}
+
+#[test]
+fn generated_retiming_preserves_frame_boundaries_and_position_types() -> Result<()> {
+    for rate in [8000, 44100, 48000, 96000] {
+        for bpm in [60, 91, 123, 500] {
+            for (n, d) in [(1, 8), (7, 3), (11, 7), (31, 16)] {
+                check_retiming(rate, bpm, n, d)
+                    .with_context(|| format!("{rate} Hz, {bpm} to 120 BPM at beat {n}/{d}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_retiming(rate: u32, bpm: u64, n: u64, d: u64) -> Result<()> {
+    let beat = format!("{n}/{d}");
+    let boundary = (u64::from(rate) * 60 * n + bpm * d / 2) / (bpm * d);
+    let end = boundary + u64::from(rate);
+    let mut score = json!({"tempo":[[0,bpm],[beat,120]],"regions":{}});
+    let clock = Clock::new(rate, end, &score)?;
+    let line = json!("line");
+    for start in [json!(boundary), json!({"beat":beat})] {
+        for stop in [json!(end), json!({"beat":format!("{}/{d}", n + 2 * d)})] {
+            let pair = json!([start, stop]);
+            score["regions"]["line"] = pair.clone();
+            let original = [boundary, end];
+            ensure!(
+                clock.span(&score, &line)? == original,
+                "{pair} must span {original:?}"
+            );
+            ensure!(
+                clock.retime(&score, &line, original)? == line,
+                "lost named region {pair}"
+            );
+            for target in [
+                [0, 1],
+                [boundary - 1, boundary],
+                [boundary - 1, boundary + 1],
+                [boundary, boundary + 1],
+                [boundary + 1, end],
+                [end - 1, end],
+            ] {
+                let moved = clock
+                    .retime(&score, &line, target)
+                    .with_context(|| format!("move {pair} to {target:?}"))?;
+                ensure!(
+                    clock.span(&score, &moved)? == target,
+                    "{pair} to {target:?} gave {moved}"
+                );
+                for i in 0..2 {
+                    ensure!(
+                        moved[i].is_u64() == pair[i].is_u64(),
+                        "changed units from {pair} to {moved}"
+                    );
+                    if target[i] == original[i] {
+                        ensure!(
+                            moved[i] == pair[i],
+                            "rewrote unchanged endpoint {pair} as {moved}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

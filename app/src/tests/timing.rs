@@ -1,6 +1,7 @@
 use super::*;
 
 fn report(name: &str, values: &mut [Duration]) {
+    assert!(!values.is_empty(), "no measurements for {name}");
     values.sort_unstable();
     let n = values.len();
     let q = |p: usize| values[(n * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
@@ -17,19 +18,49 @@ fn level(x: f32) -> f64 {
     2. * f64::from(x).powi(2)
 }
 
+fn check_audio(status: &Value) {
+    assert_eq!(status["gaps"], 0, "{status}");
+    assert_eq!(status["capture_dropped"], 0, "{status}");
+    assert!(status["fault"].is_null(), "{status}");
+}
+
 impl Desktop {
-    fn lock(&self) -> thread::JoinHandle<()> {
+    fn lock(&self) -> (std::sync::mpsc::Sender<()>, thread::JoinHandle<()>) {
         let path = self.workspace();
         let (tx, rx) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
         let lock = thread::spawn(move || {
             let db = rusqlite::Connection::open(path).unwrap();
             db.execute_batch("BEGIN IMMEDIATE").unwrap();
             tx.send(()).unwrap();
-            thread::sleep(Duration::from_secs(2));
+            let _ = wait.recv_timeout(Duration::from_secs(10));
             db.execute_batch("ROLLBACK").unwrap();
         });
-        rx.recv().unwrap();
-        lock
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        (release, lock)
+    }
+    fn confirm_while_capturing(&mut self) {
+        let start = Instant::now();
+        let mut last_drain = start;
+        loop {
+            let waiting = self.app.pending() || self.app.reloading || self.app.bridge.unsettled();
+            if !waiting || last_drain.elapsed() >= Duration::from_millis(100) {
+                let pcm = self.inspect(|s| s.capture());
+                assert!(pcm.iter().flatten().all(|x| x.is_finite()));
+                last_drain = Instant::now();
+            }
+            if !waiting {
+                return;
+            }
+            self.frame(vec![]);
+            self.check();
+            assert!(
+                start.elapsed() < Duration::from_secs(180),
+                "waiting for confirmed edit: {}",
+                self.app.status
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
     }
     fn until_audio(&mut self, predicate: impl Fn([f32; 2]) -> bool) {
         let start = Instant::now();
@@ -55,7 +86,7 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     let mut d = Desktop::open("0", Output::Manual);
     d.space();
     d.pull(128);
-    let lock = d.lock();
+    let (release, lock) = d.lock();
     d.grab();
     d.ride("backing", 0.5);
     d.ride("backing", 0.125);
@@ -74,6 +105,7 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     eprintln!("Stop to first writable silent block {:?}", start.elapsed());
     assert!(!lock.is_finished());
+    release.send(()).unwrap();
     lock.join().unwrap();
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
@@ -84,7 +116,7 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
 #[test]
 #[ignore = "release measurements, run alone with --nocapture"]
 fn paced_desktop() {
-    for size in ["1000", "10000", "50000"] {
+    for (size, releases) in [("1000", 24), ("10000", 3), ("50000", 2)] {
         let cold = Instant::now();
         let mut d = Desktop::open(size, Output::Paced);
         eprintln!("events={size} author + verify + open {:?}", cold.elapsed());
@@ -109,16 +141,17 @@ fn paced_desktop() {
         d.let_go("backing", q);
         let mut drags = vec![];
         let mut next = vec![];
+        let mut plays = vec![];
         let mut stops = vec![];
         let mut saves = vec![];
         let mut ui = vec![];
-        for i in 0..24 {
+        for i in 0..releases {
             let start = Instant::now();
             d.grab();
             d.ride("backing", p);
             d.until_audio(|a| a[0] < 0.05);
             next.push(start.elapsed());
-            for j in 0..6 {
+            for j in 0..144 / releases {
                 let high = j % 2 == 0;
                 let start = Instant::now();
                 d.ride("backing", if high { q } else { p });
@@ -127,56 +160,192 @@ fn paced_desktop() {
                 thread::sleep(Duration::from_micros(16667).saturating_sub(start.elapsed()));
             }
             let end = level(0.55 + i as f32 / 1000.);
+            let before = pages::token(&d);
             let up = Instant::now();
             d.let_go("backing", end);
+            ui.push(up.elapsed());
+            assert!((f64::from(d.app.song.as_ref().unwrap().tracks[0].gain) - end).abs() < 1e-6);
             d.until_audio(|a| a[0] > 0.14);
-            if let Some(lock) = lock.take() {
+            if let Some((unlock, lock)) = lock.take() {
                 assert!(!lock.is_finished());
                 assert!(d.app.pending());
                 let start = Instant::now();
                 d.space();
                 d.until_audio(|a| a == [0.; 2]);
                 stops.push(start.elapsed());
+                unlock.send(()).unwrap();
                 lock.join().unwrap();
-                d.saved();
-                eprintln!("2s lock release to saved UI {:?}", release.elapsed());
+                d.confirm_while_capturing();
+                eprintln!("Blocked release to saved UI {:?}", release.elapsed());
                 d.space();
                 d.until_audio(|a| a[0] > 0.14);
             } else {
-                d.saved();
-                let (saved, shown) = d.app.probes.saved.take().unwrap();
-                saves.push(saved.duration_since(up));
-                ui.push(shown.duration_since(up));
+                d.confirm_while_capturing();
+                saves.push(up.elapsed());
             }
+            assert_ne!(pages::token(&d), before);
+            assert!(d.app.pages.failed.is_empty(), "{}", d.app.pages.failed);
         }
         for _ in 0..100 {
             let start = Instant::now();
             d.space();
             d.until_audio(|a| a == [0.; 2]);
             stops.push(start.elapsed());
+            let play = Instant::now();
             d.space();
             d.until_audio(|a| a[0] > 0.14);
+            plays.push(play.elapsed());
         }
         d.space();
+        d.until_audio(|a| a == [0.; 2]);
+        report("Play", &mut plays);
         report("next press", &mut next);
         report("motion", &mut drags);
         report("Stop", &mut stops);
-        report("release to save receipt", &mut saves);
+        report("release to confirmed edit", &mut saves);
         report("release to UI", &mut ui);
         report("control queue", &mut d.app.probes.queues);
         let status = d.status();
         eprintln!("timing {size} {}", d.inspect(|s| json!(s.timing())));
         eprintln!("final {status}");
-        assert_eq!(status["gaps"], 0);
-        assert_eq!(status["capture_dropped"], 0);
+        check_audio(&status);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resident_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .expect("resident memory")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(windows)]
+fn resident_kib() -> u64 {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    // SAFETY: The current process handle is valid and the output buffer spans exactly size bytes.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    (counters.WorkingSetSize / 1024) as u64
+}
+
+#[cfg(target_os = "macos")]
+fn resident_kib() -> u64 {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn soak_sample(start: Instant, cycles: u64) {
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    let rss = resident_kib();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    let rss = Value::Null;
+    eprintln!(
+        "soak {}",
+        json!({"cycles":cycles,"elapsed_ms":start.elapsed().as_millis(),"rss_kib":rss})
+    );
+}
+
+#[test]
+#[ignore = "extended editing session, run alone with --nocapture"]
+fn editing_soak() {
+    let seconds = std::env::var("PHILOOP_SOAK_SECONDS").map_or(10, |value| {
+        value
+            .parse::<u64>()
+            .expect("PHILOOP_SOAK_SECONDS must be an integer")
+    });
+    assert!(
+        (1..=3600).contains(&seconds),
+        "PHILOOP_SOAK_SECONDS must be 1..=3600"
+    );
+    let duration = Duration::from_secs(seconds);
+    let mut d = Desktop::open("basic", Output::Manual);
+    d.app.set_range(Some([0, 4096]));
+    d.app.set_repeat(true);
+    let reference = d.render(4096);
+    let start = Instant::now();
+    let mut last = start;
+    let mut cycles = 0;
+    soak_sample(start, cycles);
+    while start.elapsed() < duration {
+        let cycle = Instant::now();
+        let hear = |audio: Vec<[f32; 2]>, gain: f32| {
+            assert_eq!(audio.len(), reference.len());
+            for (i, (frame, expected)) in audio.iter().zip(&reference).enumerate().skip(128) {
+                for channel in 0..2 {
+                    assert!(
+                        (frame[channel] - expected[channel] * gain).abs() <= 2e-6,
+                        "cycle {cycles}, frame {i}, expected {expected:?} at gain {gain}, heard {frame:?}"
+                    );
+                }
+            }
+        };
+        let gain = [0.25, 0.5, 0.75][(cycles % 3) as usize];
+        let before = pages::token(&d);
+        d.space();
+        hear(d.pull(4096), 1.);
+        d.grab();
+        d.ride("backing", gain);
+        hear(d.pull(4096), gain as f32);
+        d.let_go("backing", gain);
+        d.saved();
+        assert_ne!(pages::token(&d), before);
+        hear(d.pull(4096), gain as f32);
+        d.key(Key::Z, Modifiers::COMMAND);
+        d.saved();
+        hear(d.pull(4096), 1.);
+        assert!(d.app.playing_song());
+        d.space();
+        assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+        check_audio(&d.status());
+        assert!(d.app.pages.failed.is_empty(), "{}", d.app.pages.failed);
+        assert!(d.app.unconfirmed.is_empty());
+        d.app.probes.queues.clear();
+        cycles += 1;
+        if last.elapsed() >= duration / 10 {
+            soak_sample(start, cycles);
+            last = Instant::now();
+        }
+        thread::sleep(
+            Duration::from_millis(500)
+                .saturating_sub(cycle.elapsed())
+                .min(duration.saturating_sub(start.elapsed())),
+        );
+    }
+    soak_sample(start, cycles);
+    compare(&d.render(4096), &reference);
 }
 
 #[test]
 #[ignore = "full fixture song duration, two CPU loads, no device"]
 fn paced_fixture_song() {
     let mut d = pages::open_with(Output::Paced);
-    let duration = Duration::from_secs_f64(d.app.song.as_ref().unwrap().frames as f64 / 48000.);
+    d.app.set_repeat(false);
+    let length = d.app.song.as_ref().unwrap().frames;
+    d.app.set_range(Some([0, length]));
+    let duration = Duration::from_secs_f64(length as f64 / 48000.);
     let started = Instant::now();
     d.space();
     let mut pcm = Vec::with_capacity(d.app.song.as_ref().unwrap().frames as usize + 96000);
@@ -228,7 +397,16 @@ fn paced_fixture_song() {
         }
         d.let_go("backing", latest);
         d.saved();
-        d.wait(|a| !a.playing());
+        while d.app.playing() {
+            assert!(
+                load.elapsed() < duration + Duration::from_secs(10),
+                "song failed to finish: {}",
+                d.status()
+            );
+            d.frame(vec![]);
+            d.check();
+            thread::sleep(Duration::from_millis(1));
+        }
         pcm.extend(d.inspect(|s| s.capture()));
         report("dense frame", &mut cost);
         report("dense capture round trip", &mut drain);
@@ -260,8 +438,7 @@ fn paced_fixture_song() {
         assert!(rendered.iter().flatten().all(|v| v.is_finite()));
         eprintln!("Fixture song final {state}");
         assert!(frames > length * 9 / 10 && peak > 0.1);
-        assert_eq!(state["capture_dropped"], 0);
-        assert_eq!(state["gaps"], 0);
+        check_audio(&state);
     });
     let shutdown = Instant::now();
     let worker = d.app.control.as_mut().unwrap().worker.take().unwrap();
@@ -288,10 +465,13 @@ fn deadline_matrix() {
             } else {
                 Desktop::open(song, Output::Paced)
             };
+            d.app.set_repeat(false);
             let mut reference = d.reference();
             if song == "basic" {
                 d.app.order = vec!["all".into(); 3];
                 reference = reference.repeat(3);
+            } else {
+                d.app.set_range(Some([0, reference.len() as u64]));
             }
             let mut pcm = Vec::with_capacity(reference.len() + 96000);
             let mut frames = vec![];
@@ -369,6 +549,7 @@ fn deadline_matrix() {
                 if (a[1] - b[1]).abs() > 2e-6 || !a[1].is_finite() {
                     mismatch += 1
                 }
+                assert!(a[0].is_finite());
                 if (a[0] - b[0]).abs() > 2e-6 {
                     changed += 1
                 }
@@ -376,8 +557,7 @@ fn deadline_matrix() {
             eprintln!("{label} lead={lead} skipped_ui={skipped_ui} mismatches_right={mismatch} changed_left={changed} comparison={:?} {state}",check.elapsed());
             assert_eq!(mismatch, 0);
             assert_eq!(changed > 0, drag);
-            assert_eq!(state["gaps"], 0);
-            assert_eq!(state["capture_dropped"], 0);
+            check_audio(&state);
         }
     }
 }

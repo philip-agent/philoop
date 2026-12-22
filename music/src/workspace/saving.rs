@@ -95,7 +95,10 @@ fn only_the_verified_song_can_be_saved_again() -> Result<()> {
     assert_ne!(a["digest"], b["digest"]);
     assert_eq!(first.save()?["digest"], a["digest"]);
     let saved = fs::read(&original)?;
-    assert!(second.save().is_err());
+    assert!(
+        second.save().is_err(),
+        "a stale save must not replace another writer's song"
+    );
     assert_eq!(fs::read(&original)?, saved);
     assert_eq!(
         project(&right, json!({"op":"inspect"}))?["digest"],
@@ -104,6 +107,80 @@ fn only_the_verified_song_can_be_saved_again() -> Result<()> {
     let next = edit(&left, 0.75)?;
     assert_eq!(first.save()?["digest"], next["digest"]);
     check_song(&left, &original)
+}
+
+#[test]
+fn generated_edits_restore_the_score_and_audio_after_reopening() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = song(&dir.path().join("song"))?;
+    let working = dir.path().join("working.phlp");
+    let reopened = dir.path().join("reopened.phlp");
+    let mut save = SavedSong::open(&original, &working)?;
+    let mut view = project(&working, json!({"op":"inspect"}))?;
+    let audio = |path: &Path, v: &Value| {
+        render(
+            path,
+            v["token"].as_str().unwrap(),
+            0,
+            1024,
+            Registry::default(),
+        )
+    };
+    let mut history = vec![(view["score"].clone(), audio(&working, &view)?)];
+    for (step, start) in [1, 127, 128, 129, 255, 256, 257, 511]
+        .into_iter()
+        .enumerate()
+    {
+        let gain = (1 + step * 5 % 8) as f64 / 8.;
+        let pan = (step * 3 % 8) as f64 / 8. - 0.5;
+        let mut expected = view["score"].clone();
+        expected["clips"]["hit"]["span"] = json!([start, 1024]);
+        expected["tracks"]["backing"]["gain"] = json!(gain);
+        expected["tracks"]["backing"]["pan"] = json!(pan);
+        let edits = json!([
+            {"path":["clips","hit","span"],"value":[start,1024]},
+            {"path":["tracks","backing","gain"],"value":gain},
+            {"path":["tracks","backing","pan"],"value":pan}
+        ]);
+        view = project(
+            &working,
+            json!({
+                "op":"edit", "actor":"musician", "expected":view["token"], "edits":edits
+            }),
+        )
+        .with_context(|| format!("step {step}, {edits}"))?;
+        assert_eq!(view["score"], expected, "step {step}, {edits}");
+        let mix = audio(&working, &view)?;
+        assert_eq!(
+            mix.iter().position(|frame| *frame != [0.; 2]),
+            Some(start),
+            "step {step}"
+        );
+        history.push((expected, mix));
+    }
+    save.save()?;
+    SavedSong::open(&original, &reopened)?;
+    check_song(&working, &reopened)?;
+    view = project(&reopened, json!({"op":"inspect"}))?;
+    assert_eq!(view["score"], history.last().unwrap().0);
+    let undo = (0..history.len() - 1).rev().map(|i| ("undo", i));
+    let redo = (1..history.len()).map(|i| ("redo", i));
+    for (op, i) in undo.chain(redo) {
+        view = project(
+            &reopened,
+            json!({
+                "op":op,"actor":"musician","expected":view["token"],"global":true
+            }),
+        )
+        .with_context(|| format!("{op} to checkpoint {i}"))?;
+        let (expected, mix) = &history[i];
+        assert_eq!(&view["score"], expected, "{op} to checkpoint {i}");
+        ensure!(
+            audio(&reopened, &view)? == *mix,
+            "{op} changed the sound of checkpoint {i}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
