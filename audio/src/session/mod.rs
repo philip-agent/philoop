@@ -1,5 +1,6 @@
 //! Persistent stereo execution for resolved events. No project or device is
-//! required for manual rendering. See docs/session.md for the admission contract.
+//! required for manual rendering. [`Session::submit`] validates edits on the
+//! scheduling thread. Preparing streamed audio can block that thread.
 use anyhow::{ensure, Context, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
@@ -164,6 +165,8 @@ pub enum Edit {
         value: f32,
         ramp: u32,
     },
+    /// Remove the insert and its history. To keep tails use [`Patch::bypass`]
+    /// with [`Edit::Patch`] and the previous slot.
     Bypass {
         id: u64,
     },
@@ -1006,7 +1009,9 @@ impl Session {
         self.horizon.publish();
         Ok(())
     }
-    /// Atomic acceptance. No mutation to the running graph on error.
+    /// Queue one atomic edit against the last accepted revision (initially zero).
+    /// `revision` must exceed `base`. Rejection leaves the base unchanged.
+    /// [`Status::revision`] reports the latest edit applied at an output boundary.
     pub fn submit(&mut self, base: u64, revision: u64, edits: Vec<Edit>) -> Result<()> {
         self.revise(base, revision, edits, false)
     }
@@ -1015,7 +1020,7 @@ impl Session {
     /// hit. The output, its clock and the transport carry on, so a song
     /// plays on from where it is, as after a jump. Instruments strike the
     /// notes that sound there and effects start fresh. The running graph
-    /// travels back to the writer whole. Atomic like `submit`.
+    /// travels back to the writer whole. A replacement can keep the same revision.
     pub fn replace(&mut self, base: u64, revision: u64, edits: Vec<Edit>) -> Result<()> {
         self.revise(base, revision, edits, true)
     }

@@ -41,7 +41,7 @@ try {
         throw 'Expected only the root workspace lockfile.'
     }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','README.md',
-        'docs/testing.md','music/tests/project.rs') + $Audits
+        'music/tests/project.rs') + $Audits
     foreach ($File in $Files) {
         if ($File -cnotin $LanguageFiles -and
             (Select-String -LiteralPath $File -Pattern 'python|\.py\b|\bpip\b|pybind|pyo3|^#!.*\bpy\b')) {

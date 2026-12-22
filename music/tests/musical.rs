@@ -336,6 +336,34 @@ fn exact_tempo_region_retime_and_route() -> Result<()> {
 }
 
 #[test]
+fn five_millisecond_crossfade_between_two_passes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dry = dir.path().join("dry.wav");
+    let mut passes = [0.5; 960];
+    passes[480..].fill(-0.5);
+    wav(&dry, 48000, &passes)?;
+    let song = dir.path().join("song.phlp");
+    let view = project(
+        &song,
+        json!({
+            "op":"create","rate":48000,"files":{"dry.wav":philoop_engine::batch::sha(&dry)?},
+            "score":{"tracks":{},"takes":{"dry":"dry.wav"},"clips":{
+                "opening":{"take":"dry","span":[0,480],"fade_out":240},
+                "answer":{"take":"dry","span":[240,720],"offset":480,"fade_in":240}
+            }}
+        }),
+    )?;
+    let token = view["token"].as_str().unwrap();
+    let audio = render(&song, token, 0, 720, Registry::default())?;
+    assert_eq!(audio.len(), 720);
+    for (i, frame) in audio.iter().enumerate() {
+        let expected = 0.5 - i.saturating_sub(240).min(239) as f32 / 239.;
+        assert!(frame.iter().all(|x| (x - expected).abs() < 1e-6), "{i}");
+    }
+    Ok(())
+}
+
+#[test]
 fn graph_ownership_downstream_and_fades() -> Result<()> {
     let p = json!({"format":"philoop.graph/1","rate":8000,"frames":8000,"output":"bed","nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}});
     let mut score = json!({"takes":{"t":"dry.wav","alternative":"two.wav"},"clips":{"hit":{"span":[200,210],"take":"t","fade_in":4,"fade_out":6}}});

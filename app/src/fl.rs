@@ -298,8 +298,7 @@ pub(crate) fn clock_bars_text(
 }
 
 impl Studio {
-    /// One undoable edit, a Playlist operation as docs/agent-api.md lists
-    /// them, through the edit queue: it shows at once and saves in order.
+    /// Queue one undoable Playlist edit. It shows at once and saves in order.
     pub(crate) fn fl_edit(&mut self, op: Value) {
         self.page_write(op);
     }

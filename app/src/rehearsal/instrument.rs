@@ -59,11 +59,13 @@ fn a_sampler_takes_a_dropped_sample_and_undo_restores_its_instrument() {
     let hat = Win::Instrument("hat".into());
     open_window(&mut d, "hat");
     let before = data(&d).score.clone();
+    let original = super::mixer::hear(&mut d);
     let shown = texts(&mut d);
     assert!(shown.iter().any(|t| t == "Hat"), "{shown:?}");
     // A WAV dropped on it becomes the Sampler's sample.
     let wav_path = d.dir.path().join("Ride.wav");
-    wav(&wav_path, 2400);
+    let ride = philoop::listen::wav(44_100, &[[0.25, -0.25]; 2205], false).unwrap();
+    std::fs::write(&wav_path, ride).unwrap();
     let r = d.app.fl.windows.rect(&hat).unwrap();
     let t = token(&d);
     d.files(Some(r.center()), &[wav_path], true);
@@ -73,12 +75,16 @@ fn a_sampler_takes_a_dropped_sample_and_undo_restores_its_instrument() {
             && a.song.as_ref().unwrap().token != t
             && sample_of(a) == Some("Ride".into())
     });
+    let sampler = &data(&d).playlist.samplers["hat"];
+    assert_eq!((sampler.rate, sampler.frames), (Some(44_100), 2205));
+    assert_ne!(super::mixer::hear(&mut d), original);
     // One edit, which Undo takes back.
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(sample_of(&d.app).as_deref(), Some("Hat"));
     assert_eq!(data(&d).score, before);
+    compare(&super::mixer::hear(&mut d), &original);
 }
 
 fn sample_of(a: &Studio) -> Option<String> {

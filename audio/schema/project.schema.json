@@ -85,7 +85,7 @@
     "cache": {"type": "boolean", "description": "Allow reuse of a deterministic result. False also invalidates downstream keys for this render."},
     "kernel": {
       "title": "Registered Rust callback",
-      "description": "Source is archived as data. Rust callers supply a matching kernel for each declared function.",
+      "description": "Source is archived as data. Rust callers supply a matching kernel for each declared function. Include external settings in the batch request's kernel_identity or disable caching.",
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "source"],
@@ -128,7 +128,7 @@
     },
     "sample": {
       "title": "WAV source",
-      "description": "Linear interpolation at native sample rate adjusted by speed. Out-of-range source positions produce zero.",
+      "description": "At destination frame start + i, interpolate linearly at offset + i * source_rate * speed / rate. Out-of-range source positions produce zero.",
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "files"],

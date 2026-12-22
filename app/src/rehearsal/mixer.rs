@@ -452,6 +452,34 @@ fn master_and_one_strip_per_track_follow_add_move_delete_and_undo() {
 }
 
 #[test]
+fn mixer_keys_jump_four_strips_and_solo_only_the_current_selection() {
+    let mut d = open();
+    let original = hear(&mut d);
+    click(&mut d, "mixer-kick");
+    d.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(d.app.fl.track, "pad");
+    d.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(d.app.fl.track, "kick");
+    d.key(Key::Home, Modifiers::NONE);
+    assert_eq!(d.app.fl.track, "backing");
+    d.key(Key::A, Modifiers::COMMAND);
+    assert_eq!(d.app.fl.track, "kick");
+    assert_eq!(d.app.fl.tracks.len(), 7);
+    assert!(!d.app.fl.tracks.contains("backing"));
+
+    let t = token(&d);
+    d.key(Key::S, Modifiers::NONE);
+    settle(&mut d, &t);
+    for track in &data(&d).view.tracks {
+        assert_eq!(track.solo, track.id == "kick");
+        assert_eq!(track.heard, track.solo);
+    }
+    assert_ne!(hear(&mut d), original);
+    undo(&mut d);
+    compare(&hear(&mut d), &original);
+}
+
+#[test]
 fn mixer_navigation_layout_and_separator_follow_the_selected_track() {
     let mut d = open();
     click(&mut d, "mixer-kick");

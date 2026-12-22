@@ -7,6 +7,20 @@ use std::{
     io::{BufRead, Cursor},
 };
 
+pub(crate) fn describe() -> Value {
+    let tool: Value = serde_json::from_str(include_str!("listen.json")).expect("valid listen tool");
+    json!({
+        "summary": "Supply the current token and optional arguments to hear the mix without a device. Listen before editing, then repeat the same windows with the new token.",
+        "example": {"op":"listen","token":"T","arguments":{"windows":[{"start":0,"stop":2400}]}},
+        "arguments": tool["inputSchema"],
+        "ranges": format!("Direct listening has one visit from frame 0 through the song plus {} seconds. Use absolute frames with an exclusive stop. Without windows, default to the first 15 seconds and resume at next_start. Minimum 25 ms or the whole visit if shorter.", music::length::MAX_TAIL_SECONDS),
+        "windows": "Use 1 to 64 windows totaling at most 15 seconds per version. Each needs both start and stop, or a positive after with clip (audio), note (score), or clip and event (MIDI). Event windows follow the onset across edits. Keep each window inside its visit.",
+        "reply": "Each excerpt in content starts with text containing JSON metadata (token, rate, visit, frames, audio). Base64 stereo PCM16 WAV blocks follow in audio order. Missing IDs give missing:true and no audio.",
+        "comparison": "The first call returning audio sets the original revision. Cache windows on that revision before editing. Matching windows later return original then current with original_frames. Uncached windows return current only. Reopening resets the cache. On a stale token inspect and review the change before retrying.",
+        "desktop_mcp": "The temporary listen tool takes arguments directly, restricted to approved visits. The approved token and digest must match until audio is returned. Some harnesses get staged WAV paths in files. Only attached notes enable audio_note with a one-based number."
+    })
+}
+
 /// A reviewed audio note, staged in the run's private folder. Numbers start at 1.
 pub fn note_file(number: usize) -> String {
     format!("audio-note-{number}.wav")

@@ -50,14 +50,17 @@ fn wav(path: &std::path::Path) {
     .unwrap();
 }
 
-/// A press on a row, a drag across a few frames and a release.
-fn drag(d: &mut Desktop, from: Pos2, to: Pos2) {
+fn drag_to(d: &mut Desktop, from: Pos2, to: Pos2) {
     d.frame(vec![]);
     d.motion(from);
     d.button(from, true);
     for i in 1..=10 {
         d.motion(from + (to - from) * (i as f32 / 10.));
     }
+}
+
+fn drag(d: &mut Desktop, from: Pos2, to: Pos2) {
+    drag_to(d, from, to);
     d.button(to, false);
     d.frame(vec![]);
     d.check();
@@ -389,6 +392,14 @@ fn instruments_and_effects_load_by_double_click_or_a_drag_onto_a_window() {
     assert_eq!(data(&d).view.tracks[1].id, "sampler-2");
     undo(&mut d);
     let to = d.app.playlist_spot(2, 400.);
+    let before = super::pages::token(&d);
+    let from = at(&d, "browser-item-Sampler");
+    drag_to(&mut d, from, to);
+    d.key(Key::Escape, Modifiers::NONE);
+    d.button(to, false);
+    saved(&mut d);
+    assert_eq!(super::pages::token(&d), before);
+    assert_eq!(data(&d).view.tracks.len(), 1);
     load(&mut d, "Sampler", to);
     assert_eq!(data(&d).view.tracks.len(), 2);
     assert_eq!(d.app.song.as_ref().unwrap().tracks[2].id, "sampler-2");

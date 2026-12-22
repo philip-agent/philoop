@@ -72,6 +72,107 @@ impl Drop for Caller {
 }
 
 #[test]
+fn describe_guides_a_listen_edit_and_checked_undo_without_a_manual() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("beat.phlp");
+        let hit = dir.path().join("hit.wav");
+        fixture::write_sound(&hit, "Kick")?;
+        let mut client = Caller::start(mcp)?;
+        let guide = client.call(json!({"op":"describe"}))?;
+        let commands = &guide["commands"];
+        let operations = guide["operations"].as_array().unwrap();
+        for operation in operations {
+            let op = operation.as_str().unwrap();
+            let summary = &commands[op]["summary"];
+            assert!(
+                summary.is_string() || guide["playlist"][op].is_string(),
+                "{op}"
+            );
+        }
+        for (op, help) in commands.as_object().unwrap() {
+            assert!(operations.iter().any(|name| name == op));
+            assert_eq!(&help["example"]["op"], op);
+        }
+        for op in philoop_agent::PLANNED.iter().chain(philoop_agent::FILED) {
+            assert!(operations.iter().any(|name| name == op), "{op}");
+        }
+        let notes = client.call(json!({"op":"describe","operation":"notes"}))?;
+        assert_eq!(notes["example"]["set"]["hit"], guide["playlist"]["note"]);
+        assert_eq!(notes["fields"], json!(["clip", "set", "remove"]));
+        let listen = client.call(json!({"op":"describe","operation":"listen"}))?;
+        assert_eq!(listen, commands["listen"]);
+        assert!(client
+            .call(json!({"op":"describe","operation":"unknown"}))
+            .is_err());
+        let mut create = commands["new"]["example"].clone();
+        create["path"] = json!(path);
+        let empty = client.call(create)?;
+        let mut import = guide["examples"]["import"].clone();
+        import["path"] = json!(hit);
+        import["token"] = empty["token"].clone();
+        let song = client.call(import)?;
+        let mut window = listen["example"].clone();
+        window["token"] = song["token"].clone();
+        let original = client.call(window.clone())?;
+        let example = |op: &str, token: &Value| {
+            let mut request = commands[op]["example"].clone();
+            request["token"] = token.clone();
+            request
+        };
+        for op in [
+            "start_monitor",
+            "audition",
+            "pull",
+            "cancel",
+            "stop_monitor",
+        ] {
+            let reply = client.call(example(op, &song["token"]))?;
+            if op == "pull" {
+                assert_eq!(reply["audio"].as_array().unwrap().len(), 2400);
+            }
+        }
+        let draft = client.call(example("preview", &song["token"]))?;
+        let edit = client.call(example("edit", &song["token"]))?;
+        let fresh = philoop_music::render(
+            &path,
+            edit["token"].as_str().unwrap(),
+            0,
+            2400,
+            philoop_music::Registry::default(),
+        )?;
+        let preview_frames: Vec<[f32; 2]> =
+            serde_json::from_value(draft["targets"][draft["target"].as_str().unwrap()].clone())?;
+        assert!(preview_frames == fresh);
+        assert!(client.call(window.clone()).is_err());
+        let current = client.call(commands["inspect"]["example"].clone())?;
+        assert_eq!(current["token"], edit["token"]);
+        window["token"] = current["token"].clone();
+        let pair = client.call(window.clone())?;
+        assert!(original["content"][1]["data"].is_string());
+        assert_eq!(pair["content"][1], original["content"][1]);
+        assert_eq!(
+            pair["content"][2]["data"],
+            STANDARD.encode(philoop_agent::listen::wav(48000, &fresh, true)?)
+        );
+        assert_ne!(pair["content"][2]["data"], original["content"][1]["data"]);
+        let mut preview = example("preview_revert", &current["token"]);
+        preview["target"] = current["undo_target"].clone();
+        let proposal = client.call(preview)?;
+        assert_eq!(proposal["digest"], song["digest"]);
+        let mut undo = example("undo", &current["token"]);
+        undo["checked"] = current["digest"].clone();
+        assert!(client.call(undo.clone()).is_err());
+        undo["checked"] = proposal["digest"].clone();
+        let restored = client.call(undo)?;
+        assert_eq!(restored["score"], song["score"]);
+        window["token"] = restored["token"].clone();
+        assert_eq!(client.call(window)?["content"][2], original["content"][1]);
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_and_mcp_share_one_meter() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("meter.phlp");

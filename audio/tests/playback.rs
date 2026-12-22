@@ -102,14 +102,19 @@ fn interrupted_ramp_starts_from_last_sample_and_rejection_is_atomic() -> Result<
     )?;
     s.play(0, vec![[0, 32]], false)?;
     s.submit(10, 11, vec![trim(9, [0., 0.5], 4)])?;
+    assert_eq!(s.status().revision, 0);
+    assert!(s.submit(0, 12, vec![Edit::Remove(1)]).is_err());
     assert_eq!(s.pull(2)?, [[0.75, 0.875], [0.5, 0.75]]);
+    assert_eq!(s.status().revision, 11);
     assert!(s
         .submit(11, 12, vec![Edit::Remove(1), trim(999, [0.; 2], 0)])
         .is_err());
     assert!(s.submit(10, 12, vec![trim(9, [0.; 2], 0)]).is_err());
     s.submit(11, 12, vec![trim(9, [1., 0.], 2)])?;
+    assert_eq!(s.status().revision, 11);
     assert_eq!(s.pull(3)?, [[0.75, 0.375], [1., 0.], [1., 0.]]);
     assert_eq!(s.status().revision, 12);
+    assert_eq!(s.status().applied_at, 2);
     Ok(())
 }
 

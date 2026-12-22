@@ -1,16 +1,105 @@
 //! Explicit trusted stdio entry point. The short-lived listen-only lease has
 //! a separate entry point and never grants access to this command dispatcher.
 use crate::Desk;
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+
+pub(crate) fn describe_request(cmd: &Value) -> Result<Value> {
+    let mut guide = describe();
+    if cmd.get("operation").is_none() {
+        return Ok(guide);
+    }
+    let op = crate::field(cmd, "operation")?;
+    ensure!(
+        guide["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == op),
+        "Unknown operation {op}. Send {{\"op\":\"describe\"}} for the list."
+    );
+    if let Some(entry) = guide["commands"].get_mut(op) {
+        let mut help = entry.take();
+        if op == "handoff" {
+            help["fields"] = guide["handoff"].take();
+        }
+        return Ok(help);
+    }
+    let mut entry = json!({"summary":guide["playlist"][op]});
+    if !matches!(op, "pact_compile" | "plugin_inspect" | "save_plugin") {
+        entry["token"] = json!("Use the current token from inspect.");
+    }
+    if let Some(fields) = crate::arrangement::fields(op) {
+        entry["fields"] = json!(fields);
+    }
+    if op == "notes" {
+        entry["note_fields"] = guide["playlist"]["note_fields"].take();
+    }
+    if op == "sequence" {
+        entry["sequence_operations"] = guide["playlist"]["sequence_operations"].take();
+    }
+    if let Some(example) = guide["examples"].get(op) {
+        entry["example"] = example.clone();
+    }
+    Ok(entry)
+}
+
+fn commands() -> Value {
+    let mut commands = crate::monitor::describe();
+    commands["listen"] = crate::listen::describe();
+    let mut add = |op: &str, summary: &str, mut example: Value| {
+        example["op"] = json!(op);
+        commands[op] = json!({"summary":summary, "example":example});
+    };
+    add(
+        "describe",
+        "Omit operation for the complete guide. No song required.",
+        json!({"operation":"listen"}),
+    );
+    add("new", "Create a 48 kHz song at an unused .phlp path. Optional bpm, playlist:false for a plain score (108 BPM by default). Returns the open view.",
+        json!({"path":"Beat.phlp"}));
+    add("open", "Open the approved .phlp in place. Writes affect this path directly. Verify workspace, token and digest against the intended project. Opening resets the listening cache.",
+        json!({"path":"Beat.phlp"}));
+    add("inspect", "Read the current token, digest, project_sha256, score, files, rate and frames without a token. Review before editing. On conflict inspect again and listen before deciding whether to reapply.",
+        json!({}));
+    add("refresh", "Read the desktop song projection with musician history. For the agent's score and history use inspect.",
+        json!({}));
+    add("changes", "Pass an earlier token from this workspace as since. Read up to 100 changes, then advance since to next until next equals the returned token.",
+        json!({"token":"T","since":"S"}));
+    add("edit", "Apply edits together to the score. Each path is a nonempty list of object keys. Set value to replace or add, omit it to delete. Preview the same edits first. Preserve source IDs.",
+        json!({"token":"T","edits":[{"path":["tracks","backing","gain"],"value":0.5}]}));
+    add("section", "Name a span in frames. Use remove:true instead of span to remove it while keeping referenced notes and clips in place.",
+        json!({"token":"T","name":"Intro","span":[0,2400]}));
+    add("edit_history", "history contains the agent's [undo,redo] stacks, newest last. For a Playlist inspect can_undo, can_redo, undo_target and redo_target before acting.",
+        json!({"token":"T"}));
+    add("preview_revert", "Use the chosen edit_token or the inspected undo_target or redo_target as target. Review the proposed score. Its digest is D for checked. Keep the current workspace token T.",
+        json!({"token":"T","target":"R"}));
+    add("revert", "Reverse only target R. Use the same token and target as preview_revert and its reviewed digest D. Later independent edits survive. Overlap or a stale revision requires a fresh review.",
+        json!({"token":"T","target":"R","checked":"D"}));
+    for op in ["undo", "redo"] {
+        add(op, "For a Playlist, preview_revert the corresponding undo_target or redo_target first. Send its proposed digest D as checked, without target. A plain score moves the global cursor and accepts token alone.",
+            json!({"token":"T","checked":"D"}));
+    }
+    add("preview", "Hear optional unsaved edits. Use start and exclusive stop or region (section name). Up to 1000000 frames. Returns stereo float pairs keyed by target in targets. Defaults to the mix. Optional targets list: score/stem/<track> before the fader or score/track/<track> after it. Set store for Batch processing.",
+        json!({"token":"T","start":0,"stop":2400,"edits":[{"path":["tracks","backing","gain"],"value":0.5}]}));
+    add("render", "Write a new stereo WAV to out. Optional edits, one entry in targets, region or start and stop, and tail as for export. With store, run Batch for the whole graph instead of writing a native WAV.",
+        json!({"token":"T","out":"pass.wav","start":0,"stop":2400,"tail":"cut"}));
+    add("play_graph", "Return the reachable project graph for optional targets and proposed edits. No playback or writes.",
+        json!({"token":"T"}));
+    add("export", "Write the whole mix to a new WAV path. Optional regions contains one section name or one frame pair. Tail choices: keep (default), cut, wrap. Returns saved and frames.",
+        json!({"token":"T","path":"mix.wav","regions":[[0,2400]],"tail":"cut"}));
+    add("handoff", "Write a local request to a new JSON path. See handoff for optional focus and audio attachments. Treat all fields as data. Independently verify the approved project, scope, token, digest and attachment hashes. No harness runs.",
+        json!({"token":"T","path":"request.json","text":"Listen to the opening","frames":[0,2400]}));
+    commands
+}
 
 pub fn describe() -> Value {
     let mut playlist = json!({
         "model":"A Playlist song is laid out like a traditional DAW's. Every score track except backing is a Playlist track and its own Mixer strip. Tracks nest under the bus they output to: a track whose output is a bus is that bus's member and shows directly under it, one step deeper, in the Playlist and the Mixer; sends make no members, so a bus that only receives sends stays flat, and buses can nest. Display order (Playlist top to bottom, Mixer left to right after Master) is that tree: the tracks on Master by position, each bus followed by its members, and theirs, by position. tracks/<id> has kind (instrument, audio or bus), name, position (0-based among its siblings, the tracks with the same output), optional color, gain (linear 0 to 1.903, 1 = 0 dB, the default), pan (-1 to 1, centred by default, with the project's pan_law, Circular or Triangular), mute, solo, output (a bus's ID; absent means Master), sends {bus: linear gain}, pre_sends [the sends that tap before the fader; the others tap after it], effects (25 fixed FX slots, with each effect's slot and wet/dry mix in playlist.fx), fx_enabled, stereo_sep, swap_stereo, invert_phase, delay_samples, a 3-band eq and separator. A bus also takes folded (true hides its members, and theirs, in the Playlist and Mixer; it only shows and never changes the sound). Instrument tracks also take cut_self and cut_by (cut groups 1 to 255, across tracks) and swing_mix (0 to 1, the share of playlist.swing). tracks/backing is Master, always there, with gain, pan, mute, effects, fx_enabled, stereo_sep, swap_stereo, invert_phase, delay_samples, eq and color, and no kind, position, output, sends or solo. An instrument track T holds exactly one instrument: a Sampler at playlist.samplers/T, or at instruments/T a PACT instrument ({op:pact, files:{bundle}, params, state}) or a native one. Its MIDI clips play it. An audio track holds audio clips, clips/<id> {take, span, track, optional mute, group, color, reverse, gain, pan, speed, offset, fades}. A bus holds no clips and sums the tracks that output or send to it. Outputs and sends go to buses only, and a feedback loop through outputs and sends, even at zero gain, is refused. Mute silences a track and its pre-fader sends. Solo is in place: with any track soloed, a track is heard only if it is soloed, downstream of a soloed track (its output chain and send targets) or feeding one; Master is always heard. playlist.markers holds ticks.",
         "clips":"A MIDI clip is playlist.placements/<id> {pattern, tick, track, offset?, length?, mute?, group?} on an instrument track. It plays the notes playlist.patterns/<pattern> {name, events, color?}, whose name and color show on the clip; a new clip's notes have the clip's ID. Copies are independent: duplicate_clip copies the notes, so editing one copy leaves the others as they are. duplicate_clip with linked:true makes a linked copy that shares the notes, so editing either changes both, until unlink_clip gives it notes of its own. slice_clip makes two independent clips and merge_clips one new one. Deleting a clip deletes its notes unless a linked copy still plays them. A clip is length ticks long when set, else to the end of the last bar holding a note, at least one bar, minus offset.",
         "note":{"tick":0,"duration":240,"pitch":60,"velocity":100},
-        "note_fields":"tick and duration count ticks from the clip's start. pitch 0 to 127 (a Sampler plays its sample as it is on C5, 60), velocity 1 to 127, optional pan (-100 to 100), mute, fine_pitch (cents), release (0 to 127) and color (0 to 15, sent as the MIDI channel). A note plays its clip's track's instrument.",
+        "note_fields":"tick counts from the source pattern's start even on trimmed clips. duration is in ticks. pitch 0 to 127 (a Sampler plays its sample as it is on C5, 60), velocity 1 to 127, optional pan (-100 to 100), mute, fine_pitch (-1200 to 1200 cents), release (0 to 127) and color (0 to 15, sent as the MIDI channel). A note plays its clip's track's instrument.",
         "sampler_model":"A Sampler plays its trimmed take (start/length) for each note, forward or reversed, at 2^((pitch-60)/12 + (pitch_cents+fine_pitch)/1200) in Resample mode, with optional normalize, swap_stereo and invert_phase. The note's length doesn't cut it. cut_self/cut_by chokes overlapping notes. An empty Sampler is silent.",
         "samples":"Like an FL Studio project folder, add_track, instrument, load_sample and import copy a sound once into the song's Samples folder under its own name, and takes/<name> holds that relative path. A sound the song already has reuses its copy. Another sound with a taken name gets _2, _3 and so on.",
         "ids":"Track IDs are lowercase words made from names, like kick, kick-2 or acid-sub, never backing or master. Fields named track, to and tracks take track IDs, and master where Master makes sense (track, track_eq, effects). plugin_inspect, plugin_set, plugin_tool, plugin_view and save_plugin take track for an instrument track's PACT instrument. add_track, clone_track, group_tracks, add_clip, duplicate_clip, unlink_clip (the new notes), slice_clip (the right clip), merge_clips, add_effect, replace_effect and import (the clip, with its track as track) return the new ID as id."
@@ -29,7 +118,7 @@ pub fn describe() -> Value {
         ("load_sample", "track (a Sampler track) and file, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live at playback). The Sampler plays it from then on."),
         ("sampler", "track (a Sampler track) and any of start, length, pitch_cents, pitch_range, reverse, normalize, swap_stereo and invert_phase."),
         ("add_clip", "track (an instrument track), tick, optional length (ticks; without it the clip follows its notes, one bar while empty), name (default the track's name) and id. A new empty MIDI clip with notes of its own."),
-        ("notes", "clip, set {event ID: note} to add or change notes and remove [event IDs]. One edit for the whole gesture. Linked copies play the same notes."),
+        ("notes", "clip, set {event ID: complete note} to add or change notes and remove [event IDs]. Keep existing IDs and optional fields when updating. Linked copies play the same notes."),
         ("clip", "clip and name or color (#RRGGBB or null): what its notes show on it, and on its linked copies."),
         ("duplicate_clip", "clip, optional tick (default right after its end), track (an instrument track, default the same), linked (default false) and id. Ctrl+D: an independent copy with notes of its own. With linked:true, Ctrl+Alt+D: a linked copy that shares them."),
         ("unlink_clip", "clip and optional id for its new notes. Gives a linked copy notes of its own. Refuses a clip that isn't linked."),
@@ -41,10 +130,10 @@ pub fn describe() -> Value {
         ("slip_clip", "clip and delta, a signed tick shift of the clip's content."),
         ("group_clips", "clips (MIDI clip IDs) and/or audio (audio clip IDs) and group (a name, or null to ungroup)."),
         ("merge_clips", "clips on one track and optional id. Ctrl+J: one new independent clip spanning them, named after the first. Muted clips add no notes."),
-        ("import", "path (a mono or stereo WAV or AIFF; Playlist songs preserve any valid sample rate natively and scale the clip to song frames), optional start frame (default 0) and track (an audio track). Without track it lands on a new audio track named after the file at the end. Returns the clip as id and its track as track."),
+        ("import", "path to mono or stereo WAV or AIFF at its native rate for a Playlist, or WAV at the project rate for a plain score. Optional start frame (default 0) and track (an audio track). Without track it lands on a new track named after the file. Returns the clip as id and its track as track."),
         ("add_effect", "track (its ID, or master), either kind (gain or lowpass) OR pact_source/pact_file (portable PACT effect, with optional pact_ui monolithic FaceplateSpec JSON and params/state), and optional slot (1 to 25). Adds the effect in that fixed slot or the first free one."),
         ("replace_effect", "track, slot (1 to 25), and either kind (gain or lowpass) OR pact_source/pact_file (with optional pact_ui monolithic FaceplateSpec JSON and params/state). Replaces the slot's effect in one undoable edit."),
-        ("pact_compile", "source (PACT DSP source text) and optional pact_ui (monolithic FaceplateSpec JSON). Compiles directly to a sandboxed PACT v1 .wasm bundle in milliseconds with zero installed compilers, returning ok:true with manifest/has_monolithic_ui/bundle or ok:false with structured line/col diagnostics."),
+        ("pact_compile", "Standalone, no open song required. Supply source (PACT DSP text), optional pact_ui (FaceplateSpec) and pact_theme (ThemeSpec). Returns ok:true with manifest, theme, wasm_bytes, wasm_sha256 and bundle or ok:false with diagnostics. See pact_language in the full describe response for syntax and examples."),
         ("plugin_inspect", "track (an instrument track's PACT instrument) or effect, in the open song, or plugin_path (optional index) for local CLAP/VST3 plugins. Returns unified OAC manifest, current param values, structured JSON state, has_monolithic_ui, ui_mode (monolithic|agent_oac|stock), active_view, stock_ui flag, and auto_view."),
         ("plugin_set", "track (its PACT instrument) or effect, plus params {key: value} and/or state JSON object. Validates against the OAC manifest and updates parameters/state in one atomic undoable edit."),
         ("plugin_tool", "track (its PACT instrument) or effect, tool (semantic tool name), and optional arguments object. Runs the sandboxed PACT tool and commits the resulting state in one atomic undoable edit."),
@@ -57,12 +146,12 @@ pub fn describe() -> Value {
         ("swing", "swing (0 to 1). Sets project main swing (50% = 2:1 triplet shuffle on odd 16ths), scaled by each instrument track's swing_mix."),
         ("pan_law", "pan_law: circular (default) or triangular."),
         ("edit_patch", "id (patch effect), graph (nodes and outputs). Validate playback before committing."),
-        ("arrange", "One transaction of edits [{path:[...],value:...}]. Omit value to remove an existing entry."),
+        ("arrange", "One Playlist transaction of edits [{path:[...],value:...}]. Omit value to remove an entry. On an existing [clips,id,span] use frames:[start,stop] instead of value to preserve beat or frame units. Audio offsets count source frames. fade_in and fade_out count project frames."),
         ("tempo", "bpm, 10 to 522 with up to three decimals, as in FL Studio. It sets the first entry of the tempo map (see time). Everything stays on its bar."),
         ("time", "960 ticks per beat, 240 per sixteenth. Notes, MIDI clips and markers use ticks. Audio uses frames. The score's tempo map is [[beat, bpm], ...]: each beat counts quarter notes from the song's start, not ticks, the first is 0 and each later one is greater, so [[0,100],[16,140]] plays 100 BPM for four bars of 4/4, then 140. Arrange it at path [\"tempo\"]. Optional score meter [beats, unit], default [4,4]; PACT plugins hear it as their time signature."),
         ("history", "Use can_undo and can_redo on this song. For undo_target or redo_target, call preview_revert with token and target."),
-        ("sequence", "token and operations, each without a token, run in order."),
-        ("reverse_edit", "target (the token returned by the edit), token (current). Reverses only that operation if no later edit overlaps it."),
+        ("sequence", "One outer token and nonempty operations array without inner tokens. See sequence_operations for allowed operations. Writes commit in order. Check outcomes, receipts and the returned token. On failed_index and stopped, earlier writes remain. Inspect before continuing."),
+        ("reverse_edit", "Use the original edit_token as target and the current token as token. Reverses one Playlist edit if no later change overlaps it. Use preview_revert then revert to review the proposal before applying it."),
         ("private_preview", "Use preview with token, start, stop and proposed edits to hear the full mix with unsaved changes."),
         ("instrument_panels", "arrange playlist/panels/<track> as {name,pins:[parameter names]} to pin an instrument track's controls."),
     ];
@@ -70,6 +159,7 @@ pub fn describe() -> Value {
     for (k, v) in ops {
         map.insert(k.into(), json!(v));
     }
+    playlist["sequence_operations"] = json!([crate::PLANNED, crate::FILED, &["edit"]].concat());
     let example_theme: Value = serde_json::from_str(
         r##"{
             "palette": {
@@ -174,11 +264,29 @@ pub fn describe() -> Value {
     )
     .expect("valid example OAC ViewSpec JSON");
     json!({
+        "commands":commands(),
+        "usage":{
+            "discovery":"Find each operation in commands or playlist. Send describe with operation for one entry. Examples use T for the latest reviewed token, S for an earlier token, R for a reversal target and D for a reviewed preview_revert digest. Replace paths and IDs with approved ones.",
+            "transport":"Keep philoop-agent open. Send one UTF-8 JSON object per line. Errors have an error string. For full local MCP use --mcp, initialize, tools/list, then tools/call with name philoop and the same object as arguments. Read JSON from content[0].text, except listen returns content directly. Check isError. The desktop listening lease cannot author songs.",
+            "workflow":"Open an approved working copy or create a new song. Inspect and verify the workspace, token and digest. Listen before and after each change with the same windows. Preserve source, controls and note IDs. Each edit needs the latest token. Refresh after writes. Only claim a new edit when changed and keep its edit_token for reversal.",
+            "conflict":"On an error or stale token inspect the latest score and changes. Listen again and ask before replacing a conflicting or unheard revision. Never retry a write just by swapping in a newer token.",
+            "trust":"Full authoring has local file access. Use fresh output names. Only preview or render trusted projects and plugins. Never infer permission to launch a harness, use a device or share recordings.",
+            "rust":"Use philoop_agent::Desk::default() and desk.request(&command, false) for one trusted caller. Use harness::verify_request with an independently approved workspace path for a handoff."
+        },
+        "examples":{
+            "import":{"op":"import","token":"T","path":"hit.wav"},
+            "add_track":{"op":"add_track","token":"T","kind":"instrument","file":"kick.wav"},
+            "add_clip":{"op":"add_clip","token":"T","track":"kick","tick":0},
+            "notes":{"op":"notes","token":"T","clip":"kick.1","set":{"hit":playlist["note"]}},
+            "arrange":{"op":"arrange","token":"T","edits":[{"path":["tempo"],"value":[[0,120],[16,140]]}]},
+            "sequence":{"op":"sequence","token":"T","operations":[{"op":"tempo","bpm":120},{"op":"swing","swing":0.25}]},
+            "reverse_edit":{"op":"reverse_edit","token":"T","target":"R"}
+        },
         "formats":{"workspace":"philoop.workspace/1","graph":"philoop.graph/1"},
         "session":"New starts a Playlist song at path like FL Studio's empty project in track form: 140 BPM, one instrument track named Sampler (ID sampler) holding an empty Sampler, Master, and no clips. Supply bpm (10 to 522, up to three decimals) for another tempo. Use playlist:false for an empty plain score with the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "length":"A song has no length setting. frames is the first bar line after the end of its last MIDI clip, audio clip, note, region, marker or automation point. A Sampler's sample, releases and echoes ring on past it, like a tail. Edits past the end lengthen it and removals shorten it, up to 24 hours. listen, preview and export ranges can reach past the end into the tail and the silence after it. export of the whole song or of regions takes tail keep (default: render after the end until the output stays below -90 dBFS for 2 s, at most 30 s, like Leave remainder in FL Studio; after a passage nothing new starts while its releases and echoes finish), cut (stop exactly at the end) or wrap (one pass as Repeat plays it, so the echoes from the end sound over the start, for loops). Repeat keeps reverb, echoes and releases ringing into the next pass, like FL Studio. WAVs past 4 GiB are RF64.",
         "operations":[
-            "describe","new","open","inspect","changes","edit",
+            "describe","new","open","inspect","refresh","changes","edit",
             "add_track","track","solo","delete_track","clone_track","move_track","group_tracks","send","track_eq",
             "instrument","load_sample","sampler",
             "add_clip","notes","clip","duplicate_clip","unlink_clip","move_clip","delete_clip","trim_clip","slice_clip","mute_clip","slip_clip","group_clips","merge_clips",

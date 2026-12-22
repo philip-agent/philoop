@@ -404,7 +404,7 @@ impl Desk {
         }
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
-            "describe" => return Ok(mcp::describe()),
+            "describe" => return mcp::describe_request(cmd),
             "pact_compile" => return pact::compile_op(cmd),
             "plugin_inspect" if cmd.get("plugin_path").is_some() => {
                 if cmd.get("token").is_some() {
