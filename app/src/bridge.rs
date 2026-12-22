@@ -107,12 +107,8 @@ fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
         .map_err(serde::de::Error::custom)
 }
 
-/// A Playlist song as FL Studio's windows show it. `view` holds the Channel
-/// rack in order, the patterns with their automatic lengths, the pattern
-/// clips on their Playlist tracks, the named or muted Playlist tracks, the
-/// mixer (Master, then the inserts), the markers in ticks and the audio
-/// clips on their Playlist tracks, with each pattern clip's frames and
-/// miniature. The song's `tracks` are its mixer strips, with the waveforms.
+/// The score projection shared by the Playlist, Piano roll and Mixer.
+/// The song's timeline tracks also hold the audio waveforms.
 #[derive(Deserialize)]
 #[serde(try_from = "PageProjection")]
 pub struct Pages {
@@ -161,12 +157,13 @@ pub struct Region {
     pub end: u64,
 }
 
-/// A mixer strip of a Playlist song: Master, then the inserts by number,
+/// A mixer strip of a Playlist song: Master, then tracks in Playlist order,
 /// with the notes and audio clips that play through it.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Track {
     pub id: String,
     pub name: String,
+    #[allow(dead_code)]
     pub instrument: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
@@ -381,7 +378,6 @@ pub struct Event {
     /// The song opened from its last backup, so its changes are unsaved.
     pub reverted: bool,
     pub created: Vec<String>,
-    pub studio: Option<Value>,
     pub receipt: Option<Value>,
     #[serde(skip)]
     pub direct: bool,
@@ -389,9 +385,6 @@ pub struct Event {
     pub refresh: bool,
     #[serde(skip)]
     pub save_finished: bool,
-    #[serde(skip)]
-    pub inspection_id: Option<String>,
-    pub studio_error: Option<String>,
     // The answer to a message check, prepared or refused.
     #[serde(skip)]
     pub reviewed: bool,
@@ -410,6 +403,7 @@ pub struct Event {
     pub setup_failed: bool,
     pub setup_finished: bool,
     pub saved_song: Option<PathBuf>,
+    pub saved_plugin: Option<PathBuf>,
     pub saved_digest: Option<String>,
     pub digest: Option<String>,
     pub title: Option<String>,
@@ -425,9 +419,7 @@ pub fn background_command(path: PathBuf) -> Command {
 pub struct Bridge {
     writer: Option<std::thread::JoinHandle<()>>,
     pending: usize,
-    inspections: usize,
     fence: philoop::harness::Fence,
-    pub grants: philoop::Grants,
     commands: Option<std::sync::mpsc::Sender<Value>>,
     pub events: Receiver<Event>,
     requested: u64,
@@ -452,10 +444,8 @@ impl Bridge {
     pub fn unsettled(&self) -> bool {
         self.pending > 0
     }
-    // A cancelled read still drains before shutdown. It cannot write to
-    // the old project or prevent the next load on this same serial worker.
     pub fn blocks_switch(&self) -> bool {
-        self.pending > self.inspections
+        self.pending > 0
     }
     pub fn revoke(&self) {
         self.fence.revoke()
@@ -465,7 +455,6 @@ impl Bridge {
         let (commands, writer) = channel::<Value>();
         let (tx, events) = channel();
         let desk = philoop::Desk::default();
-        let grants = desk.grants.clone();
         let harness = philoop::harness::Harness::default();
         let fence = harness.fence();
         let owner = std::thread::Builder::new()
@@ -474,9 +463,7 @@ impl Bridge {
         Ok(Self {
             writer: Some(owner),
             pending: 0,
-            inspections: 0,
             fence,
-            grants,
             commands: Some(commands),
             events,
             requested: 0,
@@ -495,9 +482,6 @@ impl Bridge {
     pub fn settle(&mut self, mut event: Event) -> Option<Event> {
         if event.completed {
             self.pending -= 1;
-            if event.inspection_id.is_some() {
-                self.inspections -= 1;
-            }
         }
         if event.closed {
             self.received = self.requested;
@@ -527,32 +511,22 @@ impl Bridge {
     }
 
     pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
-        let load = matches!(message["op"].as_str(), Some("new" | "open" | "demo"));
+        let load = matches!(message["op"].as_str(), Some("new" | "open"));
         if load {
             message["load_id"] = Value::from(self.requested + 1);
         }
         if message["op"] == "cancel_harness" {
             self.revoke()
         }
-        let inspection = inspection_id(&message).is_some();
         self.commands.as_ref().unwrap().send(message).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Authoring bridge closed")
         })?;
         self.pending += 1;
-        if inspection {
-            self.inspections += 1;
-        }
         if load {
             self.requested += 1;
         }
         Ok(())
     }
-}
-
-fn inspection_id(cmd: &Value) -> Option<&str> {
-    cmd["inspection_id"]
-        .as_str()
-        .filter(|_| cmd["op"] == "source")
 }
 
 fn author(
@@ -572,7 +546,6 @@ fn author(
             event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
             event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
             event.save_finished = command.is_some_and(|cmd| cmd["op"] == "save_song");
-            event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
             event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
             event.working = working;
             let sent = tx.send(event).is_ok();
@@ -585,16 +558,6 @@ fn author(
         match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
             Ok(cmd) => {
                 let op = cmd["op"].as_str().unwrap_or_default();
-                let source = matches!(
-                    op,
-                    "source"
-                        | "read_python"
-                        | "change"
-                        | "authorize"
-                        | "processor_undo"
-                        | "processor_redo"
-                        | "controls"
-                );
                 let response = harness.handle(&mut desk, &cmd);
                 let working = if response.is_ok() {
                     desk.take_working()
@@ -602,34 +565,7 @@ fn author(
                     None
                 };
                 let result = match response {
-                    Ok(mut v) if source => {
-                        v["base"] = cmd["token"].clone();
-                        if matches!(op, "change" | "controls") && v["token"].is_string() {
-                            // Refresh the exact saved baseline off the UI thread.
-                            // Do not turn a failed read into a failed build.
-                            match desk.request(
-                                &serde_json::json!({"op":"source","token":v["token"]}),
-                                true,
-                            ) {
-                                Ok(updated) => v["updated"] = updated,
-                                Err(e) => {
-                                    v["refresh_error"] = Value::String(format!(
-                                        "Saved. Copy your draft before reloading. {e:#}"
-                                    ))
-                                }
-                            }
-                        }
-                        serde_json::json!({"studio":v,"status":v["status"]})
-                    }
                     Ok(v) => v,
-                    Err(e) if source => {
-                        let status = match op {
-                            "change" => "Sound change failed",
-                            "source" => "Could not load sound source",
-                            _ => "Sound request failed",
-                        };
-                        serde_json::json!({"studio_error":format!("{e:#}"),"status":status})
-                    }
                     Err(e) if matches!(op, "install_harness" | "discover_harnesses") => {
                         serde_json::json!({
                             "setup_failed":true,"setup_finished":true,"setup_message":format!("{e:#}")
@@ -639,6 +575,7 @@ fn author(
                         let title = match op {
                             "export" => Some("WAV export failed"),
                             "save_song" => Some("Save song failed"),
+                            "save_plugin" => Some("Save plugin failed"),
                             _ => None,
                         };
                         let message = match title {

@@ -1,32 +1,13 @@
 //! FL Studio's toolbar: the main menu and the transport on the first row,
-//! the hint bar, the window buttons and the pattern selector on the second.
+//! the hint bar and global snap on the second.
 use super::*;
-use crate::controls::{MenuBar, PatSong, Toggle};
+use crate::controls::{MenuBar, Toggle};
 use egui_phosphor::regular as ph;
 
-const MENUS: [&str; 7] = ["FILE", "EDIT", "ADD", "PATTERNS", "VIEW", "OPTIONS", "HELP"];
+const MENUS: [&str; 6] = ["FILE", "EDIT", "ADD", "VIEW", "OPTIONS", "HELP"];
 
-/// The voices of ADD › Channel, as `add_channel` takes them: Philoop's
-/// empty Sampler, the four Starter instruments and the synthetic drums.
-pub(super) const VOICES: [(&str, &str, Option<&str>); 8] = [
-    ("Sampler", "sampler", None),
-    ("Glass Keys", "instrument", Some("Glass Keys")),
-    ("Velvet Pad", "instrument", Some("Velvet Pad")),
-    ("Sub Bass", "instrument", Some("Sub Bass")),
-    ("Ripple Arp", "instrument", Some("Ripple Arp")),
-    ("Kick", "sampler", Some("Kick")),
-    ("Snare", "sampler", Some("Snare")),
-    ("Hat", "sampler", Some("Hat")),
-];
-
-/// The windows the toolbar's buttons and VIEW toggle, with their keys.
-const WINDOWS: [(Win, &str, &str, &str); 5] = [
-    (Win::Playlist, "Playlist", ph::ROWS, "F5"),
-    (Win::ChannelRack, "Channel rack", ph::DOTS_NINE, "F6"),
-    (Win::PianoRoll, "Piano roll", ph::PIANO_KEYS, "F7"),
-    (Win::Mixer, "Mixer", ph::FADERS, "F9"),
-    (Win::Agent, "Agent", ph::CHAT_CIRCLE_DOTS, ""),
-];
+/// FL Studio's key for the browser, which holds the agent sessions.
+pub(crate) const BROWSER_KEY: &str = "Alt+F8";
 
 /// A menu item with its shortcut, found by tests as `item-<key>`. A click
 /// closes the menu.
@@ -70,21 +51,6 @@ impl Studio {
                 self.menu(title, ui, s)
             });
         let mut x = menus.right() + 10.;
-        let switch = PatSong::new(self.fl.mode == Mode::Pattern)
-            .probe("patsong")
-            .show(ui, Id::new("patsong"), rect(x, one.top() + 1., 36., 30.));
-        if switch.response.hovered() {
-            self.hint("Pattern or song mode   L");
-        }
-        if switch.switch {
-            self.switch_mode();
-        }
-        match switch.open {
-            Some(controls::Half::Pat) => self.open_window(Win::ChannelRack),
-            Some(controls::Half::Song) => self.open_window(Win::Playlist),
-            None => {}
-        }
-        x += 42.;
         // Play, as Space, and Stop.
         let play = rect(x, one.top() + 3., 30., 26.);
         let response = target(ui, play, "play");
@@ -136,7 +102,6 @@ impl Studio {
                 self.fl.paused_in_place = false;
                 self.position = self.range.map_or(0, |r| r[0]);
                 self.fl.play_origin = self.position;
-                self.loop_frame = 0;
             }
         }
         x += 34.;
@@ -150,7 +115,7 @@ impl Studio {
         }
         if repeat.clicked() {
             self.repeat = !self.repeat;
-            if self.playing && !self.playing_file && self.looping.is_none() {
+            if self.playing && !self.playing_file {
                 self.send(json!({"op":"repeat","repeat":self.repeat}));
             }
         }
@@ -168,11 +133,7 @@ impl Studio {
         }
         p.block(face, 4, rgb(0x141518));
         p.outline(face, 4, rgb(0x3a3c43));
-        let frame = if self.looping.is_some() {
-            self.loop_frame
-        } else {
-            self.position
-        };
+        let frame = self.position;
         let (clock_str, unit_str) = if self.fl.clock_bars {
             match &s.pages {
                 Some(d) => (fl::clock_bars_text(&d.clock, s.meter, frame), "BAR:B:S"),
@@ -227,33 +188,8 @@ impl Studio {
         {
             self.dialog = Dialog::Recovery;
         }
-        // The window buttons, lit while their window shows.
-        let mut x = hints.right() + 10.;
-        for (win, name, glyph, key) in WINDOWS {
-            let visible = self.fl.windows.is_visible(&win);
-            let response = Toggle::new(glyph, visible)
-                .probe(&format!("button-{name}"))
-                .show(
-                    ui,
-                    Id::new(("window-button", name)),
-                    rect(x, two.top() + 3., 30., 26.),
-                );
-            if response.hovered() {
-                self.hint(if key.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{name}   {key}")
-                });
-            }
-            if response.clicked() {
-                self.toggle_window(win);
-            }
-            x += 32.;
-        }
-        let pat_rect = rect(x + 10., two.top() + 3., 200., 26.);
-        self.pattern_selector(ui, s, pat_rect);
-        // Global snap selector (magnet), beside the pattern selector.
-        let snap_rect = rect(pat_rect.right() + 10., two.top() + 3., 92., 26.);
+        let x = hints.right();
+        let snap_rect = rect(x + 10., two.top() + 3., 92., 26.);
         self.global_snap_selector(ui, snap_rect);
     }
 
@@ -300,137 +236,6 @@ impl Studio {
         });
     }
 
-    /// FL Studio's pattern selector: a menu of the patterns, the current
-    /// one's name and + for the next empty pattern.
-    fn pattern_selector(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
-        let Some(d) = &s.pages else {
-            return;
-        };
-        let p = ui.painter().clone();
-        let arrow = Rect::from_min_size(r.min, vec2(20., r.height()));
-        let plus = Rect::from_min_max(pos2(r.right() - 22., r.top()), r.max);
-        let name = Rect::from_min_max(
-            pos2(arrow.right() + 2., r.top()),
-            pos2(plus.left() - 2., r.bottom()),
-        );
-        let opener = target(ui, arrow, "pattern-menu");
-        self.pages.probe("pattern-menu", arrow.center());
-        p.block(
-            arrow,
-            3,
-            if opener.hovered() {
-                LINE
-            } else {
-                rgb(0x2b2c31)
-            },
-        );
-        let c = arrow.center();
-        p.add(Shape::convex_polygon(
-            vec![c + vec2(-3., -5.), c + vec2(4., 0.), c + vec2(-3., 5.)],
-            WHITE,
-            Stroke::NONE,
-        ));
-        let popup = Id::new("pattern-picker");
-        if opener.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(popup));
-        }
-        if opener.hovered() {
-            self.hint("Choose the current pattern");
-        }
-        let mut picked = None;
-        popup_below_widget(ui, popup, &opener, PopupCloseBehavior::CloseOnClick, |ui| {
-            ui.set_min_width(180.);
-            let s = ui.spacing_mut();
-            s.interact_size.y = 22.;
-            s.item_spacing.y = 0.;
-            for row in &d.view.patterns {
-                let chosen = ui.selectable_label(row.id == self.fl.pattern, &row.name);
-                self.pages
-                    .probe(&format!("pattern-item-{}", row.id), chosen.rect.center());
-                if chosen.clicked() {
-                    picked = Some(row.id.clone());
-                }
-            }
-        });
-        if let Some(id) = picked {
-            self.select_pattern(&id);
-        }
-        let name_resp = target(ui, name, "pattern-name");
-        if name_resp.hovered() {
-            self.hint("Current pattern (wheel to switch)");
-            let wheel = ui.input(|i| i.raw_scroll_delta.y);
-            if wheel != 0. && d.view.patterns.len() > 1 {
-                if let Some(pos) = d.view.patterns.iter().position(|r| r.id == self.fl.pattern) {
-                    let next = if wheel > 0. {
-                        pos.saturating_sub(1)
-                    } else {
-                        (pos + 1).min(d.view.patterns.len() - 1)
-                    };
-                    if next != pos {
-                        let id = d.view.patterns[next].id.clone();
-                        self.select_pattern(&id);
-                    }
-                }
-                ui.input_mut(|i| {
-                    i.raw_scroll_delta = Vec2::ZERO;
-                    i.smooth_scroll_delta = Vec2::ZERO;
-                });
-            }
-        }
-        p.block(name, 3, rgb(0xc2d1d8));
-        p.with_clip_rect(name.shrink(2.)).text(
-            pos2(name.right() - 8., name.center().y),
-            Align2::RIGHT_CENTER,
-            fl::pattern_name(d, &self.fl.pattern),
-            FontId::proportional(15.),
-            rgb(0x1c265f),
-        );
-        self.pages.probe("pattern-name", name.center());
-        let add = target(ui, plus, "pattern-plus");
-        self.pages.probe("pattern-plus", plus.center());
-        p.block(plus, 3, if add.hovered() { LINE } else { rgb(0x2b2c31) });
-        p.label(plus.center(), Align2::CENTER_CENTER, ph::PLUS, 14., WHITE);
-        if add.hovered() {
-            self.hint("Add the next empty pattern");
-        }
-        if add.clicked() {
-            self.new_pattern(d);
-        }
-    }
-
-    /// The next empty pattern, as FL Studio's + and PATTERNS › New make it,
-    /// becomes the current one.
-    pub(crate) fn new_pattern(&mut self, d: &Pages) {
-        let mut cmd = json!({"op":"new_pattern"});
-        if let Ok(id) = philoop::ArrangementEdit::plan(&d.score, &d.clock, &cmd).map(|plan| plan.id)
-        {
-            cmd["id"] = json!(id);
-        }
-        let before = self.pages.saves.count();
-        self.fl_edit(cmd.clone());
-        if self.pages.saves.count() > before {
-            if let Some(id) = cmd["id"].as_str() {
-                self.select_pattern(id);
-            }
-        }
-    }
-
-    /// FL Studio's Clone, which makes the copy current.
-    pub(crate) fn clone_pattern(&mut self, d: &Pages) {
-        let mut cmd = json!({"op":"clone_pattern","pattern":self.fl.pattern});
-        if let Ok(id) = philoop::ArrangementEdit::plan(&d.score, &d.clock, &cmd).map(|plan| plan.id)
-        {
-            cmd["id"] = json!(id);
-        }
-        let before = self.pages.saves.count();
-        self.fl_edit(cmd.clone());
-        if self.pages.saves.count() > before {
-            if let Some(id) = cmd["id"].as_str() {
-                self.select_pattern(id);
-            }
-        }
-    }
-
     /// A marker at the song position, named as FL Studio numbers them.
     fn add_marker(&mut self, d: &Pages) {
         let beat = d.clock.display_beat(self.position).unwrap_or_default();
@@ -460,16 +265,6 @@ impl Studio {
                 }
                 if item(ui, &mut self.pages, "open", "Open…", &keys("O")) {
                     self.open();
-                }
-                if item(ui, &mut self.pages, "demo", "Open demo song", "") {
-                    let demo = json!({"op":"demo","playlist":true});
-                    // Rehearsals make the demo in their own folder, never in
-                    // Philoop's home.
-                    #[cfg(test)]
-                    let demo = self.probes.demo_path.take().map_or(demo, |path| {
-                        json!({"op":"new","demo":true,"playlist":true,"bpm":120,"path":path})
-                    });
-                    self.send(demo);
                 }
                 ui.separator();
                 if item(ui, &mut self.pages, "save", "Save", &keys("S")) {
@@ -521,80 +316,47 @@ impl Studio {
                 }
             }
             "ADD" => {
-                let mut chosen = None;
-                let channel = ui.menu_button("Channel", |ui| {
-                    for (name, kind, voice) in VOICES {
-                        if item(ui, &mut self.pages, &format!("channel-{name}"), name, "") {
-                            chosen = Some((kind, voice));
+                let Some(d) = pages else { return };
+                let instruments = ui.menu_button("Instrument track", |ui| {
+                    if item(ui, &mut self.pages, "instrument-Sampler", "Sampler", "") {
+                        self.fl_edit_later(json!({"op":"add_track","kind":"instrument"}));
+                    }
+                    for (name, path) in self.fl.browser.pact_instruments() {
+                        if item(
+                            ui,
+                            &mut self.pages,
+                            &format!("instrument-{name}"),
+                            &name,
+                            "",
+                        ) {
+                            self.fl_edit_later(
+                                json!({"op":"add_track","kind":"instrument","pact_file":path}),
+                            );
                         }
                     }
                 });
                 self.pages
-                    .probe("item-channel", channel.response.rect.center());
-                if let Some((kind, voice)) = chosen {
-                    let mut cmd = json!({"op":"add_channel","kind":kind});
-                    if let Some(voice) = voice {
-                        cmd["voice"] = json!(voice);
-                    }
-                    if let Some(group) = self.fl.rack.filter.custom_group() {
-                        cmd["group"] = json!(group);
-                    }
-                    self.fl_edit_later(cmd);
+                    .probe("item-instrument-track", instruments.response.rect.center());
+                if item(ui, &mut self.pages, "audio-track", "Audio track", "") {
+                    self.fl_edit_later(json!({"op":"add_track","kind":"audio"}));
                 }
-                if let Some(d) = pages {
-                    if item(ui, &mut self.pages, "add-pattern", "Pattern", "") {
-                        self.new_pattern(d);
-                    }
-                    if item(ui, &mut self.pages, "marker", "Marker", "") {
-                        self.add_marker(d);
-                    }
+                if item(ui, &mut self.pages, "bus", "Bus", "") {
+                    self.fl_edit_later(json!({"op":"add_track","kind":"bus"}));
                 }
-            }
-            "PATTERNS" => {
-                let Some(d) = pages else {
-                    return;
-                };
-                let some = self.current_pattern().is_some();
-                if item(ui, &mut self.pages, "pattern-new", "New", "F4") {
-                    self.new_pattern(d);
-                }
-                if item_if(
-                    ui,
-                    &mut self.pages,
-                    "pattern-clone",
-                    "Clone",
-                    &keys("Shift+C"),
-                    some,
-                ) {
-                    self.clone_pattern(d);
-                }
-                let can_split = some
-                    && d.view
-                        .patterns
-                        .iter()
-                        .find(|p| p.id == self.fl.pattern)
-                        .is_some_and(|p| p.channels.len() >= 2);
-                if item_if(
-                    ui,
-                    &mut self.pages,
-                    "pattern-split",
-                    "Split by channel",
-                    "",
-                    can_split,
-                ) {
-                    self.fl_edit(json!({"op":"split_pattern","pattern":self.fl.pattern}));
-                }
-                if item_if(ui, &mut self.pages, "pattern-rename", "Rename", "F2", some) {
-                    self.rename_pattern(d);
-                }
-                if item_if(ui, &mut self.pages, "pattern-delete", "Delete", "", some) {
-                    self.fl_edit(json!({"op":"delete_pattern","pattern":self.fl.pattern}));
+                if item(ui, &mut self.pages, "marker", "Marker", "") {
+                    self.add_marker(d);
                 }
             }
             "VIEW" => {
-                for (win, name, _, key) in WINDOWS {
+                if item(ui, &mut self.pages, "view-Browser", "Browser", BROWSER_KEY) {
+                    self.toggle_browser();
+                }
+                for (pane, name, key) in [
+                    (Pane::Mixer, "Mixer", "F9"),
+                    (Pane::PianoRoll, "Piano roll", "F7"),
+                ] {
                     if item(ui, &mut self.pages, &format!("view-{name}"), name, key) {
-                        self.toggle_window(win);
+                        self.toggle_pane(pane);
                     }
                 }
                 ui.separator();
@@ -604,16 +366,6 @@ impl Studio {
                 }
                 if item(ui, &mut self.pages, "default-layout", "Default layout", "") {
                     self.default_layout();
-                }
-                let mut into = false;
-                let arrange = ui.menu_button("Arrange windows", |ui| {
-                    into = item(ui, &mut self.pages, "into-workspace", "Into workspace", "");
-                });
-                self.pages
-                    .probe("item-arrange", arrange.response.rect.center());
-                if into {
-                    self.fl.windows.arrange_into_workspace();
-                    self.remember_layout();
                 }
             }
             "OPTIONS" => {
@@ -635,35 +387,6 @@ impl Studio {
                     self.fl.allow_left_resize = left_resize;
                     ui.close_menu();
                 }
-                let ready = !self.playing && !self.pending() && !self.agent.running;
-                if item_if(
-                    ui,
-                    &mut self.pages,
-                    "sound-source",
-                    "Sound source and controls…",
-                    "",
-                    ready,
-                ) {
-                    self.inspect_sound(s);
-                }
-                for (op, key, label, target) in [
-                    (
-                        "processor_undo",
-                        "sound-undo",
-                        "Undo sound change",
-                        self.bench.undo.clone(),
-                    ),
-                    (
-                        "processor_redo",
-                        "sound-redo",
-                        "Redo sound change",
-                        self.bench.redo.clone(),
-                    ),
-                ] {
-                    if target.is_some() && item_if(ui, &mut self.pages, key, label, "", ready) {
-                        self.send(json!({"op":op,"target":target}));
-                    }
-                }
                 if item(ui, &mut self.pages, "harness", "Choose harness", "") {
                     self.scan_harnesses();
                     self.dialog = Dialog::Harness;
@@ -676,16 +399,6 @@ impl Studio {
         }
     }
 
-    /// PATTERNS › Rename and F2: the current pattern's name in a dialog.
-    pub(crate) fn rename_pattern(&mut self, d: &Pages) {
-        if self.current_pattern().is_none() {
-            return;
-        }
-        self.name = fl::pattern_name(d, &self.fl.pattern).into();
-        self.fl.rename.focus = true;
-        self.dialog = Dialog::Rename;
-    }
-
     /// The hint bar: what is under the mouse, else the status.
     pub(super) fn hint_bar(&mut self, ui: &mut Ui) {
         let r = rect(14., 34., 352., 28.);
@@ -693,8 +406,8 @@ impl Studio {
         let text = self
             .fl
             .hint
-            .clone()
-            .unwrap_or_else(|| self.display_status().to_owned());
+            .as_deref()
+            .unwrap_or_else(|| self.display_status());
         ui.painter().with_clip_rect(r).text(
             pos2(r.left(), r.center().y),
             Align2::LEFT_CENTER,

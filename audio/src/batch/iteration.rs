@@ -45,13 +45,7 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     } else {
         serde_json::from_value(req["targets"].clone()).context("targets must be a nonempty list")?
     };
-    let order = project::validate(p, &targets)?;
-    if let Some(adapter) = req["_host"]["vst3"]
-        .as_str()
-        .filter(|_| project::uses_vst3(p, &order))
-    {
-        r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
-    }
+    let _order = project::validate(p, &targets)?;
     let p = &r["project"];
     let plan = matches!(text(req, "action"), "plan" | "host_plan");
     let window = !windows(req, num(&p["frames"]))?.is_empty();
@@ -177,15 +171,6 @@ fn audition(r: &mut Value, directory: &Path) -> Result<(Option<Value>, Value)> {
 pub fn dispatch(request: &Value, host: &mut Host) -> Result<Value> {
     let start = Instant::now();
     let pinned = match text(request, "action") {
-        // Do not send downloads through the trusted path resolver, planner,
-        // audition or worker selection. Only verified output handling is shared.
-        "host_sandbox" => {
-            let temp = tempfile::tempdir()?;
-            let mut sandbox = request.clone();
-            sandbox["destination"] = json!(temp.path());
-            let manifest = sandbox::run(&sandbox)?;
-            return deliver(manifest, json!({}), temp.path(), start, host);
-        }
         "host_audition" if request.get("manifest").is_some() => return baseline(request),
         "host_audition" => true,
         "host_plan" | "host_preview" => false,

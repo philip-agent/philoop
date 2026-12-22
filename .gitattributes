@@ -1,4 +1,3 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 Cargo.lock text eol=lf
-music/src/starter/v1.rs text eol=lf

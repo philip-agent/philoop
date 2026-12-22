@@ -194,6 +194,21 @@ impl Clock {
         let s = &self.segments[self.segments.partition_point(|p| p.frame <= frame) - 1];
         &s.beat + (frame - &s.frame) / &s.step
     }
+    /// Each tempo of the map from the frame where it starts, in BPM, with
+    /// the quarter note it starts on, for a plugin that follows the song's
+    /// tempo.
+    pub fn tempo_changes(&self) -> Vec<(u64, f64, f64)> {
+        let minute = Q::from_integer(BigInt::from(self.rate) * 60);
+        self.segments
+            .iter()
+            .filter_map(|s| {
+                let frame = (&s.frame + Q::new(One::one(), 2.into()))
+                    .to_integer()
+                    .to_u64()?;
+                Some((frame, (&minute / &s.step).to_f64()?, s.beat.to_f64()?))
+            })
+            .collect()
+    }
     /// Use the exact inverse tempo map, rounding only for drawing the playhead.
     pub fn display_beat(&self, frame: u64) -> Option<f64> {
         self.beat_at(frame).to_f64().filter(|v| v.is_finite())

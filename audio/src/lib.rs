@@ -3,8 +3,10 @@ pub mod batch;
 pub mod control;
 mod graph;
 pub mod monitor;
+pub mod oac;
+pub mod pact;
 pub mod plan;
-pub mod processor;
+pub mod plugin;
 pub mod record;
 pub mod session;
 pub mod transport;
@@ -30,13 +32,7 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Philoop's other programs, which Cargo builds beside the desktop.
 #[doc(hidden)]
-pub const HELPERS: [&str; 5] = [
-    "philoop-agent",
-    "philoop-output",
-    "philoop-python",
-    "philoop-render",
-    "philoop-score",
-];
+pub const HELPERS: [&str; 2] = ["philoop-agent", "philoop-output"];
 
 /// Locate another Philoop program in this program's own folder.
 #[doc(hidden)]

@@ -43,23 +43,14 @@ jobs:
       - run: cargo clippy -p philoop-engine --locked --all-features --all-targets -- -D warnings
       - run: cargo build -p philoop-engine --locked --release --bins
       - run: cargo test -p philoop-engine --locked --release
-      - run: cargo build -p philoop-python --locked --release
-      - run: cargo test -p philoop-python --locked --release
-      - name: Check the audio sources and reviewed typed DSP
+      - name: Check the audio sources and offline tests
         shell: bash
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          export PHILOOP_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
           export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
-          export PHILOOP_RENDER="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
           cargo run -p philoop-engine --locked --release --example audio_audit
-          cargo test -p philoop-engine --locked --release --test python_dsp -- --include-ignored
-          cargo test -p philoop-music --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
-          cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
-          cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
-          cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cargo test -p philoop --locked --release --test playlist_agent typed_python -- --ignored
+          cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
@@ -67,14 +58,73 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           helpers="$RUNNER_TEMP/workspace-helpers"
           mkdir "$helpers"
-          cp "target/release/philoop-render$suffix" "target/release/philoop-output$suffix" "$helpers/"
+          cp "target/release/philoop-output$suffix" "$helpers/"
           cargo test -p philoop-engine --locked --release --no-default-features --target-dir target/file-only
-          for tool in philoop-render philoop-output; do
-            cmp "$helpers/$tool$suffix" "target/release/$tool$suffix"
-          done
-          "target/file-only/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":false'
-          "target/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":true'
+          cmp "$helpers/philoop-output$suffix" "target/release/philoop-output$suffix"
+          if message=$("target/file-only/release/philoop-output$suffix" devices 2>&1); then exit 1; fi
+          test "$message" = "built without audio device support"
           if message=$("target/release/philoop-output$suffix" philoop-output-v1 2>&1); then exit 1; fi
           test "$message" = "missing device mapping"
-      - if: runner.os == 'Linux'
-        run: docker build -f audio/sandbox/Dockerfile .
+
+  headless-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify headless dependency tree has no GUI or audio-device crates
+        shell: bash
+        run: |
+          tree=$(cargo tree -p philoop-agent --locked -e normal,build --prefix none)
+          if printf '%s\n' "$tree" | grep -Eq '^(eframe|egui|rfd|cpal|audio_thread_priority|alsa|wayland|x11)\S* '; then
+            echo "Unexpected GUI or audio-device dependency in philoop-agent" >&2
+            exit 1
+          fi
+      - run: cargo clippy -p philoop-agent --locked --release --all-targets -- -D warnings
+      - run: cargo build -p philoop-agent --locked --release
+      - run: cargo test -p philoop-agent --locked --release --no-fail-fast
+      - name: Smoke-test headless JSON-lines and MCP without system packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export PHILOOP_HOME="$tmp/home"
+          coproc AGENT { "$GITHUB_WORKSPACE/target/release/philoop-agent"; }
+          agent_pid=$AGENT_PID
+          in_fd=${AGENT[1]}
+          out_fd=${AGENT[0]}
+          send() {
+            printf '%s\n' "$1" >&"$in_fd"
+            IFS= read -r reply <&"$out_fd"
+            if printf '%s\n' "$reply" | jq -e '.error != null' >/dev/null; then
+              echo "Agent error: $reply" >&2
+              exit 1
+            fi
+          }
+          # Write a tiny 48 kHz mono 16-bit PCM WAV (256 samples of 0.5) without external tools.
+          {
+            printf 'RIFF\x24\x02\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x02\x00\x00'
+            for _ in $(seq 1 256); do printf '\x00\x40'; done
+          } > "$tmp/hit.wav"
+          send "{\"op\":\"new\",\"path\":\"$tmp/Beat.phlp\"}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          # An instrument track playing the WAV in a Sampler, a clip on it and a note in the clip.
+          send "{\"op\":\"add_track\",\"token\":\"$tok\",\"kind\":\"instrument\",\"file\":\"$tmp/hit.wav\"}"
+          printf '%s\n' "$reply" | jq -e '.id == "hit" and .score.tracks.hit.kind == "instrument"' >/dev/null
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"add_clip\",\"token\":\"$tok\",\"track\":\"hit\",\"tick\":0}"
+          printf '%s\n' "$reply" | jq -e '.id == "hit.1"' >/dev/null
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"notes\",\"token\":\"$tok\",\"clip\":\"hit.1\",\"set\":{\"n1\":{\"tick\":0,\"duration\":960,\"pitch\":60,\"velocity\":100}}}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"export\",\"token\":\"$tok\",\"path\":\"$tmp/Beat.wav\"}"
+          printf '%s\n' "$reply" | jq -e '.exported == true and .frames > 0' >/dev/null
+          exec {in_fd}>&-
+          wait "$agent_pid"
+          test -s "$tmp/Beat.wav"
+          test "$(head -c 4 "$tmp/Beat.wav")" = "RIFF"
+          test "$(tail -c +100 "$tmp/Beat.wav" | tr -d '\000' | wc -c)" -gt 0
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' |
+            "$GITHUB_WORKSPACE/target/release/philoop-agent" --mcp |
+            jq -es '.[0].result.serverInfo.name == "philoop" and .[1].result.tools[0].name == "philoop"' >/dev/null

@@ -2,21 +2,20 @@ use super::*;
 
 pub(super) mod motion;
 
-/// After Hours, the Playlist demo, at its 120 BPM: a bar is 96,000 frames.
+/// Seven Sampler tracks, each with its own strip. One bar is 96,000 frames at 120 BPM.
 pub(super) fn open() -> Desktop {
     open_with(Output::Manual)
 }
 pub(super) fn open_with(output: Output) -> Desktop {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.phlp");
+    fixture::create(&path).unwrap();
     let ctx = Context::default();
     let app = Studio::start(
         &ctx,
         json!({
-            "op": "new",
-            "demo": true,
-            "playlist": true,
-            "bpm": 120,
-            "path": dir.path().join("test.phlp"),
+            "op": "open",
+            "path": path,
             "work_root": dir.path().join("Working"),
         }),
         output,
@@ -104,75 +103,49 @@ fn pause(d: &mut Desktop) {
 }
 
 #[test]
-fn a_playlist_song_shows_its_channels_patterns_and_clips() {
+fn a_playlist_song_shows_its_tracks_and_clips() {
     let mut d = open();
     let view = &data(&d).view;
-    // After Hours in FL Studio's model: three drum Samplers and the four
-    // Starter voices, each on an insert named after it.
-    let rack: Vec<_> = view
-        .rack
-        .iter()
-        .map(|c| (c.id.as_str(), c.name.as_str(), c.sampler, c.insert.as_str()))
-        .collect();
+    let names = ["Kick", "Snare", "Hat", "Keys", "Pad", "Bass", "Pluck"];
+    assert_eq!(view.tracks.len(), names.len());
+    for (i, (track, name)) in view.tracks.iter().zip(names).enumerate() {
+        assert_eq!(track.id, name.to_lowercase());
+        assert_eq!(track.name, name);
+        assert_eq!(track.index, i);
+        assert!(track.instrument.as_ref().unwrap().sampler);
+        assert_eq!(track.output, "backing");
+    }
     assert_eq!(
-        rack,
-        [
-            ("kick", "Kick", true, "1"),
-            ("snare", "Snare", true, "2"),
-            ("hat", "Hat", true, "3"),
-            ("keys", "Glass Keys", false, "4"),
-            ("pad", "Velvet Pad", false, "5"),
-            ("bass", "Sub Bass", false, "6"),
-            ("pluck", "Ripple Arp", false, "7"),
-        ]
+        view.tracks[3].strip.effects,
+        [("colour".into(), "patch".into())]
     );
-    let mixer: Vec<_> = view
-        .mixer
-        .iter()
-        .map(|m| (m.key.as_str(), m.name.as_str()))
-        .collect();
-    assert_eq!(
-        mixer,
-        [
-            ("backing", "Master"),
-            ("1", "Kick"),
-            ("2", "Snare"),
-            ("3", "Hat"),
-            ("4", "Glass Keys"),
-            ("5", "Velvet Pad"),
-            ("6", "Sub Bass"),
-            ("7", "Ripple Arp"),
-        ]
-    );
-    assert_eq!(view.mixer[4].effects, [("colour".into(), "patch".into())]);
-    // Glass and Pocket, each a bar long, eight clips each.
-    let patterns: Vec<_> = view
-        .patterns
-        .iter()
-        .map(|p| (p.name.as_str(), p.length, p.clips))
-        .collect();
-    assert_eq!(patterns, [("Glass", 3840, 8), ("Pocket", 3840, 8)]);
-    assert_eq!(view.clips.len(), 16);
+    assert_eq!(view.clips.len(), 32);
+    for (i, clip) in view.clips.iter().enumerate() {
+        assert_eq!(clip.track, view.tracks[i / 8].id);
+        assert_eq!(clip.id, format!("{}.{}", clip.track, i % 8 + 1));
+        assert_eq!((clip.tick, clip.length), ((i % 8) as u64 * 3840, 3840));
+        assert!(!clip.linked);
+        assert_eq!(clip.notes, [3, 2, 8, 5][i / 8]);
+    }
     let turn = view.markers.iter().find(|m| m.name == "Turn").unwrap();
     assert_eq!((turn.tick, turn.frame), (15360, 384000));
-    // The mixer strips are Master and the inserts, in order.
     let s = d.app.song.as_ref().unwrap();
     let strips: Vec<_> = s.tracks.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(strips, ["backing", "1", "2", "3", "4", "5", "6", "7"]);
-    motion::Film("summary", 0).snap(&mut d, "After Hours · channels, patterns and clips");
-    // Selecting a channel picks its insert for Sound source and controls.
-    d.app.select_channel("keys");
+    assert_eq!(
+        strips,
+        ["backing", "kick", "snare", "hat", "keys", "pad", "bass", "pluck"]
+    );
+    motion::Film("summary", 0).snap(&mut d, "Fixture song · tracks and clips");
+    d.app.select_track("keys");
     d.frame(vec![]);
     let s = d.app.song.as_ref().unwrap();
-    let strip = d.app.track(s);
-    assert_eq!(s.tracks[strip].id, "4");
-    assert_eq!(s.tracks[strip].instrument.as_deref(), Some("keys"));
-    // A song with clips on the Playlist opens in SONG, and Space plays it
-    // as a fresh render does.
-    assert_eq!(d.app.fl.mode, crate::fl::Mode::Song);
+    let strip = &s.tracks[d.app.track(s)];
+    assert_eq!((strip.id.as_str(), strip.name.as_str()), ("keys", "Keys"));
+    assert_eq!(strip.instrument, None);
+    // Space plays the song as a fresh render does.
     let reference = d.reference();
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(9600), &reference[..9600]);
     d.space();
     assert!(!d.app.playing);
@@ -183,7 +156,7 @@ fn project_settings_regroup_bars_until_undo() {
     let mut d = open();
     let path = d.workspace();
     let original = d.reference();
-    // Like FL Studio, the End sits on a bar line of the meter. One beat
+    // The song ends on a bar line of the meter. One beat
     // lasts 24,000 frames at 120 BPM.
     let end = |d: &Desktop| d.app.song.as_ref().unwrap().frames;
     let before = end(&d);
@@ -207,18 +180,21 @@ fn project_settings_regroup_bars_until_undo() {
     assert_eq!(saved["score"]["meter"], json!([3, 4]));
     assert_eq!(end(&d) % (3 * 24000), 0);
     assert!(original == d.render(before));
-    // A pattern is as long as the bars its notes reach, in the new meter.
-    let glass = |d: &Desktop| {
+    // An untrimmed clip is as long as the bars its notes reach, in the new meter.
+    let length = |d: &Desktop| {
         data(d)
             .view
-            .patterns
+            .clips
             .iter()
-            .find(|p| p.name == "Glass")
+            .find(|p| p.id == "keys.1")
             .unwrap()
             .length
     };
-    assert_eq!(glass(&d), waltz.bar() * 2);
-    film.snap(&mut d, "3/4 applied · the End on a bar line, same audio");
+    assert_eq!(length(&d), waltz.bar() * 2);
+    film.snap(
+        &mut d,
+        "3/4 applied · song length follows the meter, same audio",
+    );
     let t = token(&d);
     click(&mut d, "meter-unit");
     click(&mut d, "meter-unit-8");
@@ -226,7 +202,7 @@ fn project_settings_regroup_bars_until_undo() {
     let eighths = philoop_music::Meter::try_from([3, 8]).unwrap();
     assert_eq!(d.app.song.as_ref().unwrap().meter, eighths);
     assert_eq!(end(&d) % (3 * 12000), 0);
-    assert_eq!(glass(&d), eighths.bar() * 3);
+    assert_eq!(length(&d), eighths.bar() * 3);
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.dialog == Dialog::None);
     for _ in 0..2 {
@@ -241,7 +217,7 @@ fn project_settings_regroup_bars_until_undo() {
     assert!(philoop::snapshot(&path, None).unwrap()["score"]
         .get("meter")
         .is_none());
-    assert_eq!(glass(&d), 3840);
+    assert_eq!(length(&d), 3840);
     assert_eq!(end(&d), before);
     assert!(original == d.reference());
 }
@@ -272,7 +248,7 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
         philoop_music::beat_frame(&json!({"tempo":[[0, bpm]]}), 48000, &json!(beats)).unwrap()
     };
     let bpm = |d: &Desktop| d.app.song.as_ref().unwrap().bpm.clone();
-    // A recording on bar 3, and After Hours' Turn marker on bar 5.
+    // A recording on bar 3, and the fixture song's Turn marker on bar 5.
     let wav = d.dir.path().join("hit.wav");
     std::fs::write(
         &wav,
@@ -377,10 +353,10 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "130");
     // Like FL Studio, it plays on from the same beat at the new tempo.
-    d.wait(|s| s.playing && !s.pending() && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing && !s.pending());
     let from = d.app.position;
     assert!(from.abs_diff(at * 120 / 130) <= 1, "{at} {from}");
-    compare(&d.pull(4800), &d.render(from + 4800)[from as usize..]);
+    compare(&d.pull(4800), &d.played(from, 4800));
     // Stop returns to where playback began.
     d.space();
     assert!(!d.app.playing);
@@ -406,19 +382,33 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     .unwrap();
     let mut d = Desktop { app, dir };
     d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
-    // A note of Glass Keys on the last sixteenth echoes past the End of the
-    // one-bar song.
+    // A hat on the last sixteenth plays through an echo on its track, which
+    // rings beyond the one-bar song. The hat ends within that bar.
+    // Echoes three quarters of a beat apart come back to the same place in
+    // the bar only every sixteenth echo.
+    let hat = d.dir.path().join("Hat.wav");
+    fixture::write_sound(&hat, "Hat").unwrap();
+    let echo = json!({"op":"patch","graph":{"nodes":{
+        "left":{"op":"input","channel":0},
+        "right":{"op":"input","channel":1},
+        "wet_l":{"op":"delay","input":"left","frames":18000,"feedback":0.5},
+        "wet_r":{"op":"delay","input":"right","frames":18000,"feedback":0.5},
+        "Left":{"op":"add","a":"left","b":"wet_l"},
+        "Right":{"op":"add","a":"right","b":"wet_r"}
+    },"outputs":["Left","Right"]}});
     let mut peer = philoop::Desk::default();
     let mut call = |cmd: Value| peer.request(&cmd, false).unwrap();
     let v = call(json!({"op":"open","path":d.workspace()}));
+    let v = call(json!({"op":"add_track","kind":"instrument","token":v["token"],"file":hat}));
+    let v = call(json!({"op":"add_clip","token":v["token"],"track":"hat","tick":0}));
+    let v = call(json!({"op":"edit","token":v["token"],"edits":[
+        {"path":["effects","echo"],"value":echo},
+        {"path":["tracks","hat","effects"],"value":["echo"]}
+    ]}));
     let v = call(
-        json!({"op":"add_channel","token":v["token"],"kind":"instrument","voice":"Glass Keys"}),
+        json!({"op":"notes","token":v["token"],"clip":"hat.1","set":{"last":
+        {"tick":3600,"duration":240,"pitch":60,"velocity":110}}}),
     );
-    let v = call(
-        json!({"op":"notes","token":v["token"],"pattern":"pattern-1","set":{"last":
-        {"channel":"glass-keys","tick":3600,"duration":240,"pitch":72,"velocity":110}}}),
-    );
-    let v = call(json!({"op":"place","token":v["token"],"pattern":"pattern-1","track":1,"tick":0}));
     follow(&mut d, &v["token"]);
     assert_eq!(d.app.song.as_ref().unwrap().frames, BAR as u64);
     // Keep is the default.
@@ -492,12 +482,11 @@ fn wav(path: &std::path::Path) -> Vec<[f32; 2]> {
 #[test]
 fn marker_leaves_running_loop_unchanged() {
     let mut d = open();
-    let reference = d.reference();
+    let fresh = d.looped([672000, 676096], 8192);
     let before = token(&d);
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
-    d.wait(|s| !s.control.as_ref().unwrap().preparing());
-    compare(&d.pull(1024), &reference[672000..673024]);
+    compare(&d.pull(1024), &fresh[..1024]);
     // A marker only labels time, so the loop keeps playing through the
     // save. It counts ticks: beat 28 is frame 672,000 at 120 BPM.
     d.app.page_write(json!({"op":"arrange","edits":[
@@ -507,6 +496,6 @@ fn marker_leaves_running_loop_unchanged() {
     assert_eq!(data(&d).playlist.markers["Last"], 28 * 960);
     let last = data(&d).view.markers.iter().find(|m| m.name == "Last");
     assert_eq!(last.map(|m| m.frame), Some(672000));
-    compare(&d.pull(3072), &reference[673024..676096]);
-    compare(&d.pull(4096), &d.looped([672000, 676096], 8192)[4096..]);
+    compare(&d.pull(3072), &fresh[1024..4096]);
+    compare(&d.pull(4096), &fresh[4096..]);
 }

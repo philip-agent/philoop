@@ -43,6 +43,82 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
     Ok(active)
 }
 
+/// Verify only the current graph. Inactive undo history stays inert.
+/// Run after file verification, outside any database transaction.
+pub(super) fn check_pact(p: &Value, root: &Path, files: &Value) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for (_, node) in rows(p, "nodes")? {
+        if node["op"] == "pact" {
+            let file = string(&node["files"], "bundle")?;
+            if seen.insert(file) {
+                philoop_engine::pact::load_pinned(&root.join(file), string(files, file)?)
+                    .with_context(|| format!("checking PACT bundle {file}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Raw score edits can bypass plugin_set. Reject newly written read-only
+/// values but allow an unrelated edit to retain an older snapshot.
+pub(super) fn check_pact_edits(
+    before: &Value,
+    after: &Value,
+    root: &Path,
+    files: &Value,
+) -> Result<()> {
+    use philoop_engine::pact;
+    for kind in ["instruments", "effects"] {
+        for (id, node) in rows(after, kind)? {
+            let old = &before[kind][id];
+            let same = old["op"] == "pact" && old["files"] == node["files"];
+            if node["op"] != "pact"
+                || (same
+                    && node["params"] == old["params"]
+                    && node["state"]["params"] == old["state"]["params"]
+                    && node["automation"] == old["automation"])
+            {
+                continue;
+            }
+            let file = string(&node["files"], "bundle")?;
+            let bundle = pact::load_pinned(&root.join(file), string(files, file)?)?;
+            let manifest = &bundle.manifest;
+            for (key, curve) in node["automation"].as_object().into_iter().flatten() {
+                if same && old["automation"].get(key) == Some(curve) {
+                    continue;
+                }
+                let param = pact::parameter(manifest, key).with_context(|| {
+                    format!("{kind}/{id}: unknown PACT automation parameter {key:?}")
+                })?;
+                ensure!(
+                    !param.readonly,
+                    "{kind}/{id}: automation parameter {key:?} is read-only"
+                );
+            }
+            for (source, previous, state) in
+                [(node, old, false), (&node["state"], &old["state"], true)]
+            {
+                for (key, value) in source["params"].as_object().into_iter().flatten() {
+                    if same && previous["params"].get(key) == Some(value) {
+                        continue;
+                    }
+                    let param = pact::parameter(manifest, key);
+                    if param.is_some_and(|p| p.readonly) {
+                        ensure!(
+                            state
+                                && pact::shared_engine()?
+                                    .compile_bundle(&bundle)?
+                                    .has_state_setter(),
+                            "parameter {key} is read-only"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn timing(p: &Value) -> Result<Value> {
     let extra = crate::time::timing_extension(&p["metadata"]["arrangement"]["score"]);
     Ok(if extra.is_null() {
@@ -53,12 +129,8 @@ fn timing(p: &Value) -> Result<Value> {
 }
 
 pub(super) fn view(p: Value, files: Value) -> Result<Value> {
-    let mut identities = BTreeSet::new();
     let mut external_nodes = vec![];
     for (id, n) in rows(&p, "nodes")? {
-        if n["op"] == "processor" {
-            identities.insert(string(n, "identity")?);
-        }
         if matches!(n["op"].as_str(), Some("native" | "plugin")) {
             external_nodes.push(id);
         }
@@ -69,7 +141,7 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
         review["timing"] = timing.clone();
     }
     let mut v = json!({"rate":p["rate"],"frames":p["frames"],"score":p["metadata"]["arrangement"].get("score").cloned().unwrap_or(json!({})),
-    "authorizations":identities,"external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
+    "external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
     v["file_names"] = json!(graph::files(&p));
     v["project_sha256"] = if v["timing"].is_null() {
         json!(digest(&p)?)
@@ -108,9 +180,7 @@ pub(super) fn base_view(raw_project: &str, raw_files: &str) -> Result<Value> {
         );
     } else {
         ensure!(
-            !object(&p["nodes"])?
-                .values()
-                .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock"))),
+            !object(&p["nodes"])?.values().any(|n| n["op"] == "native"),
             "processor requires arrangement"
         );
     }

@@ -447,6 +447,11 @@ impl Bank {
         self.assets.insert(id, Asset::Pcm(data.into(), self.rate));
         Ok(())
     }
+    pub fn forget(&mut self, id: u64) {
+        if let Some(Asset::Pcm(data, _)) = self.assets.remove(&id) {
+            self.resident -= data.len();
+        }
+    }
     pub fn duration(&self, id: u64) -> Result<u64> {
         let (frames, rate) = match self.assets.get(&id).context("unknown media")? {
             Asset::Pcm(pcm, rate) => (pcm.len() as u64, *rate),
@@ -693,36 +698,12 @@ impl Bank {
     ) -> Result<Leases> {
         let mut leases = BTreeMap::new();
         for (&id, e) in &self.streams {
-            ensure!(!cancelled(), "selection start cancelled");
+            ensure!(!cancelled(), Superseded("start cancelled"));
             let mut pins = Pins::default();
             pins.reserve(e, visits, frame, burst)?;
             leases.insert(id, Arc::new(pins));
         }
         Ok(Arc::new(leases))
-    }
-    // Independent read heads over the same immutable spooled files. Priming
-    // cannot evict a live cursor's pages or redirect its demand.
-    pub fn fork(&self, timeline: &mut Timeline) -> Result<Self> {
-        let mut copy = Self::new(self.rate, false);
-        for (&id, event) in &self.streams {
-            let Sound::Stream(head) = &event.sound else {
-                unreachable!()
-            };
-            let c = &head.cursor;
-            let stream = Arc::new(Head {
-                cursor: copy.cursor(id, c.source.clone(), c.mapping.map(|m| m.clock))?,
-                active: AtomicU64::new(0),
-                hold: head.hold,
-            });
-            let e = Arc::new(Event {
-                sound: Sound::Stream(stream),
-                ..**event
-            });
-            timeline.remove(id, event);
-            timeline.put(id, e.clone());
-            copy.streams.insert(id, e);
-        }
-        Ok(copy)
     }
     pub fn sync(&self, e: &Engine) -> Result<()> {
         if !e.state.playing {
@@ -753,7 +734,7 @@ impl Bank {
             fill(solo)?;
         } else {
             for ev in self.streams.values() {
-                ensure!(!cancelled(), "selection start cancelled");
+                ensure!(!cancelled(), "start cancelled");
                 fill(ev)?;
             }
         }

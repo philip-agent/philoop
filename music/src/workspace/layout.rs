@@ -10,21 +10,23 @@ use std::{
 };
 fn width(n: &Value) -> usize {
     match n["op"].as_str() {
-        Some("processor" | "stock") => 2,
         Some("patch") => n["graph"]["outputs"].as_array().map_or(0, Vec::len),
         Some("native") => n["capabilities"]["channels"].as_u64().unwrap_or(0) as usize,
+        Some("pact") => 2,
         _ => 0,
     }
 }
-/// Input width for a new final insert, before the stereo stem. Use the
-/// compiled sources so Sampler notes and clips outside the playhead count
-/// too. Channel stages and Master's sum of the inserts are stereo.
-pub fn insert_channels(
+/// Input width for a new final effect on a track (`backing` for Master),
+/// before the stereo stem. Use the compiled sources so Sampler hits and
+/// clips outside the playhead count too. Voice stages, sums and whatever a
+/// bus receives are stereo.
+pub fn track_channels(
     view: &Value,
     track: &str,
     mut sample_channels: impl FnMut(&str) -> usize,
 ) -> Result<usize> {
     let score = &view["score"];
+    let track = crate::playlist::master_key(track);
     let last = names(&score["tracks"][track], "effects")?
         .map(|id| &score["effects"][id])
         .filter(|fx| fx["op"] != "mix")
@@ -32,13 +34,16 @@ pub fn insert_channels(
     if let Some(fx) = last {
         return Ok(width(fx));
     }
+    if score.get("playlist").is_some() {
+        return Ok(2);
+    }
     let nodes = &view["project"]["nodes"];
     let source = &nodes[format!("score/source/{track}")];
     Ok(rows(source, "inputs")?
-        .map(|(port, id)| {
+        .map(|(_, id)| {
             let id = id.as_str().unwrap_or_default();
             let n = &nodes[id];
-            if port == "inserts" {
+            if n["op"] == "mix" {
                 2
             } else if n["op"] == "sample" {
                 n["files"]["audio"].as_str().map_or(0, &mut sample_channels)
@@ -87,25 +92,26 @@ fn layout(v: &Value, root: &Path) -> Result<Value> {
     let tracks = object(&s["tracks"])?;
     for id in std::iter::once("backing").chain(tracks.keys().map(String::as_str)) {
         let t = &s["tracks"][id];
-        // A channel stage is stereo, whatever its instrument or sample.
-        let channel = |k: &str| s["playlist"]["channels"].get(k).is_some();
+        // A plain score's listed instruments.
         let mut fixed = names(t, "instruments")?
-            .map(|k| {
-                if channel(k) {
-                    2
-                } else {
-                    source(&s["instruments"][k])
-                }
-            })
+            .map(|k| source(&s["instruments"][k]))
             .collect::<Vec<_>>();
-        for (_, sampler) in rows(&s["playlist"], "samplers")? {
-            if sampler["track"] == id {
-                fixed.push(2);
+        if playlist {
+            // Every Playlist track sums in stereo, upmixing mono clips and
+            // samples to dual mono before its effects.
+            fixed.push(2);
+            if id != "backing" {
+                if let Some(spec) = s["instruments"].get(id) {
+                    if !crate::playlist::plays_notes(spec) {
+                        fixed.push(source(spec));
+                    }
+                }
+            } else {
+                fixed.push(source(&v["backing"]));
             }
-        }
-        if id == "backing" {
+        } else if id == "backing" {
             fixed.push(source(&v["backing"]));
-            // Master sums every insert's stereo output.
+            // Master sums every track's stereo output.
             if tracks.keys().any(|k| k != "backing") {
                 fixed.push(2);
             }
@@ -174,7 +180,7 @@ pub(super) fn import(v: &mut Value, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Load the score with its channel layout and check it. Inserts feed
+/// Load the score with its channel layout and check it. Tracks feed
 /// independent effect chains, so one pass checks all of them.
 pub(super) fn checked(v: &Value, root: &Path) -> Result<crate::score::Score> {
     let mut data = v.clone();

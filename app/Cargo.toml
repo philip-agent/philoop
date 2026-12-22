@@ -12,6 +12,9 @@ devices = ["philoop-music/devices"]
 
 [dependencies]
 anyhow = "1"
+oac-spec.workspace = true
+oac-ui.workspace = true
+philoop-agent.workspace = true
 philoop-music.workspace = true
 uuid = { version = "1", features = ["v4"] }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
@@ -32,10 +35,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
-
-[[test]]
-name = "providers"
-harness = false
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

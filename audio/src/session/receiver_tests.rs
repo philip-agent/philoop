@@ -160,19 +160,20 @@ impl Device {
         wait(|| path.exists());
         let data = fs::read(path)?;
         assert_eq!(data.len(), n * 8);
+        // A request can skip the audio queued before a start.
+        let read = self.link().read.load(SeqCst);
+        let from = if learning { read } else { read - n as u64 };
+        assert!(from >= self.read, "went back from {} to {from}", self.read);
         for (i, bytes) in data.as_chunks::<8>().0.iter().enumerate() {
             let x = bytemuck::cast::<_, Stereo>(*bytes);
             assert_eq!(
                 x,
-                [expected(self.read + i as u64); 2],
+                [expected(from + i as u64); 2],
                 "clock {}",
-                self.read + i as u64
+                from + i as u64
             );
         }
-        if !learning {
-            self.read += n as u64;
-        }
-        assert_eq!(self.link().read.load(SeqCst), self.read);
+        self.read = read;
         let block = self.writer.block as u64;
         wait(|| self.writer.status().clock == self.read / block * block);
         let s = self.writer.status();
@@ -422,12 +423,13 @@ fn growing_requests_allow_stop_and_pending_seek_edits_during_page_delay() -> Res
     let mut d = Device::open(4096)?;
     d.callback(4096, 4096, |_| 0.)?;
     d.callback(4096, 4096, |_| 0.)?;
+    let start = d.written();
     d.play_at(4095)?;
     let head = d.head();
     let hold = head.delay_pages();
-    let start = d.written();
     // A 4096 request left exactly 12288 queued. The new request grows
     // the desired lead to 16384 but the original pins cover only 12289.
+    // Too little of the start is ready for it, so it plays the queue.
     d.consume(12288, 12288, |_| 0.)?;
     wait(|| d.written() >= start + 12288);
     assert_eq!(d.written(), start + 12288);
@@ -465,27 +467,38 @@ fn move_and_pending_seek_with_three_large_blocks_queued() -> Result<()> {
     let mut d = Device::open(4096)?;
     d.play()?;
     d.callback(4096, 4096, |_| 0.)?; // startup measurement
-    for _ in 0..2 {
-        d.callback(4096, 4096, |_| 0.)?;
-    }
-    d.callback(4096, 4096, |x| (x - 8192 + 1) as f32)?;
-    assert_eq!((d.writer.status().position, d.written()), (54096, 24576));
-    d.writer.submit(1, 2, vec![clip(0)])?;
+                                     // The start renders after the silence queued at startup, at 8192, and
+                                     // the first request skips to it.
     for _ in 0..3 {
         d.callback(4096, 4096, |x| (x - 8192 + 1) as f32)?;
     }
-    d.callback(4096, 4096, |x| (66384 + x - 24576 + 1) as f32)?;
+    assert_eq!((d.writer.status().position, d.read), (62288, 20480));
+    // A move waits for the three queued blocks, as an edit does.
+    let at = d.written();
+    d.writer.submit(1, 2, vec![clip(0)])?;
+    let moved = |x: u64| {
+        if x < at {
+            (x - 8192 + 1) as f32
+        } else {
+            (50000 + x - 8192 + 1) as f32
+        }
+    };
+    for _ in 0..4 {
+        d.callback(4096, 4096, moved)?;
+    }
     let s = d.writer.status();
-    assert_eq!((s.revision, s.applied_at, s.position), (2, 24576, 70480));
+    assert_eq!((s.revision, s.applied_at, s.position), (2, at, 78672));
 
+    // A seek is heard at the next request with an edit queued before it,
+    // and the edit after it waits for the queue.
     let seek = d.written();
+    d.writer.submit(2, 3, vec![clip(123)])?;
     d.writer
         .play_from(0, vec![[50000, 200000]], true, 0, 139263)?;
-    d.writer.submit(2, 3, vec![clip(123)])?;
-    for _ in 0..3 {
-        d.callback(4096, 4096, |x| (66384 + x - 24576 + 1) as f32)?;
-    }
-    assert!(d.writer.status().starting);
+    wait(|| d.link().skip.load(SeqCst) == seek);
+    d.callback(4096, 4096, |x| (139263 + x - seek - 123 + 1) as f32)?;
+    assert!(!d.writer.status().starting);
+    let next = d.written();
     d.writer.submit(3, 4, vec![clip(50000)])?;
     for _ in 0..3 {
         d.callback(4096, 4096, |x| (139263 + x - seek - 123 + 1) as f32)?;
@@ -494,7 +507,7 @@ fn move_and_pending_seek_with_three_large_blocks_queued() -> Result<()> {
     let s = d.writer.status();
     assert_eq!(
         (s.revision, s.applied_at, s.started_at, s.position),
-        (4, seek + 12288, seek, 139263 + 16384)
+        (4, next, seek, 139263 + 20480)
     );
     let epoch = d.writer.stop_handle().stop();
     for _ in 0..4 {
@@ -535,10 +548,11 @@ fn page_edge_move_and_seek_with_partial_device_blocks() -> Result<()> {
         d.callback(480, 480, shifted)?;
     }
     assert_eq!(d.writer.status().applied_at, at);
+    // The seek renders at once, so queue the edit for it first.
     let seek = d.written();
+    d.writer.submit(2, 3, vec![clip(1234)])?;
     d.writer
         .play_from(0, vec![[50000, 200000]], true, 0, 130000)?;
-    d.writer.submit(2, 3, vec![clip(1234)])?;
     for _ in 0..6 {
         d.callback(480, 480, |x| {
             if x < seek {
@@ -560,15 +574,11 @@ fn page_edge_move_and_seek_with_partial_device_blocks() -> Result<()> {
 fn stop_before_audible_start_freezes_consumed_position_until_new_play() -> Result<()> {
     let mut d = Device::open(128)?;
     d.play()?;
-    d.callback(480, 480, |_| 0.)?;
-    for _ in 0..3 {
-        d.callback(480, 480, |_| 0.)?;
-    }
-    // The start claims the block at 2048. Playing then keeps the 1920-frame
-    // lead queued past the read head at 1440, in whole blocks.
-    assert_eq!(d.written(), 3456);
+    // Stop before the first request. The device may skip to the start,
+    // but what it queued plays as silence.
     let epoch = d.writer.stop_handle().stop();
     d.writer.submit(1, 2, vec![clip(0)])?;
+    d.callback(480, 480, |_| 0.)?;
     for _ in 0..6 {
         d.callback(480, 480, |_| 0.)?;
         let s = d.writer.status();
@@ -665,6 +675,64 @@ fn playing_keeps_forty_milliseconds_queued_and_stopped_output_stays_prompt() -> 
         d.callback(480, 480, |_| 0.)?;
     }
     assert!(margin.contains(&(d.written() - d.read)));
+    assert_eq!(d.writer.status().epoch, epoch);
+    Ok(())
+}
+
+#[test]
+fn a_seek_is_heard_at_the_next_request_and_what_it_skips_never_meters() -> Result<()> {
+    let mut d = Device::open(128)?;
+    d.writer.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Meter { id: 1 },
+            clip(50000),
+        ],
+    )?;
+    d.writer.play(0, vec![[50000, 200000]], false)?;
+    d.callback(480, 480, |_| 0.)?;
+    // Play renders after the silence queued at startup, and the first
+    // request skips that silence.
+    let heard = |x: u64| if x < 2048 { 0. } else { (x - 2048 + 1) as f32 };
+    for _ in 0..4 {
+        d.callback(480, 480, heard)?;
+    }
+    assert_eq!(d.read, 2048 + 4 * 480);
+    // The playing lead is queued. A seek back to frame 50,100 renders
+    // after it, and the next request skips it.
+    assert!(d.written() - d.read >= 1920);
+    d.writer.peaks();
+    let at = d.written();
+    d.writer
+        .play_from(0, vec![[50000, 200000]], false, 0, 50100)?;
+    wait(|| d.link().skip.load(SeqCst) == at);
+    let back = |x: u64| {
+        if x < at {
+            heard(x)
+        } else {
+            (101 + x - at) as f32
+        }
+    };
+    for _ in 0..2 {
+        d.callback(480, 480, back)?;
+    }
+    assert_eq!(d.read, at + 960);
+    let s = d.writer.status();
+    assert_eq!((s.started_at, s.position), (at, 50100 + s.clock - at));
+    // The meters show the frames after the seek, never the louder ones
+    // it skipped.
+    let [left, right] = d.writer.peaks()[&1];
+    assert!((101. ..=1060.).contains(&left), "{left}");
+    assert_eq!(left, right);
+    // Stop still silences the queued lead at once.
+    let epoch = d.writer.stop_handle().stop();
+    d.callback(480, 480, |_| 0.)?;
     assert_eq!(d.writer.status().epoch, epoch);
     Ok(())
 }

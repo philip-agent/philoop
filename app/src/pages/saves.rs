@@ -21,15 +21,6 @@ pub(crate) struct Saves {
 impl Saves {
     /// Only knob and fader levels wait to save, so playback can go on.
     pub(crate) fn mixer_only(&self) -> bool {
-        let levels = |cmd: &Value, row: &str, fields: [&str; 2]| {
-            cmd.as_object().is_some_and(|o| {
-                o.keys().all(|k| {
-                    matches!(k.as_str(), "op" | "token" | "direct")
-                        || k == row
-                        || fields.contains(&k.as_str())
-                })
-            })
-        };
         self.riding
             && self.commands.iter().all(|cmd| match cmd["op"].as_str() {
                 Some("arrange") => cmd["edits"].as_array().is_some_and(|edits| {
@@ -38,8 +29,45 @@ impl Saves {
                             && matches!(e["path"][2].as_str(), Some("gain" | "pan"))
                     })
                 }),
-                Some("insert") => levels(cmd, "insert", ["gain", "pan"]),
-                Some("channel") => levels(cmd, "channel", ["volume", "pan"]),
+                Some("track") => cmd.as_object().is_some_and(|o| {
+                    o.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "op" | "token" | "direct" | "track" | "gain" | "pan" | "stereo_sep"
+                        )
+                    })
+                }),
+                Some("send") => cmd.as_object().is_some_and(|o| {
+                    o.contains_key("gain")
+                        && o.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "op" | "token" | "direct" | "track" | "to" | "gain"
+                            )
+                        })
+                }),
+                Some("track_eq") => cmd.as_object().is_some_and(|o| {
+                    o.keys()
+                        .any(|k| matches!(k.as_str(), "db" | "hz" | "width"))
+                        && o.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "op" | "token"
+                                    | "direct"
+                                    | "track"
+                                    | "band"
+                                    | "db"
+                                    | "hz"
+                                    | "width"
+                            )
+                        })
+                }),
+                Some("effect_mix") => cmd.as_object().is_some_and(|o| {
+                    o.contains_key("mix")
+                        && o.keys().all(|k| {
+                            matches!(k.as_str(), "op" | "token" | "direct" | "effect" | "mix")
+                        })
+                }),
                 _ => false,
             })
     }
@@ -97,19 +125,39 @@ impl Editor {
 
 impl Studio {
     pub(crate) fn queue_page(&mut self, cmd: Value) {
-        // Release first. If the same view still wants to inspect the
-        // sound, it needs a fresh read after this edit is confirmed.
-        self.defer_inspection();
+        self.enqueue(cmd, false);
+    }
+
+    /// A file edit may follow another file edit. Keep both in the receipt
+    /// chain, so a refresh cannot retarget the tail to a peer revision.
+    pub(crate) fn queue_file_edit(&mut self, cmd: Value) {
+        self.enqueue(cmd, true);
+    }
+
+    fn enqueue(&mut self, cmd: Value, file_edit: bool) {
         let history = matches!(cmd["op"].as_str(), Some("undo" | "redo"));
+        let stale = file_edit
+            && (self.opening()
+                || self
+                    .pages
+                    .pressed
+                    .is_some_and(|e| e != self.pages.gesture_epoch));
         let saves = &mut self.pages.saves;
-        if self.reloading
+        if stale
+            || self.reloading
             || self.pages.needs_refresh
-            || self.bench.busy
-            || self.bench.retired.is_some()
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
-            || (!history && saves.commands.iter().any(|c| !immediate(c)))
+            || (!file_edit && !history && saves.commands.iter().any(|c| !immediate(c)))
         {
+            if file_edit {
+                if let Some(song) = &self.song {
+                    self.unconfirmed
+                        .push(json!({"workspace":song.workspace,"base":song.token,"edit":cmd}));
+                    self.pages.failed =
+                        "Edit not applied. See FILE › Review unconfirmed edits.".into();
+                }
+            }
             self.status =
                 "Waiting for the current revision. Try this edit again when it finishes.".into();
             return;
@@ -120,7 +168,7 @@ impl Studio {
         }
         let first = saves.commands.is_empty();
         self.pages.failed.clear();
-        if immediate(&cmd) {
+        if immediate(&cmd) && saves.commands.iter().all(immediate) {
             saves.preview_from.get_or_insert(saves.commands.len());
         }
         saves.commands.push_back(cmd);
@@ -161,7 +209,6 @@ impl Studio {
         self.gesture = None;
         self.native(json!({"op":"ride","phase":"reject"}));
         let saves = std::mem::take(&mut self.pages.saves);
-        self.cancel_inspection();
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
         if saves.play.is_some() {
@@ -255,7 +302,6 @@ impl Studio {
             // A peer followed our last commit before the next poll.
             *saves = Saves::default();
             self.native(json!({"op":"ride","phase":"reject"}));
-            self.cancel_inspection();
             self.stop();
             self.abort();
             self.refresh_projection();
@@ -272,66 +318,95 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     let meter = philoop_music::Meter::read(&next)?;
     // An edit can change the tempo. Every boundary follows the new one.
     let clock = philoop_music::Clock::new(data.clock.rate(), u64::MAX, &next)?;
-    // Resolve every visible span before changing the displayed song. A
-    // rejected timing edit must leave the whole projection intact.
-    let mut spans = std::collections::BTreeMap::new();
-    if let Some(clips) = next["clips"].as_object() {
-        for clip in song.tracks.iter().flat_map(|track| &track.clips) {
-            if let Some(row) = clips.get(&clip.id) {
-                spans.insert(clip.id.clone(), clock.span(&next, &row["span"])?);
-            }
-        }
-    }
+    // Resolve all boundaries before replacing any of the visible draft.
     let list = philoop_music::playlist::Playlist::read(&next)?;
     let mut view = philoop::PlaylistView::new(&clock, &next)?;
-    view.sampler_waves = data.view.sampler_waves.clone();
-    for row in &mut view.rack {
-        if let Some(prev) = data.view.rack.iter().find(|r| r.id == row.id) {
-            if prev.sample == row.sample {
-                row.missing = prev.missing;
+    // A draft cannot open media or plugin files. Reuse the resolved metadata
+    // for unchanged sources, including a new copy of an instrument track.
+    for row in &mut view.tracks {
+        let Some(instrument) = &mut row.instrument else {
+            continue;
+        };
+        let source = if cmd["op"] == "clone_track" && plan.id.as_ref() == Some(&row.id) {
+            cmd["track"].as_str().unwrap_or(&row.id)
+        } else {
+            &row.id
+        };
+        if let Some(prev) = data
+            .view
+            .tracks
+            .iter()
+            .find(|t| t.id == source)
+            .and_then(|t| t.instrument.as_ref())
+            .filter(|old| old.op == instrument.op && old.sample == instrument.sample)
+        {
+            instrument.missing = prev.missing;
+            if instrument.op == "pact" {
+                instrument.label.clone_from(&prev.label);
+            }
+            if let Some(wave) = data.view.sampler_waves.get(source) {
+                view.sampler_waves.insert(row.id.clone(), wave.clone());
             }
         }
     }
-    for ac in &mut view.audio {
-        if let Some(prev) = data.view.audio.iter().find(|a| a.id == ac.id) {
-            ac.source_frames = prev.source_frames;
+    let sources: std::collections::HashMap<_, _> = data
+        .view
+        .audio
+        .iter()
+        .map(|a| (&a.take, (a.source_frames, a.source_rate)))
+        .collect();
+    for clip in &mut view.audio {
+        if let Some(&(frames, rate)) = sources.get(&clip.take) {
+            clip.source_frames = frames;
+            clip.source_rate = rate;
         }
     }
-    // An audio clip moved to another insert moves to that strip with its
-    // waveform.
-    let mut moved = vec![];
-    for track in &mut song.tracks {
-        let mut i = 0;
-        while i < track.clips.len() {
-            let owner = next["clips"][&track.clips[i].id]["track"]
-                .as_str()
-                .unwrap_or("backing");
-            if next["clips"].get(&track.clips[i].id).is_some() && owner != track.id {
-                moved.push((owner.to_owned(), track.clips.remove(i)));
-            } else {
-                i += 1;
+    // Track additions, moves and deletions also change the timeline rows.
+    // Associate existing waveforms by clip ID so moves keep their media.
+    let mut waves: std::collections::HashMap<_, _> = song
+        .tracks
+        .iter_mut()
+        .flat_map(|t| t.clips.drain(..))
+        .map(|c| (c.id.clone(), c.wave))
+        .collect();
+    let mut rows: std::collections::HashMap<_, _> =
+        song.tracks.drain(..).map(|t| (t.id.clone(), t)).collect();
+    let master = ("backing", "Master", &view.master, false);
+    let tracks = view
+        .tracks
+        .iter()
+        .map(|t| (t.id.as_str(), t.name.as_str(), &t.strip, t.solo));
+    let mut clips = view.audio.iter().peekable();
+    for (id, name, strip, solo) in std::iter::once(master).chain(tracks) {
+        let mut track = rows.remove(id).unwrap_or_else(|| {
+            let spec = next["instruments"].get(id);
+            bridge::Track {
+                id: id.to_owned(),
+                name: String::new(),
+                instrument: spec
+                    .filter(|v| philoop_music::playlist::plays_notes(v))
+                    .map(|_| id.to_owned()),
+                instruments: spec.map(|_| id.to_owned()).into_iter().collect(),
+                ..Default::default()
             }
-        }
-    }
-    for (owner, clip) in moved {
-        if let Some(track) = song.tracks.iter_mut().find(|t| t.id == owner) {
-            track.clips.push(clip);
-        }
-    }
-    for track in &mut song.tracks {
-        let row = &next["tracks"][&track.id];
-        track.gain = row["gain"].as_f64().unwrap_or(1.) as f32;
-        track.pan = row["pan"].as_f64().unwrap_or_default() as f32;
-        track.mute = row["mute"] == true;
-        track.solo = row["solo"] == true;
-        track.clips.retain_mut(|clip| {
-            let Some(v) = next["clips"].get(&clip.id) else {
-                return false;
-            };
-            [clip.start, clip.end] = spans[&clip.id];
-            clip.offset = v["offset"].as_u64().unwrap_or(0);
-            true
         });
+        name.clone_into(&mut track.name);
+        track.gain = strip.gain as f32;
+        track.pan = strip.pan as f32;
+        track.mute = strip.mute;
+        track.solo = solo;
+        while let Some(c) = clips.next_if(|c| c.track == id) {
+            track.clips.push(bridge::Clip {
+                id: c.id.clone(),
+                name: c.take.clone(),
+                start: c.start,
+                end: c.end,
+                offset: c.offset,
+                speed: c.speed,
+                wave: waves.remove(&c.id).unwrap_or_default(),
+            });
+        }
+        song.tracks.push(track);
     }
     song.meter = meter;
     data.playlist = list;
@@ -339,4 +414,54 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     data.clock = clock;
     data.score = next;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saves_with(riding: bool, cmds: Vec<Value>) -> Saves {
+        Saves {
+            riding,
+            commands: cmds.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mixer_only_allows_send_eq_and_effect_mix_rides_only() {
+        for cmd in [
+            json!({"op":"track","track":"keys","gain":0.8}),
+            json!({"op":"track","track":"keys","pan":-0.25}),
+            json!({"op":"track","track":"keys","stereo_sep":0.5}),
+            json!({"op":"send","track":"keys","to":"bus-1","gain":0.4}),
+            json!({"op":"track_eq","track":"keys","band":0,"db":3.5}),
+            json!({"op":"track_eq","track":"keys","band":1,"hz":1800.0}),
+            json!({"op":"track_eq","track":"keys","band":2,"width":0.4}),
+            json!({"op":"effect_mix","effect":"colour","mix":0.5}),
+        ] {
+            assert!(
+                saves_with(true, vec![cmd.clone()]).mixer_only(),
+                "expected mixer_only=true for live ride {cmd}"
+            );
+            assert!(
+                !saves_with(false, vec![cmd.clone()]).mixer_only(),
+                "expected mixer_only=false when not riding for {cmd}"
+            );
+        }
+
+        for cmd in [
+            json!({"op":"send","track":"keys","to":"bus-1"}),
+            json!({"op":"send","track":"keys","to":"bus-1","pre":true}),
+            json!({"op":"send","track":"keys","to":"bus-1","remove":true}),
+            json!({"op":"track_eq","track":"keys","band":0,"reset":true}),
+            json!({"op":"track","track":"keys","mute":true}),
+            json!({"op":"effect_mix","effect":"colour"}),
+        ] {
+            assert!(
+                !saves_with(true, vec![cmd.clone()]).mixer_only(),
+                "expected mixer_only=false for structural/non-ride op {cmd}"
+            );
+        }
+    }
 }

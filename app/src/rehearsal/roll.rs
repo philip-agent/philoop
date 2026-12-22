@@ -1,25 +1,28 @@
 //! The Piano roll through the real frame, as FL Studio's: its Draw, Paint,
-//! Delete and Select tools, the snap and channel menus, ghost notes, the
-//! velocity lane, its keys, the notes and keys you hear, its playhead in
-//! PAT and SONG, and the agent's focus on selected notes. Each gesture is
+//! Delete and Select tools, the snap menu, linked copies, the
+//! velocity lane, the notes and keys you hear, the song playhead
+//! and the agent's focus on selected notes. Each gesture is
 //! one edit, so one Undo reverses it, and Esc cancels a drag.
 use super::pages::{self, at, click, settle, token};
 use super::*;
-use crate::fl::{Focus, Mode};
-use crate::windows::Win;
+use crate::fl::Focus;
 use philoop_music::playlist::{Note, STEP};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-/// After Hours' Glass on Glass Keys, in a Piano roll filling the
-/// workspace, as a musician would make it for room.
-fn glass() -> Desktop {
-    roll("glass", "keys")
+/// Open one of the fixture's clips, leaving every other clip alone.
+fn show(d: &mut Desktop, clip: &str) {
+    d.app.open_clip(clip);
+    d.frame(vec![]);
 }
-fn roll(pattern: &str, channel: &str) -> Desktop {
+
+fn keys() -> Desktop {
+    roll("keys.1")
+}
+
+fn roll(clip: &str) -> Desktop {
     let mut d = pages::open();
-    d.app.select_pattern(pattern);
-    d.app.select_channel(channel);
-    d.app.fl.windows.maximize(&Win::PianoRoll);
+    show(&mut d, clip);
+    d.app.fl.bottom.height = Some(740.);
     d.frame(vec![]);
     d.frame(vec![]);
     d
@@ -27,15 +30,16 @@ fn roll(pattern: &str, channel: &str) -> Desktop {
 fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
-fn events<'a>(d: &'a Desktop, pattern: &str) -> &'a BTreeMap<String, Note> {
-    &data(d).playlist.patterns[pattern].events
+fn events<'a>(d: &'a Desktop, clip: &str) -> &'a BTreeMap<String, Note> {
+    let list = &data(d).playlist;
+    &list.patterns[&list.placements[clip].pattern].events
 }
 fn note(d: &Desktop, key: &str) -> Option<Note> {
-    events(d, "glass").get(key).cloned()
+    events(d, "keys.1").get(key).cloned()
 }
-/// The one note of Glass that After Hours did not have.
+/// The one note of Keys that the fixture song did not have.
 fn added(d: &Desktop) -> Note {
-    let mut new = events(d, "glass")
+    let mut new = events(d, "keys.1")
         .iter()
         .filter(|(k, _)| !k.starts_with("key"))
         .map(|(_, n)| n.clone());
@@ -43,12 +47,12 @@ fn added(d: &Desktop) -> Note {
     assert!(new.next().is_none());
     n
 }
-fn length(d: &Desktop, pattern: &str) -> u64 {
+fn length(d: &Desktop, clip: &str) -> u64 {
     data(d)
         .view
-        .patterns
+        .clips
         .iter()
-        .find(|p| p.id == pattern)
+        .find(|p| p.id == clip)
         .unwrap()
         .length
 }
@@ -84,7 +88,7 @@ fn right_click(d: &mut Desktop, at: Pos2) {
     }
     d.frame(vec![]);
 }
-/// Points per sixteenth, from the two-step Glass note's ends.
+/// Points per sixteenth, from the two-step Keys note's ends.
 fn cell(d: &Desktop) -> f32 {
     (at(d, "end-key4").x - at(d, "start-key4").x + 5.) / 2.
 }
@@ -101,31 +105,19 @@ fn undo(d: &mut Desktop) {
     d.key(Key::Z, Modifiers::COMMAND);
     settle(d, &t);
 }
-fn notes_focus(pattern: &str, events: &[&str]) -> Focus {
+fn notes_focus(clip: &str, events: &[&str]) -> Focus {
     Focus::Notes {
-        pattern: pattern.into(),
+        clip: clip.into(),
         events: events.iter().map(|e| e.to_string()).collect(),
     }
 }
-fn texts(d: &mut Desktop) -> Vec<String> {
-    d.frame_output(vec![], false)
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// What Glass Keys plays for a pitch you press, as the Piano roll plays a
-/// key or a note, heard through a separate session.
+/// What the Keys Sampler plays for a pitch you press, as the Piano roll
+/// plays a key or a note, heard through a separate session.
 fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
     let path = d.workspace();
     let mut s = Session::open_native(&path, "check", philoop_music::Stop::default()).unwrap();
     s.prepare_audition(128, Output::Manual).unwrap();
     let note = Note {
-        channel: "keys".into(),
         tick: 0,
         duration: STEP,
         pitch,
@@ -134,7 +126,7 @@ fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
         ..Default::default()
     };
     assert!(s
-        .audition_note(0, &note, &philoop::starter::registry())
+        .audition_note(0, "keys", &note, &philoop_music::Registry::default())
         .unwrap());
     let audio = s.pull(frames).unwrap();
     assert!(audio.iter().any(|x| x[0].abs() > 0.01));
@@ -142,43 +134,51 @@ fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
 }
 
 #[test]
-fn the_piano_roll_shows_the_selected_channel_in_the_current_pattern() {
-    let mut d = roll("pocket", "snare");
-    // Like FL Studio's "Piano roll - Snare ▸", with its notes from the
-    // pattern's bar 1 and the other channels' notes dimmed behind them.
-    assert!(texts(&mut d).iter().any(|t| t == "Piano roll - Snare"));
+fn the_piano_roll_waits_for_a_double_click_then_edits_that_clip() {
+    let mut d = pages::open();
+    d.app.show_pane(crate::fl::Pane::PianoRoll);
+    assert!(texts(&mut d)
+        .iter()
+        .any(|t| t == "Double-click a clip in the Playlist to edit its notes."));
+    assert!(d.app.fl.clip.is_none());
+    d.app.show_pane(crate::fl::Pane::Playlist);
+    pages::double_click(&mut d, "clip-snare.1");
+    assert_eq!(d.app.fl.clip.as_deref(), Some("snare.1"));
+    assert_eq!(d.app.fl.track, "snare");
+    d.app.fl.bottom.height = Some(740.);
+    d.frame(vec![]);
+    assert!(texts(&mut d)
+        .iter()
+        .any(|t| t == "Piano roll - Snare › Snare"));
     let probes = &d.app.pages.probes;
-    for key in [
-        "hit-snare-4",
-        "hit-snare-12",
-        "ghost-kick-0",
-        "ghost-hat-2",
-        "roll-bar-1",
-    ] {
+    for key in ["hit-snare-4", "hit-snare-12", "roll-bar-1"] {
         assert!(probes.contains_key(key), "{key}");
     }
-    assert!(!probes.contains_key("ghost-snare-4") && !probes.contains_key("hit-hat-2"));
-    // The ruler counts from the pattern's own start, beat by beat.
-    let step = (at(&d, "end-snare-4").x - at(&d, "start-snare-4").x + 5.) / 1.;
+    assert!(!probes.contains_key("hit-hat-2"));
+    let step = at(&d, "end-snare-4").x - at(&d, "start-snare-4").x + 5.;
     assert!((at(&d, "roll-bar-2").x - at(&d, "roll-bar-1").x - 16. * step).abs() < 0.5);
-    // Another pattern and channel show their notes. C5 is MIDI 60.
-    d.app.select_pattern("glass");
-    d.app.select_channel("keys");
+    let t = token(&d);
+    drag(&mut d, "hit-snare-4", vec2(step, 0.));
+    settle(&mut d, &t);
+    assert_eq!(events(&d, "snare.1")["snare-4"].tick, 1200);
+    assert_eq!(events(&d, "snare.2")["snare-4"].tick, 960);
+    undo(&mut d);
+    show(&mut d, "keys.1");
     let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t == "Piano roll - Glass Keys"));
+    assert!(shown.iter().any(|t| t == "Piano roll - Keys › Keys"));
     assert!(shown.iter().any(|t| t == "C5"));
     assert!(at(&d, "hit-key1").y > at(&d, "hit-key2").y);
 }
 
 #[test]
 fn a_new_note_copies_the_last_note_touched() {
-    let mut d = glass();
-    pages::motion::Film("roll", 0).snap(&mut d, "Glass in FL Studio's Piano roll");
+    let mut d = keys();
+    pages::motion::Film("roll", 0).snap(&mut d, "Keys in FL Studio's Piano roll");
     // Touch the two-step note, then click earlier on its row.
     click(&mut d, "hit-key4");
     assert_eq!(d.app.roll_picked(), ["key4"]);
     // The selected note is what a request to the agent is about.
-    assert_eq!(d.app.fl.focus, notes_focus("glass", &["key4"]));
+    assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key4"]));
     let at = pos2(at(&d, "hit-key0").x, at(&d, "hit-key4").y);
     let t = token(&d);
     let before = d.reference();
@@ -188,12 +188,9 @@ fn a_new_note_copies_the_last_note_touched() {
     pages::motion::Film("roll", 1).snap(&mut d, "The new note shows while the button is down");
     d.button(at, false);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     let new = added(&d);
-    assert_eq!(
-        (new.channel.as_str(), new.pitch, new.duration, new.velocity),
-        ("keys", 67, 480, 75)
-    );
+    assert_eq!((new.pitch, new.duration, new.velocity), (67, 480, 75));
     assert!(new.tick > 240 && new.tick < 2880, "{}", new.tick);
     assert_ne!(before, d.reference());
     // Clicking empty space lets go of the selection, as in FL Studio, and
@@ -201,12 +198,12 @@ fn a_new_note_copies_the_last_note_touched() {
     assert!(d.app.roll_picked().is_empty());
     assert_eq!(d.app.fl.focus, Focus::None);
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 }
 
 #[test]
 fn drag_a_note_to_move_it_or_its_ends_to_resize_it() {
-    let mut d = glass();
+    let mut d = keys();
     let (step, semitone) = (cell(&d), row(&d));
     // One step later and a semitone up. The note lands on the grid.
     let t = token(&d);
@@ -215,14 +212,14 @@ fn drag_a_note_to_move_it_or_its_ends_to_resize_it() {
     let moved = note(&d, "key4").unwrap();
     assert_eq!((moved.tick, moved.pitch, moved.duration), (3120, 68, 480));
     assert_eq!(d.app.roll_picked(), ["key4"]);
-    // The right end grows by three steps. Past the bar's end the pattern
+    // The right end grows by three steps. Past the bar's end the clip
     // grows by a bar, as FL Studio's automatic length does.
     let t = token(&d);
     drag(&mut d, "end-key4", vec2(step * 3., 0.));
     settle(&mut d, &t);
     let longer = note(&d, "key4").unwrap();
     assert_eq!((longer.tick, longer.duration), (3120, 1200));
-    assert_eq!(length(&d, "glass"), 2 * 3840);
+    assert_eq!(length(&d, "keys.1"), 2 * 3840);
     // The left end trims the start and keeps the end.
     let t = token(&d);
     drag(&mut d, "start-key4", vec2(step, 0.));
@@ -235,7 +232,7 @@ fn drag_a_note_to_move_it_or_its_ends_to_resize_it() {
     assert_eq!(note(&d, "key4"), Some(longer));
     undo(&mut d);
     assert_eq!(note(&d, "key4"), Some(moved));
-    assert_eq!(length(&d, "glass"), 3840);
+    assert_eq!(length(&d, "keys.1"), 3840);
     // A new note copies the last note touched, the trimmed one.
     let at = at(&d, "hit-key0") + vec2(0., -semitone * 3.);
     let t = token(&d);
@@ -247,7 +244,7 @@ fn drag_a_note_to_move_it_or_its_ends_to_resize_it() {
 
 #[test]
 fn right_drag_removes_every_note_it_crosses() {
-    let mut d = glass();
+    let mut d = keys();
     let (top, bottom) = (at(&d, "hit-key3"), at(&d, "hit-key0"));
     let t = token(&d);
     gesture(
@@ -258,10 +255,10 @@ fn right_drag_removes_every_note_it_crosses() {
         Modifiers::NONE,
     );
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").keys().collect::<Vec<_>>(), ["key4"]);
+    assert_eq!(events(&d, "keys.1").keys().collect::<Vec<_>>(), ["key4"]);
     // One edit removed all four, and one Undo brings them back.
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     // A right-click removes just the note under the pointer.
     let t = token(&d);
     let at = at(&d, "hit-key2");
@@ -272,7 +269,7 @@ fn right_drag_removes_every_note_it_crosses() {
 
 #[test]
 fn ctrl_drag_selects_notes_for_the_keys() {
-    let mut d = glass();
+    let mut d = keys();
     let (high, low) = (at(&d, "hit-key2"), at(&d, "hit-key1"));
     // Ctrl+drag a box over the two middle notes of the chord.
     gesture(
@@ -283,7 +280,7 @@ fn ctrl_drag_selects_notes_for_the_keys() {
         Modifiers::COMMAND,
     );
     assert_eq!(d.app.roll_picked(), ["key1", "key2"]);
-    assert_eq!(d.app.fl.focus, notes_focus("glass", &["key1", "key2"]));
+    assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key1", "key2"]));
     pages::motion::Film("roll", 3).snap(&mut d, "Two selected notes turn red");
     // Shift+Up raises both a semitone as one edit, Ctrl+Up an octave.
     let t = token(&d);
@@ -324,7 +321,7 @@ fn ctrl_drag_selects_notes_for_the_keys() {
 
 #[test]
 fn shift_drag_copies_the_notes() {
-    let mut d = glass();
+    let mut d = keys();
     let (step, semitone) = (cell(&d), row(&d));
     let from = at(&d, "hit-key4");
     let t = token(&d);
@@ -336,7 +333,7 @@ fn shift_drag_copies_the_notes() {
         Modifiers::SHIFT,
     );
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     assert_eq!(
         note(&d, "key4").map(|n| (n.tick, n.pitch)),
         Some((2880, 67))
@@ -344,24 +341,24 @@ fn shift_drag_copies_the_notes() {
     let copy = added(&d);
     assert_eq!((copy.tick, copy.pitch, copy.duration), (1920, 65, 480));
     // The copy is the selection now.
-    let id = events(&d, "glass")
+    let id = events(&d, "keys.1")
         .iter()
         .find(|(k, _)| !k.starts_with("key"))
         .map(|(k, _)| k.clone())
         .unwrap();
     assert_eq!(d.app.roll_picked(), std::slice::from_ref(&id));
-    assert_eq!(d.app.fl.focus, notes_focus("glass", &[id.as_str()]));
+    assert_eq!(d.app.fl.focus, notes_focus("keys.1", &[id.as_str()]));
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 }
 
 #[test]
 fn the_velocity_lane_sets_each_stem_it_crosses() {
-    let mut d = glass();
+    let mut d = keys();
     let stem = at(&d, "stem-key4");
     let lane = at(&d, "lane");
     let original = d.reference();
-    // Drag the Glass note's stem up to the top of the lane.
+    // Drag the Keys note's stem up to the top of the lane.
     let t = token(&d);
     gesture(
         &mut d,
@@ -426,7 +423,7 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
 
 #[test]
 fn ctrl_click_a_key_for_its_notes() {
-    let mut d = glass();
+    let mut d = keys();
     // Ctrl+click the low F, F4, on the keyboard left of the grid.
     let key = at(&d, "key-53");
     d.motion(key);
@@ -446,19 +443,21 @@ fn ctrl_click_a_key_for_its_notes() {
     );
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key0"]);
-    assert_eq!(d.app.fl.focus, notes_focus("glass", &["key0"]));
+    assert_eq!(d.app.fl.focus, notes_focus("keys.1", &["key0"]));
     // A plain click on a key changes nothing.
     d.click(key);
     d.frame(vec![]);
     assert_eq!(d.app.roll_picked(), ["key0"]);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 }
 
 #[test]
 fn a_note_or_key_you_press_plays_and_lights_up() {
-    let mut d = glass();
+    let mut d = keys();
     let semitone = row(&d);
-    // Like FL Studio, pressing a note plays it through the channel and
+    // Selecting another strip leaves the open clip and its instrument alone.
+    d.app.select_track("hat");
+    // Like FL Studio, pressing a note plays it through the clip's track and
     // lights its key until you let go.
     let at = at(&d, "hit-key4");
     d.motion(at);
@@ -493,7 +492,7 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
     d.button(key, false);
     d.frame(vec![]);
     assert_eq!(d.app.roll_held(), None);
-    // The note rings out its length and release, then stops.
+    // The Sampler plays its tone to the end, then stops.
     d.pull(48000);
     // Ctrl+click selects that key's notes in silence.
     press(
@@ -533,7 +532,7 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
 
 #[test]
 fn hold_and_drag_along_the_keyboard_for_a_glissando() {
-    let mut d = glass();
+    let mut d = keys();
     let semitone = row(&d);
     let key = |d: &Desktop, pitch: u8| at(d, &format!("key-{pitch}"));
     d.motion(key(&d, 60));
@@ -562,23 +561,23 @@ fn hold_and_drag_along_the_keyboard_for_a_glissando() {
         d.button(at, false);
     }
     // Playing the keys changes no notes.
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 }
 
 #[test]
-fn a_note_pushed_past_the_pattern_end_grows_it_on_the_grid() {
-    let mut d = glass();
+fn a_note_pushed_past_the_clip_end_grows_it_on_the_grid() {
+    let mut d = keys();
     let step = cell(&d);
-    // In FL Studio a pattern is as long as the bars its notes reach. Pushed
+    // In FL Studio an untrimmed clip is as long as the bars its notes reach. Pushed
     // twelve steps on, past the end, the note lands on the grid in bar 2
-    // and Glass grows to two bars.
+    // and Keys grows to two bars.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step * 12., 0.));
     settle(&mut d, &t);
     let moved = note(&d, "key4").unwrap();
     assert_eq!(moved.tick, 2880 + 12 * 240);
-    assert_eq!(length(&d, "glass"), 2 * 3840);
-    // A note drawn in bar 3 lands on the grid there too, and Glass grows
+    assert_eq!(length(&d, "keys.1"), 2 * 3840);
+    // A note drawn in bar 3 lands on the grid there too, and Keys grows
     // to three bars.
     let t = token(&d);
     let at = pos2(at(&d, "roll-bar-1").x + 33.3 * step, at(&d, "hit-key0").y);
@@ -586,32 +585,31 @@ fn a_note_pushed_past_the_pattern_end_grows_it_on_the_grid() {
     settle(&mut d, &t);
     let drawn = added(&d);
     assert_eq!(drawn.tick, 33 * 240);
-    assert_eq!(length(&d, "glass"), 3 * 3840);
-    // Undo takes Glass back to its bar, one gesture at a time.
+    assert_eq!(length(&d, "keys.1"), 3 * 3840);
+    // Undo takes Keys back to its bar, one gesture at a time.
     undo(&mut d);
-    assert_eq!(length(&d, "glass"), 2 * 3840);
+    assert_eq!(length(&d, "keys.1"), 2 * 3840);
     undo(&mut d);
-    assert_eq!(length(&d, "glass"), 3840);
+    assert_eq!(length(&d, "keys.1"), 3840);
 }
 
 #[test]
-fn every_clip_shows_the_pattern_from_its_bar_1() {
-    let mut d = glass();
+fn every_clip_counts_from_its_own_bar_1() {
+    let mut d = roll("keys.6");
     let bar1 = at(&d, "roll-bar-1");
     let step = cell(&d);
     assert!((at(&d, "roll-bar-2").x - bar1.x - 16. * step).abs() < 0.5);
     // Stopped, there is no playhead, even with the song's position inside
-    // a clip of Glass, half way through its sixth bar.
+    // a clip of Keys, half way through its sixth bar.
     let start = 5 * 96000 + 48000;
     d.app.position = start;
     d.app.pages.probes.remove("roll-cursor");
     d.frame(vec![]);
     assert!(!d.app.pages.probes.contains_key("roll-cursor"));
     // While the song plays, the playhead shows how far into that clip the
-    // song is, counted from the pattern's bar 1: eight steps and on.
-    assert_eq!(d.app.fl.mode, Mode::Song);
+    // song is, counted from the clip's bar 1: eight steps and on.
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.position > start);
     d.frame(vec![]);
@@ -622,21 +620,52 @@ fn every_clip_shows_the_pattern_from_its_bar_1() {
     assert!((x - expected).abs() < 0.5, "{x} {expected}");
     assert!(into > 8. * 240.);
     // Stop returns to where playback began. The ruler belongs to the
-    // pattern, so a click there leaves the song alone.
+    // clip, so a click there leaves the song alone.
     d.space();
     assert_eq!(d.app.position, start);
     let ruler = pos2(bar1.x + 4. * step, at(&d, "roll-ruler").y);
     d.click(ruler);
     d.frame(vec![]);
     assert_eq!(d.app.position, start);
-    assert_eq!(d.app.fl.mode, Mode::Song);
 }
 
 #[test]
-fn the_view_follows_the_window_size_until_you_scroll() {
+fn trimmed_clip_starts_at_bar_one_and_edits_source_ticks() {
     let mut d = pages::open();
-    d.app.select_pattern("glass");
-    d.app.select_channel("keys");
+    let t = token(&d);
+    d.app
+        .fl_edit(json!({"op":"trim_clip","clip":"snare.6","offset":960,"length":2880}));
+    settle(&mut d, &t);
+    show(&mut d, "snare.6");
+    d.app.fl.bottom.height = Some(740.);
+    d.frame(vec![]);
+    let x = at(&d, "roll-bar-1").x;
+    let step = (at(&d, "roll-bar-2").x - x) / 16.;
+    assert!((at(&d, "hit-snare-4").x - x - step / 2.).abs() < 2.);
+    let t = token(&d);
+    drag(&mut d, "hit-snare-4", vec2(step, 0.));
+    settle(&mut d, &t);
+    assert_eq!(events(&d, "snare.6")["snare-4"].tick, 1200);
+    undo(&mut d);
+    // The trimmed clip occupies three beats at bar six. Its playhead starts
+    // at local tick zero on each pass through this song range.
+    let start = 5 * 96000;
+    let span = [start, start + 72000];
+    d.app.set_range(Some(span));
+    d.space();
+    d.wait(|s| s.playing);
+    compare(&d.pull(72000 + 6000), &d.looped(span, 72000 + 6000));
+    d.wait(|a| a.position == start + 6000);
+    d.frame(vec![]);
+    assert!((at(&d, "roll-cursor").x - x - step).abs() < 0.5);
+    d.space();
+}
+
+#[test]
+fn the_view_follows_the_pane_size_until_you_scroll() {
+    let mut d = pages::open();
+    d.app.fl.bottom.height = Some(706.);
+    show(&mut d, "keys.1");
     let shown = |d: &mut Desktop| {
         d.app.pages.probes.clear();
         d.frame(vec![]);
@@ -647,20 +676,17 @@ fn the_view_follows_the_window_size_until_you_scroll() {
     };
     // The Piano roll opens on the notes.
     assert_eq!(shown(&mut d), 5);
-    // A shorter window centers again on the keys with the most notes.
-    let edge = |d: &Desktop| {
-        let r = d.app.fl.windows.rect(&Win::PianoRoll).unwrap();
-        pos2(r.center().x, r.bottom() - 2.)
-    };
+    // A shorter pane centers again on the keys with the most notes.
+    let edge = |d: &Desktop| at(d, "dock-divider");
     let from = edge(&d);
     gesture(
         &mut d,
         from,
-        from - vec2(0., 400.),
+        from + vec2(0., 400.),
         PointerButton::Primary,
         Modifiers::NONE,
     );
-    assert!(d.app.fl.windows.rect(&Win::PianoRoll).unwrap().height() < 340.);
+    assert!(d.app.fl.bottom_rect.height() < 340.);
     assert_eq!(shown(&mut d), 4);
     // Once you scroll, the view stays where you put it.
     let unscrolled = at(&d, "hit-key2").y;
@@ -680,101 +706,39 @@ fn the_view_follows_the_window_size_until_you_scroll() {
     gesture(
         &mut d,
         from,
-        from + vec2(0., 60.),
+        from - vec2(0., 60.),
         PointerButton::Primary,
         Modifiers::NONE,
     );
     d.frame(vec![]);
-    assert_eq!(at(&d, "hit-key2").y, before);
+    assert_eq!(at(&d, "hit-key2").y, before - 60.);
 }
 
 #[test]
-fn space_loops_the_pattern_on_its_own_in_pat() {
-    let mut d = glass();
-    let song = d.reference();
-    // The song's position waits at bar 4.
-    d.app.position = 96000 * 3;
-    // In PAT, FL Studio's pattern mode, Space loops the pattern by itself
-    // through the mixer, from its start.
-    d.key(Key::L, Modifiers::NONE);
-    assert_eq!(d.app.fl.mode, Mode::Pattern);
+fn space_plays_the_song_even_when_the_open_clip_is_elsewhere() {
+    let mut d = keys();
+    let start = 3 * 96000;
+    let song = d.played(start, 9600);
+    d.app.song_position(start);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    assert_eq!(d.app.looping.as_deref(), Some("glass"));
-    let alone = d.pattern_loop("glass", 96000 * 2);
-    compare(&d.pull(96000 * 2), &alone);
-    assert_ne!(alone[..2048], song[..2048]);
-    // The song's position stays put while the Piano roll's playhead counts
-    // the pattern's own time: half a bar is eight steps.
-    d.pull(48000);
-    d.wait(|app| app.loop_frame == 48000);
+    d.wait(|s| s.playing);
+    compare(&d.pull(4800), &song[..4800]);
+    d.wait(|s| s.position == start + 4800);
+    d.app.pages.probes.remove("roll-cursor");
     d.frame(vec![]);
-    assert_eq!(d.app.position, 96000 * 3);
-    let x = at(&d, "roll-cursor").x;
-    let half = at(&d, "roll-bar-1").x + 8. * cell(&d);
-    assert!((x - half).abs() < 0.5, "{x} {half}");
-    // A note removed while it loops is gone from the next pass. As in FL
-    // Studio, the pass before rings on into it, like a loop's second pass.
-    let t = token(&d);
-    let key4 = at(&d, "hit-key4");
-    right_click(&mut d, key4);
-    settle(&mut d, &t);
-    assert!(note(&d, "key4").is_none());
-    let frame = d.status()["frame"].as_u64().unwrap() as usize;
-    d.pull(96000 - frame);
-    compare(&d.pull(96000), &d.pattern_loop("glass", 96000 * 2)[96000..]);
-    // Stopping leaves the song's position where it was, and in SONG Space
-    // plays the song from there.
+    assert!(!d.app.pages.probes.contains_key("roll-cursor"));
+    // Opening the clip at the current position reveals the playhead without
+    // changing what plays or starting over.
+    show(&mut d, "keys.4");
+    assert!(d.app.pages.probes.contains_key("roll-cursor"));
+    compare(&d.pull(4800), &song[4800..]);
     d.space();
-    assert_eq!(d.app.position, 96000 * 3);
-    d.key(Key::L, Modifiers::NONE);
-    d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    assert_eq!(d.app.looping, None);
-    let changed = d.reference();
-    compare(&d.pull(2048), &changed[96000 * 3..][..2048]);
-    d.space();
-}
-
-#[test]
-fn a_looping_pattern_starts_over_at_its_new_length() {
-    let mut d = glass();
-    let started = |d: &mut Desktop, length: u64| {
-        d.wait(|s| {
-            s.playing
-                && !s.pending()
-                && !s.control.as_ref().unwrap().preparing()
-                && s.looping.as_deref() == Some("glass")
-                && s.loop_length == length
-        });
-    };
-    d.key(Key::L, Modifiers::NONE);
-    d.space();
-    started(&mut d, 3840);
-    d.pull(4096);
-    // The last note's end pulled into bar 2 makes Glass two bars long, as
-    // FL Studio's automatic length does, and the loop starts over at its
-    // new length with no Stop.
-    let t = token(&d);
-    let step = cell(&d);
-    drag(&mut d, "end-key4", vec2(step * 3., 0.));
-    settle(&mut d, &t);
-    assert_eq!(length(&d, "glass"), 2 * 3840);
-    started(&mut d, 2 * 3840);
-    compare(&d.pull(96000 * 2), &d.pattern_loop("glass", 96000 * 2));
-    // Its clip in the song's last bar now reaches past the End, so the
-    // song grows.
-    assert!(d.app.song.as_ref().unwrap().frames > 8 * 96000);
-    // Undo shortens it again, and the loop starts over at one bar.
-    undo(&mut d);
-    started(&mut d, 3840);
-    compare(&d.pull(96000), &d.pattern_loop("glass", 96000));
-    d.space();
+    assert_eq!(d.app.position, start);
 }
 
 #[test]
 fn the_paint_delete_and_select_tools_work_like_fl_studios() {
-    let mut d = glass();
+    let mut d = keys();
     let step = cell(&d);
     let bar1 = at(&d, "roll-bar-1");
     // B picks the Paint tool. A drag along an empty row lays a line of
@@ -792,7 +756,7 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     );
     settle(&mut d, &t);
     let line = |d: &Desktop, pitch| {
-        let mut ticks: Vec<(u64, u64)> = events(d, "glass")
+        let mut ticks: Vec<(u64, u64)> = events(d, "keys.1")
             .values()
             .filter(|n| n.pitch == pitch)
             .map(|n| (n.tick, n.duration))
@@ -819,12 +783,12 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     let to = pos2(from.x + step * 2.875, pitch_y(&d, 76));
     press(&mut d, to, PointerButton::Primary, false, Modifiers::SHIFT);
     settle(&mut d, &t);
-    let left: Vec<&String> = events(&d, "glass")
+    let left: Vec<&String> = events(&d, "keys.1")
         .keys()
         .filter(|k| k.starts_with("key"))
         .collect();
     assert_eq!(left, ["key4"]);
-    let mut laid: Vec<(u64, u8)> = events(&d, "glass")
+    let mut laid: Vec<(u64, u8)> = events(&d, "keys.1")
         .iter()
         .filter(|(k, _)| !k.starts_with("key"))
         .map(|(_, n)| (n.tick, n.pitch))
@@ -832,7 +796,7 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     laid.sort();
     assert_eq!(laid, [(0, 72), (240, 72), (480, 74), (720, 76)]);
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     // D picks the Delete tool: a click removes a note and a drag every
     // note it crosses, one edit each.
     d.key(Key::D, Modifiers::NONE);
@@ -850,10 +814,10 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
         Modifiers::NONE,
     );
     settle(&mut d, &t);
-    assert!(events(&d, "glass").is_empty());
+    assert!(events(&d, "keys.1").is_empty());
     undo(&mut d);
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     // E picks the Select tool: a drag from empty space draws a selection
     // box with no Ctrl, Shift adds to it, and a click on empty space lets
     // go. Nothing is drawn.
@@ -880,13 +844,13 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
     d.click(empty);
     d.frame(vec![]);
     assert!(d.app.roll_picked().is_empty());
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     // The title bar's tools do the same, as in FL Studio.
     click(&mut d, "roll-draw");
     let t = token(&d);
     d.click(empty);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     click(&mut d, "roll-select");
     let before = token(&d);
     d.click(empty + vec2(step * 2., 0.));
@@ -895,97 +859,8 @@ fn the_paint_delete_and_select_tools_work_like_fl_studios() {
 }
 
 #[test]
-fn ghost_notes_show_other_channels_and_a_double_right_click_swaps_to_one() {
-    let mut d = roll("pocket", "snare");
-    let hat = at(&d, "ghost-hat-2") - vec2(4., 0.);
-    // A ghost note shows but stays as it is: a click there draws a Snare
-    // note, and a right-click removes nothing.
-    let t = token(&d);
-    d.click(hat);
-    settle(&mut d, &t);
-    let pocket = events(&d, "pocket");
-    let (_, new) = pocket
-        .iter()
-        .find(|(k, _)| !k.contains('-'))
-        .expect("a new snare note");
-    assert_eq!(
-        (new.channel.as_str(), new.tick, new.pitch),
-        ("snare", 480, 60)
-    );
-    assert_eq!(pocket["hat-2"].tick, 480);
-    undo(&mut d);
-    let count = events(&d, "pocket").len();
-    // A moment apart, so egui does not join the clicks.
-    let apart = |d: &mut Desktop| (0..30).for_each(|_| d.frame(vec![]));
-    apart(&mut d);
-    right_click(&mut d, hat);
-    pages::saved(&mut d);
-    assert_eq!(events(&d, "pocket").len(), count);
-    // A double right-click on it swaps to its channel, as FL Studio does.
-    apart(&mut d);
-    d.motion(hat);
-    for pressed in [true, false, true, false] {
-        press(
-            &mut d,
-            hat,
-            PointerButton::Secondary,
-            pressed,
-            Modifiers::NONE,
-        );
-    }
-    d.frame(vec![]);
-    assert_eq!(d.app.fl.channel, "hat");
-    assert_eq!(d.app.fl.insert, "3");
-    assert!(texts(&mut d).iter().any(|t| t == "Piano roll - Hat"));
-    assert!(d.app.pages.probes.contains_key("hit-hat-2"));
-    assert_eq!(events(&d, "pocket").len(), count);
-}
-
-#[test]
-fn the_channel_menu_ticks_channels_with_notes_and_switches_the_roll() {
-    let mut d = glass();
-    // Sub Bass joins Glass.
-    let t = token(&d);
-    d.app
-        .fl_edit(json!({"op":"notes","pattern":"glass","set":{"low":
-        {"channel":"bass","tick":0,"duration":3840,"pitch":53,"velocity":100}}}));
-    settle(&mut d, &t);
-    assert!(d.app.pages.probes.contains_key("ghost-low"));
-    // The channel's name in the title opens the channel menu, which ticks
-    // the channels with notes in the pattern.
-    click(&mut d, "roll-channel");
-    d.frame(vec![]);
-    d.app
-        .pages
-        .probes
-        .retain(|k, _| !k.starts_with("roll-tick-"));
-    d.frame(vec![]);
-    let probes = &d.app.pages.probes;
-    for c in &data(&d).view.rack {
-        assert!(
-            probes.contains_key(&format!("roll-channel-{}", c.id)),
-            "{}",
-            c.id
-        );
-    }
-    let ticked: BTreeSet<&str> = probes
-        .keys()
-        .filter_map(|k| k.strip_prefix("roll-tick-"))
-        .collect();
-    assert_eq!(ticked, BTreeSet::from(["bass", "keys"]));
-    // Choosing Sub Bass shows its notes, with Glass Keys' as ghosts, and
-    // selects its insert, as FL Studio does.
-    click(&mut d, "roll-channel-bass");
-    assert_eq!(d.app.fl.channel, "bass");
-    assert_eq!(d.app.fl.insert, "6");
-    assert!(texts(&mut d).iter().any(|t| t == "Piano roll - Sub Bass"));
-    let probes = &d.app.pages.probes;
-    assert!(probes.contains_key("hit-low") && probes.contains_key("ghost-key0"));
-}
-
-#[test]
 fn notes_snap_to_the_finest_line_or_the_snap_menu_and_alt_frees_them() {
-    let mut d = glass();
+    let mut d = keys();
     let row = pitch_y(&d, 72);
     let draw = |d: &mut Desktop, steps: f32| {
         let at = pos2(at(d, "roll-bar-1").x + steps * cell(d), row);
@@ -1029,8 +904,8 @@ fn notes_snap_to_the_finest_line_or_the_snap_menu_and_alt_frees_them() {
 
 #[test]
 fn esc_cancels_every_drag_in_the_piano_roll() {
-    let mut d = glass();
-    let original = events(&d, "glass").clone();
+    let mut d = keys();
+    let original = events(&d, "keys.1").clone();
     let start = token(&d);
     let step = cell(&d);
     let cancel = |d: &mut Desktop, from: Pos2, to: Pos2, button, modifiers| {
@@ -1110,7 +985,7 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
     let stem = at(&d, "stem-key4");
     cancel(&mut d, stem, stem + vec2(0., 30.), primary, Modifiers::NONE);
     assert_eq!(token(&d), start);
-    assert_eq!(events(&d, "glass"), &original);
+    assert_eq!(events(&d, "keys.1"), &original);
     // After Esc the next gesture works as ever.
     let t = token(&d);
     drag(&mut d, "hit-key4", vec2(step + 3., 0.));
@@ -1118,9 +993,131 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
     assert_eq!(note(&d, "key4").unwrap().tick, 3120);
 }
 
+/// A free cell on the Kick track between its existing notes.
+fn kick_cell(d: &Desktop, step: u8) -> Pos2 {
+    let bar = at(d, "roll-bar-1").x;
+    let cell = (at(d, "roll-bar-2").x - bar) / 16.;
+    pos2(bar + (f32::from(step) + 0.1) * cell, at(d, "hit-kick-0").y)
+}
+
+fn tap_kick(d: &mut Desktop, step: u8) {
+    let at = kick_cell(d, step);
+    d.click(at);
+    d.frame(vec![]);
+    d.check();
+}
+
+#[test]
+fn a_peers_hit_survives_a_press_started_on_an_empty_cell() {
+    let mut d = roll("kick.1");
+    let cell = kick_cell(&d, 8);
+    let old = token(&d);
+    let mut peer = philoop::Desk::default();
+    peer.request(&json!({"op":"open","path":d.workspace()}), false)
+        .unwrap();
+    d.motion(cell);
+    d.button(cell, true);
+    let written = peer
+        .request(
+            &json!({"op":"notes","token":old,"clip":"kick.1","set":{"peer":{
+            "tick":8 * STEP,"duration":STEP,"pitch":60,"velocity":118}}}),
+            false,
+        )
+        .unwrap();
+    settle(&mut d, &old);
+    d.button(cell, false);
+    pages::saved(&mut d);
+    assert_eq!(token(&d), written["token"]);
+    assert_eq!(events(&d, "kick.1")["peer"].velocity, 118);
+    assert_eq!(events(&d, "kick.1").len(), 4);
+    assert!(d.app.pages.history(true).is_none());
+}
+
+#[test]
+fn a_peer_between_receipts_cannot_receive_our_queued_tail() {
+    let mut d = roll("kick.1");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let original = std::mem::replace(&mut d.app.bridge.events, rx);
+    for step in [1, 2, 3] {
+        tap_kick(&mut d, step);
+    }
+    let first = original.recv_timeout(Duration::from_secs(10)).unwrap();
+    let token = first.receipt.as_ref().unwrap()["token"].clone();
+    let path = d.workspace();
+    let mut peer = philoop::Desk::default();
+    peer.request(&json!({"op":"open","path":path}), false)
+        .unwrap();
+    let peer = peer
+        .request(
+            &json!({"op":"notes","token":token,"clip":"kick.1","set":{"peer":{
+            "tick":9 * STEP,"duration":STEP,"pitch":60,"velocity":111}}}),
+            false,
+        )
+        .unwrap();
+    d.wait(|s| peer["token"] == s.song.as_ref().unwrap().token);
+    tx.send(first).unwrap();
+    d.frame(vec![]);
+    d.app.bridge.events = original;
+    pages::saved(&mut d);
+    // The peer's hit and our first stay. The two queued after it wait
+    // for review instead of changing the peer's revision.
+    assert_eq!(events(&d, "kick.1")["peer"].velocity, 111);
+    assert_eq!(events(&d, "kick.1").len(), 5);
+    assert_eq!(d.app.pages.history(true).as_deref(), token.as_str());
+    assert_eq!(d.app.unconfirmed.len(), 2);
+    assert!(d.app.display_status().contains("Check edits"));
+    assert_eq!(
+        philoop::snapshot(&path, None).unwrap()["token"],
+        peer["token"]
+    );
+    assert!(d.draw_frame(vec![], true));
+    assert!(d.app.dialog == Dialog::Recovery);
+    d.key(Key::Escape, Modifiers::NONE);
+    tap_kick(&mut d, 5);
+    pages::saved(&mut d);
+    assert_eq!(events(&d, "kick.1").len(), 6);
+}
+
+#[test]
+fn clicks_started_while_waiting_for_the_score_do_not_apply_after_refresh() {
+    let mut d = roll("kick.1");
+    let cell = kick_cell(&d, 8);
+    let old = token(&d);
+    d.motion(cell);
+    d.app.reloading = true;
+    d.button(cell, true);
+    d.app.refresh_projection();
+    d.wait(|s| !s.reloading && !s.bridge.unsettled());
+    d.button(cell, false);
+    d.saved();
+    assert_eq!(old, token(&d));
+    assert!(d.app.pages.history(true).is_none());
+}
+
+#[test]
+fn rapid_taps_with_a_delayed_follower() {
+    let mut d = roll("kick.1");
+    let resume = d.pause_control();
+    tap_kick(&mut d, 8);
+    d.wait(|s| !s.bridge.unsettled());
+    assert!(!d.app.editing_paused());
+    for step in [9, 11, 12] {
+        tap_kick(&mut d, step);
+    }
+    let shown = events(&d, "kick.1").len();
+    resume.send(()).unwrap();
+    d.saved();
+    assert_eq!(shown, 7);
+    assert_eq!(events(&d, "kick.1").len(), 7);
+    for count in (3..7).rev() {
+        undo(&mut d);
+        assert_eq!(events(&d, "kick.1").len(), count);
+    }
+}
+
 #[test]
 fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
-    let mut d = glass();
+    let mut d = keys();
     let path = d.workspace();
     let step = cell(&d);
     let mut peer = philoop::Desk::default();
@@ -1135,8 +1132,8 @@ fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
     // A peer lowers the chord's root while the note is held.
     let now = peer
         .request(
-            &json!({"op":"notes","token":old["token"],"pattern":"glass","set":{"key0":
-            {"channel":"keys","tick":0,"duration":2160,"pitch":52,"velocity":75}}}),
+            &json!({"op":"notes","token":old["token"],"clip":"keys.1","set":{"key0":
+            {"tick":0,"duration":2160,"pitch":52,"velocity":75}}}),
             false,
         )
         .unwrap();
@@ -1159,8 +1156,8 @@ fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
 
 #[test]
 fn a_drag_back_to_where_it_began_makes_no_edit() {
-    let mut d = glass();
-    let original = events(&d, "glass").clone();
+    let mut d = keys();
+    let original = events(&d, "keys.1").clone();
     let start = token(&d);
     let step = cell(&d);
     // Out and back: a note, its end and a stem in the velocity lane.
@@ -1180,15 +1177,12 @@ fn a_drag_back_to_where_it_began_makes_no_edit() {
         pages::saved(&mut d);
         assert_eq!(token(&d), start, "{key}");
     }
-    assert_eq!(events(&d, "glass"), &original);
+    assert_eq!(events(&d, "keys.1"), &original);
 }
 
-/// Drives a snare hit of Pocket in the Piano roll, its note or its stem in
-/// the velocity lane, and films each movement when PHILOOP_TRACE_DIR is
-/// set. Shared, the edit reaches all eight clips of Pocket. Otherwise FL
-/// Studio's Make unique first gives the last clip its own copy, and only
-/// the last bar changes. Undo and Redo after reopening the song give back
-/// each score and its sound.
+/// Duplicate the first bar into the last and edit the copy. Listen for
+/// changes in just the last bar or both linked bars, then undo and redo
+/// after reopening the song.
 fn scope(control: &str, shared: bool) {
     let mut film = pages::motion::Film(
         if shared {
@@ -1201,18 +1195,24 @@ fn scope(control: &str, shared: bool) {
         0,
     );
     let mut d = pages::open();
-    if !shared {
+    for op in [
+        json!({"op":"delete_clip","clip":"snare.8"}),
+        json!({"op":"duplicate_clip","clip":"snare.1","id":"snare.8","tick":7*3840,"linked":shared}),
+    ] {
         let t = token(&d);
-        d.app
-            .fl_edit(json!({"op":"make_unique","placement":"pocket.8","id":"pocket-8"}));
+        d.app.fl_edit(op);
         settle(&mut d, &t);
     }
-    let pattern = if shared { "pocket" } else { "pocket-8" };
-    d.app.select_pattern(pattern);
-    d.app.select_channel("snare");
-    d.app.fl.windows.maximize(&Win::PianoRoll);
+    show(&mut d, "snare.8");
+    d.app.fl.bottom.height = Some(740.);
     d.frame(vec![]);
     d.frame(vec![]);
+    let title = if shared {
+        "Piano roll - Snare › Snare (linked)"
+    } else {
+        "Piano roll - Snare › Snare"
+    };
+    assert!(texts(&mut d).iter().any(|t| t == title));
     let path = d.dir.path().join("test.phlp");
     let ws = d.workspace();
     let original = d.reference();
@@ -1228,9 +1228,9 @@ fn scope(control: &str, shared: bool) {
     film.snap(
         &mut d,
         if shared {
-            "Pocket, shared by all eight clips"
+            "Snare, linked to the first bar"
         } else {
-            "Pocket #2, unique to the last clip"
+            "Snare, independent last bar"
         },
     );
     for n in 1..=5 {
@@ -1253,15 +1253,13 @@ fn scope(control: &str, shared: bool) {
     assert_eq!(counts.len(), 8);
     let list = &data(&d).playlist;
     for (i, n) in counts.iter().enumerate() {
-        let id = &list.placements[&format!("pocket.{}", i + 1)].pattern;
-        assert_eq!(id == "pocket", shared || i < 7);
-        assert_eq!(*n > 0, shared || i == 7, "bar {}", i + 1);
+        let id = &list.placements[&format!("snare.{}", i + 1)].pattern;
+        assert_eq!(id == "snare.1", i == 0 || (shared && i == 7));
+        let changes = i == 7 || (shared && i == 0);
+        assert_eq!(*n > 0, changes, "bar {}", i + 1);
         let hit = &list.patterns[id].events["snare-4"];
-        assert_eq!(
-            hit.velocity != 105,
-            control == "velocity" && (shared || i == 7)
-        );
-        assert_eq!(hit.tick != 960, control != "velocity" && (shared || i == 7));
+        assert_eq!(hit.velocity != 105, control == "velocity" && changes);
+        assert_eq!(hit.tick != 960, control != "velocity" && changes);
     }
     // One gesture is one edit, which Undo and Redo reverse after saving and reopening.
     d.save_song();
@@ -1295,26 +1293,12 @@ fn scope_shared() {
 
 #[test]
 fn film_the_piano_roll() {
-    // After Hours' Glass on Glass Keys with a Sub Bass line as ghost notes
-    // and the answer selected, in the default workspace and filling it,
-    // with PHILOOP_TRACE_DIR set.
     let mut d = pages::open();
-    let t = token(&d);
-    d.app.fl_edit(json!({"op":"notes","pattern":"glass","set":{
-        "low-1":{"channel":"bass","tick":0,"duration":1440,"pitch":53,"velocity":100},
-        "low-2":{"channel":"bass","tick":1440,"duration":480,"pitch":48,"velocity":90},
-        "low-3":{"channel":"bass","tick":1920,"duration":1920,"pitch":50,"velocity":100}}}));
-    settle(&mut d, &t);
-    d.app.select_pattern("glass");
-    d.app.select_channel("keys");
-    d.frame(vec![]);
+    show(&mut d, "keys.1");
     click(&mut d, "hit-key4");
     d.frame(vec![Input::PointerGone]);
-    for key in ["ghost-low-1", "ghost-low-2", "ghost-low-3", "hit-key4"] {
-        assert!(d.app.pages.probes.contains_key(key), "{key}");
-    }
     pages::motion::Film("fl-roll", 0).snap(&mut d, "");
-    d.app.fl.windows.maximize(&Win::PianoRoll);
+    d.app.fl.bottom.height = Some(740.);
     d.frame(vec![]);
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-roll", 1).snap(&mut d, "");
@@ -1322,7 +1306,7 @@ fn film_the_piano_roll() {
 
 #[test]
 fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
-    let mut d = glass();
+    let mut d = keys();
     let step = cell(&d);
     let bar1 = at(&d, "roll-bar-1");
 
@@ -1371,12 +1355,12 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
         Modifiers::NONE,
     );
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     assert_eq!(note(&d, "key4").unwrap().duration, 240);
     let piece = added(&d);
     assert_eq!((piece.tick, piece.duration, piece.pitch), (3120, 240, 67));
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     assert_eq!(note(&d, "key4").unwrap().duration, 480);
 
     // Right-drag slice across key0 (0..2160) at step 2 (tick 480) drops the shorter left piece.
@@ -1391,7 +1375,7 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
         Modifiers::NONE,
     );
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     let trimmed = note(&d, "key0").unwrap();
     assert_eq!((trimmed.tick, trimmed.duration), (480, 1680));
     undo(&mut d);
@@ -1415,7 +1399,7 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
         Modifiers::NONE,
     );
     settle(&mut d, &t);
-    let mut drums: Vec<(u64, u64)> = events(&d, "glass")
+    let mut drums: Vec<(u64, u64)> = events(&d, "keys.1")
         .values()
         .filter(|n| n.pitch == 72)
         .map(|n| (n.tick, n.duration))
@@ -1423,7 +1407,7 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     drums.sort();
     assert_eq!(drums, [(0, 240), (240, 240), (480, 240), (720, 240)]);
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 
     // Z picks the Zoom tool: dragging a box zooms in, right-click fits view.
     d.key(Key::Z, Modifiers::NONE);
@@ -1468,7 +1452,7 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
     press(&mut d, k4, PointerButton::Secondary, false, Modifiers::ALT);
     d.frame(vec![]);
     assert_eq!(d.app.roll_held(), None);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 
     // Alt+wheel over a note adjusts velocity by ±4 per notch as one edit.
     let t = token(&d);
@@ -1497,7 +1481,7 @@ fn mute_slice_paint_drums_zoom_playback_tools_and_alt_wheel_velocity() {
 
 #[test]
 fn note_properties_dialog_and_field_preservation_across_gestures() {
-    let mut d = glass();
+    let mut d = keys();
     let step = cell(&d);
 
     // Double-click a note to open Note properties, edit fine pitch, release,
@@ -1580,7 +1564,7 @@ fn note_properties_dialog_and_field_preservation_across_gestures() {
 
 #[test]
 fn control_lane_target_switching_and_divider_resize() {
-    let mut d = glass();
+    let mut d = keys();
     let initial_h = d.app.roll_lane_height();
     assert!(initial_h >= 140., "{initial_h}");
 
@@ -1682,7 +1666,7 @@ fn control_lane_target_switching_and_divider_resize() {
 
 #[test]
 fn clipboard_duplicate_and_quick_keyboard_operations() {
-    let mut d = glass();
+    let mut d = keys();
 
     // Shift+I inverts selection.
     click(&mut d, "hit-key4");
@@ -1708,7 +1692,7 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     let t = token(&d);
     d.key(Key::V, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     let pasted = added(&d);
     assert_eq!(
         (pasted.tick, pasted.duration, pasted.pitch),
@@ -1726,7 +1710,7 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     let t = token(&d);
     d.key(Key::B, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     let dup = added(&d);
     assert_eq!((dup.tick, dup.duration, dup.pitch), (3360, 480, 67));
     undo(&mut d);
@@ -1770,6 +1754,7 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     d.key(Key::L, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(note(&d, "key0").unwrap().duration, 2880);
+    assert_eq!(d.app.range, None);
     undo(&mut d);
 
     // Ctrl+U quick chop slices key4 at every snap grid line, then Ctrl+G glues them back.
@@ -1780,14 +1765,14 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     let t = token(&d);
     d.key(Key::U, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 6);
+    assert_eq!(events(&d, "keys.1").len(), 6);
     assert_eq!(note(&d, "key4").unwrap().duration, 240);
     d.key(Key::D, Modifiers::COMMAND);
     d.frame(vec![]);
     let t = token(&d);
     d.key(Key::G, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
     assert_eq!(note(&d, "key4").unwrap().duration, 480);
 
     // Alt+M / Shift+Alt+M mute and unmute selected notes.
@@ -1839,61 +1824,9 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
 }
 
 #[test]
-fn ghost_channels_editable_ghosts_and_scale_highlighting() {
-    let mut d = roll("pocket", "snare");
-    let step = (at(&d, "end-snare-4").x - at(&d, "start-snare-4").x + 5.) / 1.;
-    assert!(d.app.roll_show_ghosts());
-    assert!(!d.app.roll_editable_ghosts());
+fn scale_highlighting() {
+    let mut d = keys();
     assert!(!d.app.roll_scale_highlight());
-    assert!(d.app.pages.probes.contains_key("ghost-hat-2"));
-
-    // Alt+V toggles ghost channels off and back on.
-    d.key(Key::V, Modifiers::ALT);
-    d.app.pages.probes.clear();
-    d.frame(vec![]);
-    assert!(!d.app.roll_show_ghosts());
-    assert!(!d.app.pages.probes.contains_key("ghost-hat-2"));
-    d.key(Key::V, Modifiers::ALT);
-    d.frame(vec![]);
-    assert!(d.app.roll_show_ghosts());
-    assert!(d.app.pages.probes.contains_key("ghost-hat-2"));
-
-    // Ctrl+Alt+V enables editable ghost notes: dragging a ghost edits it in its own channel.
-    d.key(Key::V, Modifiers::COMMAND | Modifiers::ALT);
-    d.frame(vec![]);
-    assert!(d.app.roll_editable_ghosts());
-    let hat = at(&d, "ghost-hat-2");
-    let t = token(&d);
-    gesture(
-        &mut d,
-        hat,
-        hat + vec2(step + 2., 0.),
-        PointerButton::Primary,
-        Modifiers::NONE,
-    );
-    settle(&mut d, &t);
-    let moved_hat = &events(&d, "pocket")["hat-2"];
-    assert_eq!((moved_hat.channel.as_str(), moved_hat.tick), ("hat", 720));
-    assert_eq!(d.app.fl.channel, "snare");
-    undo(&mut d);
-    assert_eq!(events(&d, "pocket")["hat-2"].tick, 480);
-
-    // Double right-click on a ghost still swaps to its channel.
-    (0..30).for_each(|_| d.frame(vec![]));
-    let hat = at(&d, "ghost-hat-2");
-    d.motion(hat);
-    for pressed in [true, false, true, false] {
-        press(
-            &mut d,
-            hat,
-            PointerButton::Secondary,
-            pressed,
-            Modifiers::NONE,
-        );
-    }
-    d.frame(vec![]);
-    assert_eq!(d.app.fl.channel, "hat");
-
     // Alt+B toggles scale highlighting.
     d.key(Key::B, Modifiers::ALT);
     d.frame(vec![]);
@@ -1901,26 +1834,11 @@ fn ghost_channels_editable_ghosts_and_scale_highlighting() {
     d.key(Key::B, Modifiers::ALT);
     d.frame(vec![]);
     assert!(!d.app.roll_scale_highlight());
-
-    // Mouse wheel over the title / channel selector cycles channels in the rack.
-    let title = at(&d, "roll-channel");
-    let before_ch = d.app.fl.channel.clone();
-    d.motion(title);
-    d.frame(vec![
-        Input::PointerMoved(title),
-        Input::MouseWheel {
-            unit: MouseWheelUnit::Line,
-            delta: vec2(0., -1.),
-            modifiers: Modifiers::NONE,
-        },
-    ]);
-    d.frame(vec![]);
-    assert_ne!(d.app.fl.channel, before_ch);
 }
 
 #[test]
 fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
-    let mut d = glass();
+    let mut d = keys();
 
     // Flip (Alt+Y): flip vertically mirrors pitches around selection midpoint as one edit.
     d.key(Key::Y, Modifiers::ALT);
@@ -1980,9 +1898,9 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     let t = token(&d);
     click(&mut d, "score-tool-accept");
     settle(&mut d, &t);
-    assert!(events(&d, "glass").len() >= 10);
+    assert!(events(&d, "keys.1").len() >= 10);
     undo(&mut d);
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
 
     // Scale levels (Alt+X): shifts velocity of every note by +20 in one edit.
     d.key(Key::X, Modifiers::ALT);
@@ -1994,9 +1912,9 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     let t = token(&d);
     click(&mut d, "score-tool-accept");
     settle(&mut d, &t);
-    assert!(events(&d, "glass").values().all(|n| n.velocity == 95));
+    assert!(events(&d, "keys.1").values().all(|n| n.velocity == 95));
     undo(&mut d);
-    assert!(events(&d, "glass").values().all(|n| n.velocity == 75));
+    assert!(events(&d, "keys.1").values().all(|n| n.velocity == 75));
 
     // Tools wrench menu opens dialogs too, and Esc cancels without editing.
     click(&mut d, "roll-tools");
@@ -2008,5 +1926,52 @@ fn score_tool_dialogs_flip_strum_arpeggiate_quantize_and_scale_levels() {
     d.key(Key::Escape, Modifiers::NONE);
     d.frame(vec![]);
     assert!(!d.app.roll_has_score_tool());
-    assert_eq!(events(&d, "glass").len(), 5);
+    assert_eq!(events(&d, "keys.1").len(), 5);
+}
+
+#[test]
+fn stale_note_properties_and_score_tool_reset_after_trim_or_note_delete() {
+    let mut d = keys();
+
+    // 1. Open Note properties on key4 (source tick 2880), then left-trim
+    // keys.1 by 960 ticks so clip.offset becomes 960 (key4 is now at clip
+    // tick 1920). Note properties must reset instead of keeping stale
+    // clip-relative tick 2880 (which on Accept would shift key4 to 3840!).
+    pages::double_click(&mut d, "hit-key4");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.roll_has_note_prop());
+    let t = token(&d);
+    d.app.fl_edit(json!({
+        "op": "trim_clip",
+        "clip": "keys.1",
+        "tick": 960,
+        "offset": 960,
+        "length": 2880
+    }));
+    settle(&mut d, &t);
+    d.frame(vec![]);
+    assert!(
+        !d.app.roll_has_note_prop(),
+        "Note properties must reset when the open clip's offset changes"
+    );
+    assert_eq!(note(&d, "key4").unwrap().tick, 2880);
+    undo(&mut d);
+
+    // 2. Open a Score tool targeting key4, then delete key4 behind the dialog.
+    // The Score tool dialog must close instead of staying open with no targets.
+    click(&mut d, "hit-key4");
+    d.key(Key::Y, Modifiers::ALT);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.roll_has_score_tool());
+    let t = token(&d);
+    d.app
+        .fl_edit(json!({"op":"notes","clip":"keys.1","remove":["key4"]}));
+    settle(&mut d, &t);
+    d.frame(vec![]);
+    assert!(
+        !d.app.roll_has_score_tool(),
+        "Score tool dialog must close when all of its target notes disappear"
+    );
 }

@@ -1,16 +1,32 @@
 use anyhow::Result;
 use philoop_music::{project, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
+use std::path::Path;
 
 const EARLY: &str = "0.000187499999999999999";
 
-fn song() -> Value {
-    json!({"op":"create","rate":48000,"score":{
-        "tracks":{"l":{"instruments":["tone"]}},
-        "instruments":{"tone":{"op":"stock","params":{"wave":"square","attack":0,"release":0,"gain":0.5}}},
-        "notes":{"a":{"span":[0,55],"instrument":"tone","velocity":127,"pitch":69}},
-        "tempo":[[0,120]],"regions":{"cue":[{"beat":0.0001875},12]}
-    }})
+/// A clip of constant 0.5 on track l, from a synthetic take in `dir`.
+fn song(dir: &Path) -> Result<Value> {
+    let take = dir.join("half.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&take, spec)?;
+    for _ in 0..128 {
+        w.write_sample(0.5f32)?;
+    }
+    w.finalize()?;
+    Ok(
+        json!({"op":"create","rate":48000,"files":{"half.wav":philoop_engine::batch::sha(&take)?},"score":{
+            "tracks":{"l":{}},
+            "takes":{"half":"half.wav"},
+            "clips":{"a":{"span":[0,55],"take":"half","track":"l"}},
+            "tempo":[[0,120]],"regions":{"cue":[{"beat":0.0001875},12]}
+        }}),
+    )
 }
 
 #[test]
@@ -21,7 +37,7 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
     ] {
         let d = tempfile::tempdir()?;
         let db = d.path().join("a.phlp");
-        let mut req = song();
+        let mut req = song(d.path())?;
         let field = if kind == "regions" {
             "/score/regions/cue/0/beat"
         } else {
@@ -50,10 +66,10 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
 fn preview_commit_history_and_play_have_the_same_onset() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let mut req = song();
-    req["score"]["notes"]["a"]["span"][0] = json!({"beat":serde_json::from_str::<Value>(EARLY)?});
+    let mut req = song(d.path())?;
+    req["score"]["clips"]["a"]["span"][0] = json!({"beat":serde_json::from_str::<Value>(EARLY)?});
     let v = project(&db, req)?;
-    let edits = json!([{"path":["notes","a","span"],"value":[{"beat":0.0001875},54]},
+    let edits = json!([{"path":["clips","a","span"],"value":[{"beat":0.0001875},54]},
         {"path":["tracks","l","gain"],"value":0.5}]);
     let listen = |v: &Value, e: Value| {
         project(
@@ -80,7 +96,7 @@ fn preview_commit_history_and_play_have_the_same_onset() -> Result<()> {
     )?;
     assert_eq!(redo["digest"], saved["digest"]);
     assert_eq!(
-        redo["score"]["notes"]["a"]["span"][0]["beat"].to_string(),
+        redo["score"]["clips"]["a"]["span"][0]["beat"].to_string(),
         EARLY
     );
     let mut s = Session::open_native(&db, "player", Stop::default())?;

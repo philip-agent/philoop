@@ -80,13 +80,11 @@ foreach ($Program in $Programs) {
     Copy-Item -LiteralPath (Join-Path $Release $Program) -Destination $Copy
 }
 $Desktop = Join-Path $Copy 'philoop.exe'
-# The window plays and compiles with its own helpers, even where the user's
-# settings point Philoop at others, such as the ones a rebuild replaces.
+# The window plays with its own helper, even where the user's
+# settings point Philoop at another, such as the one a rebuild replaces.
 $Settings = "set `"PHILOOP_HOME=$PhiloopHome`""
-foreach ($Helper in @{ PHILOOP_OUTPUT = 'philoop-output.exe'; PHILOOP_PYTHON_COMPILER = 'philoop-python.exe' }.GetEnumerator()) {
-    $Path = Join-Path $Copy $Helper.Value
-    if (Test-Path -LiteralPath $Path -PathType Leaf) { $Settings += " && set `"$($Helper.Key)=$Path`"" }
-}
+$OutputPath = Join-Path $Copy 'philoop-output.exe'
+if (Test-Path -LiteralPath $OutputPath -PathType Leaf) { $Settings += " && set `"PHILOOP_OUTPUT=$OutputPath`"" }
 # A process WMI creates belongs to no agent's job. Without delayed expansion
 # cmd leaves a ! in a path alone.
 $Line = "cmd.exe /d /v:off /s /c `"$Settings && start `"`" `"$Desktop`"`""

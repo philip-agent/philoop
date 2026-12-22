@@ -15,8 +15,8 @@ pub struct Probes {
     pub save_path: Option<PathBuf>,
     /// What Open chooses, in place of the file picker.
     pub open_path: Option<PathBuf>,
-    /// Where Open demo song makes After Hours, in place of Philoop's home.
-    pub demo_path: Option<PathBuf>,
+    /// What the browser's Add folder… chooses, in place of the folder picker.
+    pub folder_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
     pub saved: Option<(Instant, Instant)>,
     /// Modifier keys held during the following frames.
@@ -28,7 +28,7 @@ impl Default for Probes {
             wav_path: None,
             save_path: None,
             open_path: None,
-            demo_path: None,
+            folder_path: None,
             queues: vec![],
             saved: None,
             modifiers: Modifiers::NONE,
@@ -39,7 +39,22 @@ struct Desktop {
     app: Studio,
     dir: TempDir,
 }
+// The track song shared with the agent integration tests.
+#[path = "../../agent/tests/fixture/mod.rs"]
+mod fixture;
 mod fixtures;
+
+/// Every text the next frame paints.
+fn texts(d: &mut Desktop) -> Vec<String> {
+    d.frame_output(vec![], false)
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Where a hand holds the mouse button while a test turns a knob or fader
 /// through the windows' helpers: the toolbar's empty right end.
@@ -72,6 +87,14 @@ impl Desktop {
     }
     pub(super) fn workspace(&self) -> PathBuf {
         self.app.song.as_ref().unwrap().workspace.clone()
+    }
+    /// Just inside the first beat below the last track. A WAV dropped
+    /// here makes a new audio track, with its clip starting at frame zero.
+    fn below_tracks(&mut self) -> Pos2 {
+        self.app.show_pane(crate::fl::Pane::Playlist);
+        self.frame(vec![]);
+        let row = self.app.song.as_ref().unwrap().tracks.len() as u16;
+        self.app.playlist_spot(row, 1.)
     }
     pub(super) fn save_song(&mut self) {
         self.key(Key::S, Modifiers::COMMAND);
@@ -196,14 +219,14 @@ impl Desktop {
     fn grab(&mut self) {
         self.button(HOLD, true);
     }
-    /// Moves an insert's fader live while it is held. `backing` is Master.
-    fn ride(&mut self, insert: &str, gain: f64) {
-        self.app.fl_ride(&["tracks", insert, "gain"], gain);
+    /// Moves a track's fader live while it is held. `backing` is Master.
+    fn ride(&mut self, track: &str, gain: f64) {
+        self.app.fl_ride(&["tracks", track, "gain"], gain);
         self.frame(vec![]);
     }
-    /// Lets go of an insert's fader at `gain`: one edit.
-    fn let_go(&mut self, insert: &str, gain: f64) {
-        self.app.fl_ride_commit(&["tracks", insert, "gain"], gain);
+    /// Lets go of a track's fader at `gain`: one edit.
+    fn let_go(&mut self, track: &str, gain: f64) {
+        self.app.fl_ride_commit(&["tracks", track, "gain"], gain);
         self.button(HOLD, false);
     }
     fn peer(&mut self, track: &str, gain: &str) {
@@ -219,6 +242,18 @@ impl Desktop {
     fn saved(&mut self) {
         self.wait(|a| !a.pending() && !a.reloading && !a.bridge.unsettled());
         self.check();
+    }
+    /// Waits until the playback session has the song the desktop shows.
+    fn caught_up(&mut self) {
+        let start = Instant::now();
+        while self.status()["token"] != json!(self.app.song.as_ref().unwrap().token) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the session never caught up"
+            );
+            self.frame(vec![]);
+            thread::sleep(Duration::from_millis(2));
+        }
     }
     fn reference(&self) -> Vec<[f32; 2]> {
         let path = self.workspace();
@@ -236,29 +271,56 @@ impl Desktop {
         self.button(at, false);
     }
     /// `frames` of a range played on repeat by a separate Manual session,
-    /// starting with the song's history as the desktop does. Like FL
+    /// starting at once at the range's start as the desktop does. Like FL
     /// Studio, each pass carries the echoes of the one before.
     fn looped(&self, range: [u64; 2], frames: usize) -> Vec<[f32; 2]> {
         let path = &self.app.song.as_ref().unwrap().workspace;
         let mut s =
             Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
-        s.prepare(128, Output::Manual, philoop::starter::registry())
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
             .unwrap();
         let v = s.status();
-        s.command(json!({"op":"play","context":true,"epoch":v["epoch"],"version":v["version"],"expected":v["token"],"visits":[range],"repeat":true}))
+        s.command(json!({"op":"play","epoch":v["epoch"],"visits":[range],"repeat":true}))
             .unwrap();
         s.pull(frames).unwrap()
     }
-    /// `frames` of a pattern looping on its own, as FL Studio's pattern
-    /// mode plays it, through a separate Manual session.
-    fn pattern_loop(&self, pattern: &str, frames: usize) -> Vec<[f32; 2]> {
+    /// `frames` of `next` on repeat by a separate Manual session, after
+    /// `before` frames of `range` on repeat, moved at once to the start of
+    /// `next` as a new range moves the desktop's playing song: the mix
+    /// rings on, as at the loop point.
+    fn moved(
+        &self,
+        range: [u64; 2],
+        before: usize,
+        next: [u64; 2],
+        frames: usize,
+    ) -> Vec<[f32; 2]> {
         let path = &self.app.song.as_ref().unwrap().workspace;
-        let mut s = Session::open_native(path, "check", philoop_music::Stop::default()).unwrap();
-        s.prepare_pattern(pattern, 128, Output::Manual, philoop::starter::registry())
+        let mut s =
+            Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
             .unwrap();
-        let state = s.status();
-        s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
-            "version":state["version"],"expected":state["token"]}))
+        let v = s.status();
+        s.command(json!({"op":"play","epoch":v["epoch"],"visits":[range],"repeat":true}))
+            .unwrap();
+        s.pull(before).unwrap();
+        s.command(
+            json!({"op":"seek","epoch":v["epoch"],"visits":[next],"visit":0,
+            "frame":next[0],"repeat":true,"jump":true}),
+        )
+        .unwrap();
+        s.pull(frames).unwrap()
+    }
+    /// `frames` of the song played from `frame` by a separate Manual
+    /// session, as the desktop plays it: at once, with fresh effects.
+    fn played(&self, frame: u64, frames: usize) -> Vec<[f32; 2]> {
+        let path = &self.app.song.as_ref().unwrap().workspace;
+        let mut s =
+            Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
+            .unwrap();
+        let v = s.status();
+        s.command(json!({"op":"play","epoch":v["epoch"],"frame":frame}))
             .unwrap();
         s.pull(frames).unwrap()
     }
@@ -271,7 +333,7 @@ impl Desktop {
             v["token"].as_str().unwrap(),
             0,
             stop,
-            philoop::starter::registry(),
+            philoop_music::Registry::default(),
         )
         .unwrap()
     }
@@ -285,43 +347,6 @@ fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
         peak = peak.max(error);
     }
     eprintln!("{} frames, maximum absolute error {peak}", actual.len());
-}
-
-#[test]
-fn starter_instrument_and_track_insert_use_their_own_inputs() {
-    let mut dry = Desktop::open("starter-dry", Output::Manual);
-    let before = dry.reference();
-    assert!(before.iter().all(|f| f[0] == 0.375));
-    assert!(before.iter().any(|f| f[1].abs() > 0.1));
-    dry.space();
-    compare(&dry.pull(before.len()), &before);
-
-    let mut d = Desktop::open("starter-insert", Output::Manual);
-    let expected = d.reference();
-    assert!(expected.iter().all(|f| f[0] == 0.));
-    assert!(expected.iter().zip(&before).all(|(a, b)| a[1] == b[1]));
-    d.space();
-    compare(&d.pull(expected.len()), &expected);
-}
-
-#[test]
-fn starter_insert_with_events_never_silently_drops_the_performance() {
-    let mut d = Desktop::open("starter-events", Output::Manual);
-    assert_eq!(
-        d.inspect(|s| s.snapshot()["score"]["effects"]["insert"]["events"]
-            .as_array()
-            .unwrap()
-            .len()),
-        2
-    );
-    d.space();
-    let error = d.wait_for_error();
-    assert!(
-        error.contains("effect insert") && error.contains("events"),
-        "{error}"
-    );
-    assert!(!d.app.playing);
-    assert!(!d.inspect(|s| s.prepared()));
 }
 
 #[test]
@@ -385,7 +410,8 @@ fn unsupported_media_is_refused_before_it_reaches_the_song() {
     )
     .unwrap();
     let wide = d.dir.path().join("Wide.wav");
-    d.files(Some(pos2(520., 400.)), &[wide], true);
+    let playlist = d.below_tracks();
+    d.files(Some(playlist), &[wide], true);
     d.wait(|a| !a.pages.failed.is_empty() && !a.pending());
     assert!(
         d.app.pages.failed.contains("mono or stereo"),
@@ -455,8 +481,8 @@ fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
     d.let_go("backing", 0.125);
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
-    // A peer turns the Reference insert down. Master wraps it.
-    d.peer("2", "0.5");
+    // A peer turns the Reference track down. Master wraps it.
+    d.peer("reference", "0.5");
     let sample = d.pull(128)[127];
     let reference = original[511];
     assert_eq!(sample, [reference[0] * 0.125, reference[1] * 0.5 * 0.125]);
@@ -468,7 +494,7 @@ fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
         .inspect(|s| s.object("tracks", "backing")["value"]["gain"].clone())
         .is_null());
     assert_eq!(
-        d.inspect(|s| s.object("tracks", "2")["value"]["gain"].clone()),
+        d.inspect(|s| s.object("tracks", "reference")["value"]["gain"].clone()),
         0.5
     );
     assert!(!d.app.pages.can_reverse(true));
@@ -504,7 +530,7 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     assert!(!d.inspect(|s| s.prepared()));
     d.app.receive();
     assert!(
-        matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.rs")&&e.contains("instrument p"))
+        matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.rs")&&e.contains("instrument keys"))
     );
     assert!(!d.app.playing);
     d.app.dialog = Dialog::None;
@@ -529,8 +555,8 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     d.check();
     let saved = philoop::snapshot(&copy, None).unwrap();
     let score = &saved["score"];
-    assert_eq!(score["instruments"]["p"]["params"]["depth"], 0.05);
-    assert_eq!(score["instruments"]["p"]["source"], "sound.rs");
+    assert_eq!(score["instruments"]["keys"]["params"]["depth"], 0.05);
+    assert_eq!(score["instruments"]["keys"]["source"], "sound.rs");
     assert_eq!(
         std::fs::read(d.dir.path().join("sound.rs")).unwrap(),
         source
@@ -541,26 +567,26 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     assert!(d.wait_for_error().contains("sound.rs"));
     assert!(!path.exists());
     assert_eq!(
-        d.inspect(|s| s.object("instruments", "p")["value"]["params"]["depth"].clone()),
+        d.inspect(|s| s.object("instruments", "keys")["value"]["params"]["depth"].clone()),
         0.05
     );
 }
 
 mod audio_note;
+mod browser;
 mod editing;
 mod fl;
 mod keys;
 mod pages;
-mod processors;
 mod shutdown;
 mod sync;
 mod timing;
 mod untitled;
 // One file for each window module's rehearsals.
-mod channel;
+mod instrument;
 mod mixer;
+mod pact;
 mod playlist;
-mod rack;
 mod roll;
 
 #[test]
@@ -592,7 +618,8 @@ fn pending_attack_is_silent_while_queued_and_after_stop() {
     d.space();
     assert!(!d.app.playing);
     resume.send(()).unwrap();
-    assert!(!d.inspect(|s| s.prepared()));
+    // The Play that Stop overtook never starts.
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.space();
     assert_eq!(d.pull(128)[0][0], 0.25);
 }
@@ -603,16 +630,16 @@ fn tail_survives_unrelated_level_and_erase_undo_keeps_waveform() {
     let reference = d.reference();
     d.space();
     compare(&d.pull(46800), &reference[..46800]);
-    // The Keys' echo rings on, hard left, while the musician rides the
-    // Reference insert, hard right.
+    // The Keys Sampler's tone rings on past its note, hard left, while the
+    // musician rides the Reference track, hard right.
     d.grab();
-    d.ride("2", 0.32);
+    d.ride("reference", 0.32);
     let tail = d.pull(19200);
     assert!(tail.iter().any(|a| a[0].abs() > 1e-5));
     for (i, (a, b)) in tail.iter().zip(&reference[46800..66000]).enumerate() {
         assert!((a[0] - b[0]).abs() <= 2e-6, "frame {i}");
     }
-    d.let_go("2", 0.32);
+    d.let_go("reference", 0.32);
     d.saved();
     d.space();
     // The Playlist's Delete removes the recording, and Ctrl+Z brings it
@@ -645,14 +672,16 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     d.check();
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.frames, song.room), (96000, 16 * 96000));
-    // A kick in Pattern 1, and its clip on bar 12, well after the end.
+    // A kick in a new clip on bar 12, well after the end.
+    let kick = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&kick, "Kick").unwrap();
     d.app
-        .fl_edit_later(json!({"op":"add_channel","kind":"sampler","voice":"Kick"}));
+        .fl_edit_later(json!({"op":"add_track","kind":"instrument","file":kick}));
     d.saved();
     for cmd in [
-        json!({"op":"notes","pattern":"pattern-1","set":{"one":
-            {"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110}}}),
-        json!({"op":"place","pattern":"pattern-1","track":1,"tick":11 * 3840}),
+        json!({"op":"add_clip","track":"kick","tick":11 * 3840}),
+        json!({"op":"notes","clip":"kick.1","set":{"one":
+            {"tick":0,"duration":240,"pitch":60,"velocity":110}}}),
     ] {
         d.app.fl_edit(cmd);
         d.saved();
@@ -662,8 +691,11 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     // The end is the bar line after the clip.
     assert_eq!(song.frames, 12 * 96000);
     assert_eq!(song.room, song.frames + 8 * 96000);
-    d.key(Key::Z, Modifiers::COMMAND);
-    d.saved();
+    for _ in 0..2 {
+        // Undo the note and then the clip.
+        d.key(Key::Z, Modifiers::COMMAND);
+        d.saved();
+    }
     d.wait(|a| a.song.as_ref().unwrap().frames == 96000 && !a.reloading);
     // A song position past the end plays on into the silence.
     d.app.song_position(14 * 96000 + 48000);
@@ -702,8 +734,8 @@ fn structural_authoring_reconciles_then_play_and_stop_buttons_share_the_session(
     assert!(!d.app.playing);
     d.app
         .fl_edit_later(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
-    d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1 && !a.reloading);
-    assert!(!d.app.song.as_ref().unwrap().tracks[0].clips[0]
+    d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 5 && !a.reloading);
+    assert!(!d.app.song.as_ref().unwrap().tracks[4].clips[0]
         .wave
         .is_empty());
 }

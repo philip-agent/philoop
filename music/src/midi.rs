@@ -78,7 +78,7 @@ pub fn note_events(score: &Value, rate: u32, frames: u64, instrument: &str) -> R
     ensure!(
         matches!(
             score["instruments"][instrument]["op"].as_str(),
-            Some("stock" | "native" | "processor")
+            Some("native" | "pact")
         ),
         "unknown note instrument"
     );

@@ -2,7 +2,6 @@
 
 mod actions;
 mod agent;
-mod bench;
 mod bridge;
 mod check;
 // FL Studio's controls. The toolbar uses some, and the window modules the
@@ -11,6 +10,7 @@ mod check;
 mod controls;
 mod fl;
 mod icon;
+mod modal;
 mod pages;
 mod panels;
 #[cfg(test)]
@@ -77,19 +77,19 @@ enum Next {
 enum Dialog {
     None,
     Settings,
-    Sources,
     Open(PathBuf, String),
     /// Save changes to the open song before what follows?
     Unsaved(Next),
     Export,
-    /// PATTERNS › Rename: the current pattern's new name.
-    Rename,
     Harness,
+    NewSession,
     Install(String),
     Recovery,
     About,
     Error(String),
 }
+
+const REFRESH_FAILED: &str = "Could not refresh the score. Reopen the song before editing.";
 
 #[derive(Default)]
 struct Failures {
@@ -101,7 +101,6 @@ struct Failures {
 struct Studio {
     pages: pages::Editor,
     bridge: Bridge,
-    bench: bench::Bench,
     song: Option<Arc<Song>>,
     playing: bool,
     // The session's dropout count when this playback began.
@@ -112,12 +111,6 @@ struct Studio {
     reference_epoch: Option<u64>,
     playing_file: bool,
     visit: usize,
-    /// The pattern PAT loops on its own, as FL Studio's pattern mode, how
-    /// far into it the loop is, in frames, and its length in ticks when the
-    /// loop began.
-    looping: Option<String>,
-    loop_frame: u64,
-    loop_length: u64,
     repeat: bool,
     exporting: bool,
     position: u64,
@@ -128,8 +121,6 @@ struct Studio {
     status: String,
     dialog: Dialog,
     failures: Failures,
-    /// The text of a name being typed in a dialog.
-    name: String,
     /// FL Studio's workspace: its windows and what they share.
     fl: fl::Fl,
     tempo: tempo::Tempo,
@@ -175,6 +166,8 @@ struct Studio {
     closing: bool,
     unconfirmed: Vec<Value>,
     reloading: bool,
+    refresh_in_flight: bool,
+    refresh_queued: bool,
     projection_token: String,
 }
 
@@ -227,20 +220,31 @@ impl Studio {
     fn remember_tail(&self) {
         self.remember("export", json!({"tail":self.tail.name()}));
     }
-    /// Take up what the last launch kept: the export's tail and the
-    /// windows' layout. A damaged layout gives way to the default.
+    /// Take up what the last launch kept: the export's tail, the windows'
+    /// layout and the browser's. A damaged layout gives way to the default.
     fn restore_settings(&mut self, settings: PathBuf) {
         let saved = saved_settings(&settings).unwrap_or_default();
         if let Ok(tail) = philoop_music::length::Tail::parse(saved["export"].get("tail")) {
             self.tail = tail;
         }
-        if let Some(Ok(windows)) = saved
-            .get("windows")
-            .map(|layout| serde_json::from_value(layout.clone()))
-        {
-            self.fl.windows = windows;
-        }
         self.settings = Some(settings);
+        if let Some(layout) = saved.get("windows") {
+            match serde_json::from_value(layout.clone()) {
+                Ok(fl::WorkspaceLayout { windows, bottom }) => {
+                    self.fl.windows = windows;
+                    self.fl.bottom = bottom;
+                }
+                Err(_) => {
+                    // Removed windows invalidate the old stack. Keep all other settings.
+                    self.fl.windows = Default::default();
+                    self.fl.bottom = Default::default();
+                    self.remember_layout();
+                }
+            }
+        }
+        if let Some(browser) = saved.get("browser") {
+            self.fl.browser.restore(browser);
+        }
     }
 }
 impl Studio {
@@ -296,7 +300,6 @@ impl Studio {
         Ok(Self {
             pages: Default::default(),
             bridge,
-            bench: Default::default(),
             song: None,
             playing: false,
             dropouts_before: None,
@@ -306,9 +309,6 @@ impl Studio {
             reference_epoch: None,
             playing_file: false,
             visit: 0,
-            looping: None,
-            loop_frame: 0,
-            loop_length: 0,
             // Like FL Studio, the song and a selection loop until you turn
             // Repeat off.
             repeat: true,
@@ -320,7 +320,6 @@ impl Studio {
             status: "Opening song…".into(),
             dialog: Dialog::None,
             failures: Failures::default(),
-            name: String::new(),
             fl: Default::default(),
             tempo: Default::default(),
             home: None,
@@ -349,6 +348,8 @@ impl Studio {
             closing: false,
             unconfirmed: vec![],
             reloading: false,
+            refresh_in_flight: false,
+            refresh_queued: false,
             projection_token: String::new(),
         })
     }
@@ -380,12 +381,11 @@ impl Studio {
                 s.saved_path = Some(saved_path);
             }
         }
-        if ev.inspection_id.is_some() {
-            self.inspection_reply(ev);
-            return;
-        }
         if ev.direct && !self.page_reply(&mut ev) {
             return;
+        }
+        if ev.refresh {
+            self.refresh_in_flight = false;
         }
         if ev.refresh && self.pages.needs_refresh {
             // Re-reading after rejection isn't evidence of a peer edit.
@@ -394,26 +394,27 @@ impl Studio {
         if let (Some(receipt), Some(song)) = (&ev.receipt, &self.song) {
             if receipt["path"] == json!(song.workspace) {
                 self.pages.record(receipt);
-                if receipt["base"] == song.token && receipt["token"] != song.token {
-                    self.bench.retired = Some(song.token.clone());
-                }
             }
         }
         if let Some(mut s) = ev.song {
             if !ev.opened && !ev.direct && self.pages.saves.active() {
                 // An earlier read can finish behind its replacement projection.
+                self.refresh_queued = false;
                 return;
             }
             if !ev.opened {
                 if let Some(old) = &self.song {
                     if old.workspace != s.workspace {
+                        self.refresh_queued = false;
                         return;
                     }
                     if old.token != s.token {
                         // A writer won while a projection was in flight. The
                         // native follower will supply the new token. If it
                         // arrived first, ask again for the now-current view.
-                        if self.reloading && self.projection_token != old.token {
+                        if self.reloading
+                            && (self.refresh_queued || self.projection_token != old.token)
+                        {
                             self.refresh_projection();
                         }
                         return;
@@ -427,10 +428,17 @@ impl Studio {
                 self.pages.cancel_drag();
             }
             self.reloading = false;
+            self.refresh_queued = false;
             self.pages.needs_refresh = false;
+            if self.pages.failed == REFRESH_FAILED {
+                self.pages.failed = if self.unconfirmed.is_empty() {
+                    String::new()
+                } else {
+                    "Check edits in FILE › Review unconfirmed edits.".into()
+                };
+            }
             if ev.opened {
                 self.tempo = Default::default();
-                self.bench = Default::default();
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
@@ -453,7 +461,6 @@ impl Studio {
                         .or_default()
                         .clone(),
                     self.output,
-                    self.bridge.grants.clone(),
                 ));
                 self.save_label = "Opening…".into();
                 s.undo = false;
@@ -489,6 +496,7 @@ impl Studio {
                 && self.song.as_ref().is_some_and(|previous| {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
+            let prev_song = (!ev.opened).then(|| self.song.clone()).flatten();
             if ev.opened {
                 self.pages = Default::default();
                 if let Some([undo, redo]) = s.history.take() {
@@ -501,52 +509,20 @@ impl Studio {
                 if let Some(e) = self.agent.switch() {
                     self.dialog = Dialog::Error(e);
                 }
-            } else if let Some(previous) = &self.song {
+            } else if let Some(previous) = prev_song.as_deref() {
                 self.agent.record(previous, &s, ev.status.as_deref());
             }
             self.order
                 .retain(|n| s.regions.iter().any(|r| &r.name == n));
             self.song = Some(Arc::new(s));
+            if let (Some(previous), Some(current)) = (prev_song.as_deref(), self.song.clone()) {
+                self.follow_agent_views(previous, &current);
+            }
             if stop_order {
                 self.send(json!({"op":"stop"}));
             }
         } else if !ev.save_finished {
             if let Some(digest) = ev.digest.take() {
-                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
-                    song.digest = digest;
-                }
-            }
-        }
-        if let Some(error) = ev.studio_error {
-            self.bench.busy = false;
-            self.bench.error = error;
-            self.failures.unseen = true;
-            self.dialog = Dialog::Sources;
-        }
-        if let Some(data) = ev.studio {
-            let mut studio_digest = None;
-            if let Some(song) = self.song.as_ref() {
-                let loading = data["sources"].is_array();
-                let saved = data["token"].is_string() && !loading;
-                if saved {
-                    studio_digest = data["digest"].as_str().map(str::to_owned);
-                }
-                if saved && data["changed"] == true && data["base"] == song.token {
-                    self.bench.retired = Some(song.token.clone());
-                }
-                let updated = data["updated"].is_object();
-                let strip = self.track(song);
-                let edited = self.bench.receive(data, &song.tracks[strip]);
-                if loading
-                    || edited
-                    || (updated && song.pages.is_some() && self.dialog == Dialog::Sources)
-                {
-                    self.dialog = Dialog::Sources
-                } else if saved {
-                    self.dialog = Dialog::None
-                }
-            }
-            if let Some(digest) = studio_digest {
                 if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
                     song.digest = digest;
                 }
@@ -581,9 +557,13 @@ impl Studio {
             }
         }
         // The worker checked a message. Run it if its send is still pending.
-        if ev.reviewed && std::mem::take(&mut self.agent.sending) {
-            if let Some(review) = ev.review {
-                self.send_checked(&review);
+        if ev.reviewed && self.agent.sending {
+            match ev.review {
+                Some(review) => {
+                    self.agent.sending = false;
+                    self.send_checked(&review);
+                }
+                None => self.agent.unsend(),
             }
         }
         if ev.opened {
@@ -594,23 +574,23 @@ impl Studio {
         if ev.exported {
             self.exporting = false;
         }
+        if ev.saved_plugin.is_some() {
+            self.fl.browser.refresh_library();
+        }
         if let Some(e) = ev.error {
             if ev.load_id.is_some() || ev.save_finished {
                 self.after_save = None;
             }
             if ev.refresh && self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
                 self.pages.needs_refresh = true;
-                self.pages.failed =
-                    "Could not refresh the score. Reopen the song before editing.".into();
+                self.pages.failed = REFRESH_FAILED.into();
             }
             if ev.refresh || ev.load_id.is_some() {
                 self.reloading = false;
+                self.refresh_queued = false;
             }
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
-            }
-            if self.dialog == Dialog::Sources {
-                self.failures.resume = Some(Dialog::Sources);
             }
             self.dialog = Dialog::Error(e);
         }
@@ -620,6 +600,9 @@ impl Studio {
         self.bounds(s).map_or(0, |b| b[0])
     }
 
+    /// Moves the song position. While the song plays, FL Studio moves it
+    /// at once and the mix rings on, as at the loop point, so a drag on the
+    /// ruler is heard as it goes.
     fn jump(&mut self, frame: u64, clear_range: bool) {
         if self.playing_file {
             return;
@@ -633,12 +616,9 @@ impl Studio {
             return;
         }
         self.started = frame;
-        // A song position while a pattern loops plays the song, as a click
-        // on FL Studio's Playlist ruler does.
-        self.looping = None;
         // Without a selection, Play covers the song and the silence after it.
         if clear_range || (self.range.is_none() && self.order.is_empty()) {
-            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
+            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat,"jump":true}));
             return;
         }
         let visit = self
@@ -657,9 +637,10 @@ impl Studio {
                 }
             })
             .unwrap_or(0);
-        // A previous start may still be priming. Resolve this intent with
-        // its own visits even if that earlier request never took effect.
-        let mut cmd = json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat});
+        // Resolve this intent with its own visits even if an earlier
+        // request never took effect.
+        let mut cmd =
+            json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat,"jump":true});
         cmd["visits"] = self.visits();
         self.send(cmd);
     }
@@ -695,73 +676,50 @@ impl Studio {
             .map_or_else(|| json!(self.order), |range| json!([range]))
     }
 
-    /// The ruler's range. A pattern looping in PAT keeps playing, and the
-    /// range waits for the song.
+    /// Set a song range and start it at its first frame. Clearing a playing
+    /// range continues from the current position.
     fn set_range(&mut self, range: Option<[u64; 2]>) {
         let changed = self.range != range || !self.order.is_empty();
-        if changed
-            && (self.playing_file
-                || (self.looping.is_none()
-                    && self
-                        .control
-                        .as_ref()
-                        .is_some_and(session::Control::preparing)))
-        {
+        if changed && self.playing_file {
             self.stop();
         }
-        let song = self.playing && self.looping.is_none();
-        let release = song && range.is_none() && (self.range.is_some() || !self.order.is_empty());
+        let release = self.playing && range.is_none() && changed;
         self.order.clear();
         self.range = range;
         if release {
             self.jump(self.position, true);
         }
         if let Some([a, _]) = range {
-            if !song {
+            if !self.playing {
                 self.position = a;
             } else if changed {
+                // A new range plays from its start at once, and the mix
+                // rings on, as for a click on the ruler.
                 self.jump(a, false);
             }
         }
     }
 
-    /// Home: a looping pattern starts over, and the song returns to its
-    /// start or the range's.
+    /// Home returns to the start of the song or the selected range.
     fn restart(&mut self, s: &Song) {
         self.visit = 0;
-        if self.playing && self.looping.is_some() {
-            self.stop_transport();
-            self.play();
-        } else {
-            self.jump(self.cue(s), false);
+        self.jump(self.cue(s), false);
+    }
+
+    /// Keep the song loaded from the moment it opens, ready for Play.
+    fn standby(&mut self) {
+        if self.playing || self.opening() || self.reloading || self.pages.needs_refresh {
+            return;
+        }
+        if let Some(control) = &mut self.control {
+            control.standby();
         }
     }
 
-    /// Space: plays or stops. Like FL Studio, PAT loops the current
-    /// pattern from its start through the mixer, and SONG plays the song
-    /// from its position, or its range or sections.
+    /// Space plays the song from its position or stops playback.
     fn play(&mut self) {
         if self.playing {
             self.send(json!({"op":"stop"}));
-            return;
-        }
-        if self.fl.mode == fl::Mode::Pattern {
-            let Some(pattern) = self.current_pattern() else {
-                self.status = "Add a pattern to play in pattern mode.".into();
-                return;
-            };
-            self.start_transport(false);
-            self.started = self.position;
-            self.status = "Starting…".into();
-            self.looping = Some(pattern.clone());
-            self.loop_frame = 0;
-            self.loop_length = self
-                .song
-                .as_ref()
-                .and_then(|s| s.pages.as_ref())
-                .and_then(|d| d.view.patterns.iter().find(|p| p.id == pattern))
-                .map_or(0, |p| p.length);
-            self.send(json!({"op":"play","pattern":pattern,"repeat":true}));
             return;
         }
         self.start_transport(false);
@@ -781,7 +739,7 @@ impl Studio {
     }
 
     /// The keys that work in every window, typed into the main window or a
-    /// detached one: Space, Home, L, F2, Esc and the Ctrl shortcuts.
+    /// detached one: Space, Home, F2, Esc and the Ctrl shortcuts.
     fn shortcuts(&mut self, ctx: &Context, s: &Song, events: &[eframe::egui::Event]) {
         if self.editing_paused() || ctx.wants_keyboard_input() {
             return;
@@ -821,38 +779,32 @@ impl Studio {
                     "Left-edge resizing disabled".into()
                 };
             } else if key == Key::Home && modifiers.is_none() {
-                if !matches!(
-                    self.fl.windows.focused(),
-                    Some(windows::Win::Mixer | windows::Win::ChannelRack)
-                ) {
+                if self.active_pane() != Some(fl::Pane::Mixer) {
                     self.restart(s);
                 }
+            } else if key == Key::F8 && modifiers.alt && !modifiers.command && !repeat {
+                // FL Studio's Alt+F8 shows or hides the browser.
+                self.toggle_browser();
             } else if modifiers.command {
                 match key {
-                    Key::Z => self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}})),
-                    Key::Y => self.send(json!({"op":"redo"})),
-                    Key::S if modifiers.shift => self.save_as(s),
-                    Key::S => self.save_song(None),
-                    Key::O => self.open(),
-                    Key::N => self.new_song(),
+                    // Ableton Live's Ctrl+F searches the browser.
+                    Key::F if !modifiers.shift && !modifiers.alt => self.find_in_browser(),
+                    Key::Z if !modifiers.alt => {
+                        self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}}))
+                    }
+                    Key::Y if !modifiers.shift && !modifiers.alt => self.send(json!({"op":"redo"})),
+                    Key::S if modifiers.shift && !modifiers.alt => self.save_as(s),
+                    Key::S if !modifiers.alt => self.save_song(None),
+                    Key::O if !modifiers.shift && !modifiers.alt => self.open(),
+                    Key::N if !modifiers.shift && !modifiers.alt => self.new_song(),
                     Key::E | Key::R if !modifiers.shift && !modifiers.alt => self.export(s),
                     Key::H if !modifiers.shift && !modifiers.alt => self.panic_stop(),
-                    Key::C if modifiers.shift && !modifiers.alt && !repeat => {
-                        if let Some(d) = &s.pages {
-                            self.clone_pattern(d);
-                        }
-                    }
                     _ => {}
                 }
             } else if modifiers.is_none() && !repeat {
                 match key {
-                    // FL Studio's L switches between pattern and song.
-                    Key::L => self.switch_mode(),
-                    Key::F4 => {
-                        if let Some(d) = &s.pages {
-                            self.new_pattern(d);
-                        }
-                    }
+                    Key::F7 => self.toggle_pane(fl::Pane::PianoRoll),
+                    Key::F9 => self.toggle_pane(fl::Pane::Mixer),
                     Key::F2 => {
                         if let Some(d) = &s.pages {
                             self.context_rename(d);
@@ -916,12 +868,6 @@ impl Studio {
     // Waiting is temporary. Keep the actual outcome even when the final
     // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
-        if !self.closing && self.bench.slow() {
-            if self.pages.inspecting() {
-                return "Reading sound source… Press Esc to cancel.";
-            }
-            return "Checking the sound…";
-        }
         if !self.closing {
             if !self.pages.failed.is_empty() {
                 return &self.pages.failed;
@@ -943,8 +889,6 @@ impl Studio {
             "Waiting for the song to open. Close again when ready."
         } else if self.control.as_ref().is_some_and(session::Control::busy) {
             "Waiting for edits to save. Close again when finished."
-        } else if self.bench.busy {
-            "Waiting for the sound request. Close again when it finishes."
         } else {
             "Waiting for the current task. Close again when it finishes."
         }
@@ -953,6 +897,7 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
+        self.standby();
         self.note_tick(ctx);
         if !self.close_pending() {
             self.closing = false;
@@ -962,6 +907,9 @@ impl Studio {
             if let Some(next) = self.after_save.take() {
                 self.proceed(next);
             }
+        }
+        if !self.closing && !self.force_close && self.refresh_queued && !self.refresh_in_flight {
+            self.refresh_projection();
         }
         self.fl_frame();
         self.pages.track_press(ctx);
@@ -1032,7 +980,6 @@ impl Studio {
                 }
             });
         self.dialogs(ctx, song.as_deref());
-        self.finish_inspection(ctx);
         controls::finish_frame(ctx);
         drop(song);
         self.save_requested();
@@ -1047,10 +994,7 @@ impl Studio {
             self.stop_for_close();
             self.abort();
             self.closing = self.close_pending();
-            if self.closing
-                || matches!(self.dialog, Dialog::Error(_))
-                || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
-            {
+            if self.closing || matches!(self.dialog, Dialog::Error(_)) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
@@ -1069,8 +1013,16 @@ impl Studio {
 }
 
 fn main() -> eframe::Result {
-    #[cfg(any(windows, target_os = "macos"))]
-    philoop::use_bundled_compiler();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--inspect-native")
+    {
+        if let Err(err) = philoop_engine::plugin::catalog::inspect_worker() {
+            eprintln!("{err:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--check-desktop")

@@ -2,8 +2,8 @@
 use super::*;
 use std::sync::Mutex;
 
-/// Attach a trusted CLI, runtime identity and operator's VST3 adapter to a
-/// render, batch, iteration or probe request. Never use paths from scores.
+/// Attach a trusted CLI and runtime identity to a render, batch, iteration
+/// or probe request. Never use paths from scores.
 pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
     ensure!(
         r.is_object() && binary.is_absolute(),
@@ -14,17 +14,6 @@ pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
     r["_host"] = json!({"binary":binary,"patch_binary":binary});
     r["environment"] = json!({"runtime":hash,"system":std::env::consts::OS,"machine":std::env::consts::ARCH,
             "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
-    if let Some(adapter) = std::env::var_os("PHILOOP_VST3_ADAPTER") {
-        let path = std::path::absolute(adapter)?;
-        if probe
-            && r["path"]
-                .as_str()
-                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".vst3"))
-        {
-            r["environment"]["vst3_sha256"] = json!(sha(&path)?);
-        }
-        r["_host"]["vst3"] = json!(path);
-    }
     if probe {
         r["_host"]["timeout"] = json!(15);
         r["_host"]["memory_mb"] = json!(1024);
@@ -59,15 +48,6 @@ fn prepare_render(req: &Value) -> Result<Value> {
         !uses("kernel"),
         "kernel requires a registered Rust callback"
     );
-    if uses("processor") {
-        let id = digest(&job["project"])?;
-        ensure!(
-            req["authorize"] == id || list(&req["authorize"]).iter().any(|v| v == &id),
-            "processor project not authorized: {id}"
-        );
-        // Only forward the matching approval. Job::new verifies it again.
-        job["authorize"] = json!(id);
-    }
     Ok(job)
 }
 
@@ -86,8 +66,7 @@ fn run_prepared(job: Value, start: Instant) -> Result<Value> {
 }
 
 /// Render independent revisions concurrently and return in submission order.
-/// Set req.authorize to a reviewed digest or array of digests. Resolve and
-/// approve the complete submission before opening a store or starting workers.
+/// Resolve the complete submission before opening a store or starting workers.
 pub fn batch(mut req: Value, inputs: Vec<Value>, jobs: usize) -> Result<Vec<Value>> {
     ensure!(jobs > 0, "jobs must be positive");
     req["action"] = json!("host_render");

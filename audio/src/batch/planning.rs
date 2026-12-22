@@ -347,7 +347,7 @@ fn need(job: &Job, keys: &Value, base: Option<&Baseline>) -> Result<Map> {
                             *b = b.saturating_add(look).min(total);
                         }
                         work = union(work);
-                    } else if matches!(text(n, "op"), "processor" | "kernel" | "plugin" | "patch") {
+                    } else if matches!(text(n, "op"), "kernel" | "plugin" | "patch" | "pact") {
                         work = vec![all];
                         row["action"] = json!("full");
                         row["fallback"] = json!("requires_full_timeline");
@@ -450,7 +450,7 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
             };
             row["reasons"] = reasons(job, name, base, changed);
             match text(n, "op") {
-                "processor" => row["channels"] = json!(2),
+                "pact" => row["channels"] = json!(2),
                 "patch" => row["channels"] = json!(list(&n["graph"]["outputs"]).len()),
                 "sample" => {
                     let wave = audio::Wave::open(&job.root.join(text(&n["files"], "audio")))?;

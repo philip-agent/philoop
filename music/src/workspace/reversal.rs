@@ -55,10 +55,7 @@ pub(super) fn controls(edits: &[Value], score: &Value) -> bool {
         let p = &e["path"];
         matches!(p[0].as_str(), Some("instruments" | "effects"))
             && p[2] == "params"
-            && matches!(
-                score[p[0].as_str().unwrap()][p[1].as_str().unwrap()]["op"].as_str(),
-                Some("processor" | "native" | "stock")
-            )
+            && score[p[0].as_str().unwrap()][p[1].as_str().unwrap()]["op"] == "native"
     })
 }
 
@@ -178,8 +175,9 @@ pub(crate) fn resolve(
     separate_cleanup(&mut original);
     let omitted = separate_cleanup(&mut inverse);
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
-    // Undoing Make unique must not silently expose the pattern clip to
-    // notes added to its former pattern while it played its own copy.
+    // Undoing Unlink, or bringing back a deleted linked copy, must not
+    // silently expose the clip to notes its shared pattern took on while
+    // the clip played notes of its own or was gone.
     let reattach = inverse
         .iter()
         .filter_map(|e| {
@@ -219,7 +217,7 @@ pub(crate) fn resolve(
             ensure!(
                 !(p[0]=="playlist" && p[1]=="patterns" && p[2].as_str().is_some_and(|id|reattach.contains(id))
                 && (p[3].is_null() || p[3] == "events")),
-                "sound reversal conflict at sequence {pos}. Undo the later pattern edit before returning this pattern clip to it"
+                "sound reversal conflict at sequence {pos}. Undo the later note edit before linking this clip to those notes again"
             );
             let overlap = (1..=k.len()).any(|n| keys.contains(&k[..n]))
                 || keys

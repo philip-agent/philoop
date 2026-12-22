@@ -16,10 +16,6 @@ crate-type = ["rlib"]
 name = "philoop-output"
 path = "src/main.rs"
 
-[[bin]]
-name = "philoop-render"
-path = "src/cli.rs"
-
 [[example]]
 name = "studio"
 path = "examples/studio.rs"
@@ -29,10 +25,6 @@ test = true
 [[example]]
 name = "audio_audit"
 path = "../tools/audio_audit.rs"
-
-[[example]]
-name = "build_vst3"
-path = "../tools/build_vst3.rs"
 
 [[example]]
 name = "iteration"
@@ -49,12 +41,15 @@ preserve-order = ["serde_json/preserve_order"]
 devices = ["dep:cpal", "dep:audio_thread_priority"]
 
 [dependencies]
-wasmi = { version = "=2.0.6", default-features = false, features = ["std", "stable", "validate", "deterministic", "portable-dispatch"] }
-wasmparser = { version = "0.228", default-features = false }
+oac-spec.workspace = true
+pact-spec.workspace = true
+pact-host.workspace = true
+pact-lang.workspace = true
 base64 = "0.22"
 anyhow = "1"
 bytemuck = "1"
 clap-sys = "0.5"
+vst3 = "0.3"
 # Both audio threads request real-time scheduling. MPL-2.0, see README.md.
 audio_thread_priority = { version = "0.35", optional = true, default-features = false }
 cpal = { version = "0.18.2", optional = true, features = ["realtime"] }

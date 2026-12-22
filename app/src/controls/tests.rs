@@ -15,16 +15,11 @@ const SCREEN: Rect = area(0., 0., 1536., 960.);
 const KNOB: Rect = area(100., 100., 20., 20.);
 const LIGHT: Rect = area(200., 104., 12., 12.);
 const FADER: Rect = area(300., 100., 20., 160.);
-const STEPS: Rect = area(100., 300., 320., 24.);
 const TEMPO: Rect = area(600., 100., 72., 24.);
-const INSERT: Rect = area(700., 100., 40., 22.);
 const METER: Rect = area(800., 100., 12., 180.);
 const BAR: Rect = area(20., 20., 500., 24.);
-const PATSONG: Rect = area(900., 20., 36., 40.);
 const TOGGLE: Rect = area(950., 24., 28., 28.);
-const TITLES: [&str; 8] = [
-    "FILE", "EDIT", "ADD", "PATTERNS", "VIEW", "OPTIONS", "TOOLS", "HELP",
-];
+const TITLES: [&str; 6] = ["FILE", "EDIT", "ADD", "VIEW", "OPTIONS", "HELP"];
 
 /// Controls on screen, redrawn each frame from `state` by `draw`.
 struct Rig<S> {
@@ -553,7 +548,7 @@ fn mute(m: &mut Mute, ui: &mut Ui) {
 }
 
 #[test]
-fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click_or_ctrl_click() {
+fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click() {
     let mut rig = Rig::new(
         Mute {
             on: true,
@@ -574,8 +569,9 @@ fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click_or_ctrl_click() 
     rig.click_with(c, PointerButton::Secondary);
     rig.modifiers = Modifiers::CTRL;
     rig.click(c);
-    assert_eq!((rig.state.toggles, rig.state.solos), (2, 2));
-    assert!(rig.state.on);
+    assert_eq!((rig.state.toggles, rig.state.solos), (3, 1));
+    assert!(!rig.state.on);
+    rig.click(c);
     // A disabled light is dimmer and takes no clicks.
     rig.modifiers = Modifiers::NONE;
     let bright = rig.pixel(c);
@@ -584,7 +580,7 @@ fn a_light_toggles_on_a_click_and_asks_to_solo_on_a_right_click_or_ctrl_click() 
     assert!(light(dim) + 30 < light(bright), "{dim:?} {bright:?}");
     rig.click(c);
     rig.click_with(c, PointerButton::Secondary);
-    assert_eq!((rig.state.toggles, rig.state.solos), (2, 2));
+    assert_eq!((rig.state.toggles, rig.state.solos), (4, 1));
 }
 
 fn fader(d: &mut Dial, ui: &mut Ui) {
@@ -687,118 +683,6 @@ fn a_selected_fader_shows_a_green_cap_and_every_fader_marks_0_db() {
     assert!(light(rig.pixel(off)) < panel + 5);
 }
 
-#[derive(Default)]
-struct Row {
-    on: Vec<bool>,
-    edits: Vec<StepEdit>,
-}
-
-fn row(r: &mut Row, ui: &mut Ui) {
-    let on = r.on.clone();
-    if let Some(edit) = Steps::new(on.len())
-        .probe("step")
-        .show(ui, Id::new("steps"), STEPS, |i| on[i])
-    {
-        for &i in &edit.steps {
-            r.on[i] = edit.on;
-        }
-        r.edits.push(edit);
-    }
-}
-
-fn step(i: usize) -> Pos2 {
-    Steps::cell(STEPS, 16, i).center()
-}
-
-#[test]
-fn a_click_lights_a_step_and_a_right_click_puts_it_out() {
-    let mut rig = Rig::new(
-        Row {
-            on: vec![false; 16],
-            ..Default::default()
-        },
-        row,
-    );
-    assert_eq!(probe(&rig.ctx, "step-3"), Some(step(3)));
-    let dark = rig.pixel(step(3));
-    rig.click(step(3));
-    assert_eq!(
-        rig.state.edits,
-        [StepEdit {
-            steps: vec![3],
-            on: true
-        }]
-    );
-    // Lit pale.
-    let lit = rig.pixel(step(3));
-    assert!(light(lit) > light(dark) + 60, "{lit:?} {dark:?}");
-    // A left click on a lit step or a right click on a dark one changes
-    // nothing.
-    rig.click(step(3));
-    rig.click_with(step(5), PointerButton::Secondary);
-    assert_eq!(rig.state.edits.len(), 1);
-    rig.click_with(step(3), PointerButton::Secondary);
-    assert_eq!(
-        rig.state.edits[1],
-        StepEdit {
-            steps: vec![3],
-            on: false
-        }
-    );
-    assert_eq!(rig.state.on, vec![false; 16]);
-    // Steps come in blocks of four, grey then red-grey.
-    let [r0, _, b0] = rig.pixel(step(1));
-    let [r1, _, b1] = rig.pixel(step(5));
-    assert!(r0 <= b0 + 4 && r1 > b1 + 8, "{r0} {b0} {r1} {b1}");
-}
-
-#[test]
-fn a_drag_across_six_steps_paints_them_as_one_edit() {
-    let mut rig = Rig::new(
-        Row {
-            on: vec![false; 16],
-            ..Default::default()
-        },
-        row,
-    );
-    let dark = light(rig.pixel(step(4)));
-    // Held, the painted steps show lit, the step the pointer skipped too.
-    rig.hold(step(2), step(7));
-    assert!(rig.state.edits.is_empty());
-    let shot = rig.shot();
-    for i in 2..=7 {
-        assert!(light(px(&shot, step(i))) > dark + 60, "{i}");
-    }
-    assert!(light(px(&shot, step(8))) < dark + 10);
-    rig.release(step(7));
-    assert_eq!(
-        rig.state.edits,
-        [StepEdit {
-            steps: (2..=7).collect(),
-            on: true
-        }]
-    );
-    // A right drag puts out the lit steps it crosses, in one edit, and
-    // moving back over them changes nothing.
-    rig.state.on[9] = true;
-    rig.hold_with(step(9), step(4), PointerButton::Secondary);
-    rig.frame(vec![Event::PointerMoved(step(6))]);
-    rig.release_with(step(6), PointerButton::Secondary);
-    assert_eq!(
-        rig.state.edits[1],
-        StepEdit {
-            steps: vec![4, 5, 6, 7, 9],
-            on: false
-        }
-    );
-    // Esc drops a paint.
-    rig.hold(step(10), step(13));
-    rig.key(Key::Escape);
-    rig.release(step(13));
-    assert_eq!(rig.state.edits.len(), 2);
-    assert!(!rig.state.on[10..=13].contains(&true));
-}
-
 fn tempo(d: &mut Dial, ui: &mut Ui) {
     let live = Number::new("Tempo", d.value, 10.0..=522.0)
         .fine(0.001)
@@ -896,37 +780,6 @@ fn double_click_a_number_display_to_type_a_value() {
     rig.click(c + vec2(0., 200.));
     near(rig.state.value, 120.);
     assert!(!rig.ctx.wants_keyboard_input());
-}
-
-fn insert(d: &mut Dial, ui: &mut Ui) {
-    let live = Number::new("Mixer track", d.value, 0.0..=125.0)
-        .format(|v| {
-            if v == 0. {
-                "---".into()
-            } else {
-                format!("{v:.0}")
-            }
-        })
-        .probe("insert")
-        .show(ui, Id::new("insert"), INSERT);
-    d.take(live);
-}
-
-#[test]
-fn the_mixer_track_selector_shows_master_as_dashes_and_asks_for_a_menu() {
-    let mut rig = Rig::new(Dial::new(0.), insert);
-    let c = probe(&rig.ctx, "insert").unwrap();
-    rig.hover(c);
-    assert_eq!(rig.state.hint.as_deref(), Some("Mixer track ---"));
-    rig.click_with(c, PointerButton::Secondary);
-    assert_eq!(rig.state.menus, 1);
-    assert!(rig.state.commits.is_empty());
-    rig.drag(c, c - vec2(0., 8.));
-    assert_eq!(rig.state.commits, [2.]);
-    assert_eq!(rig.state.hint.as_deref(), Some("Mixer track 2"));
-    // It never goes below Master.
-    rig.drag(c, c + vec2(0., 40.));
-    assert_eq!(rig.state.commits, [2., 0.]);
 }
 
 #[derive(Default)]
@@ -1072,7 +925,7 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
         .map(|t| probe(&rig.ctx, &format!("menu-{t}")).unwrap())
         .collect();
     assert!(at.windows(2).all(|w| w[0].x < w[1].x && w[0].y == w[1].y));
-    assert!(BAR.contains(at[0]) && BAR.contains(at[7]));
+    assert!(BAR.contains(at[0]) && BAR.contains(at[TITLES.len() - 1]));
     rig.click(at[0]);
     assert_eq!(rig.state.open, Some(0));
     assert_eq!(rig.state.filled, ["FILE"]);
@@ -1101,70 +954,21 @@ fn a_menu_title_opens_its_menu_and_the_pointer_moves_between_open_menus() {
     assert_eq!(rig.state.open, None);
 }
 
-#[derive(Default)]
-struct Transport {
-    pat: bool,
-    switches: usize,
-    opened: Vec<Half>,
-    metronome: bool,
-}
-
-fn transport(t: &mut Transport, ui: &mut Ui) {
-    let switch = PatSong::new(t.pat)
-        .probe("patsong")
-        .show(ui, Id::new("patsong"), PATSONG);
-    if switch.switch {
-        t.pat = !t.pat;
-        t.switches += 1;
-    }
-    t.opened.extend(switch.open);
-    if Toggle::new(ph::METRONOME, t.metronome)
-        .probe("metronome")
-        .show(ui, Id::new("metronome"), TOGGLE)
-        .clicked()
-    {
-        t.metronome = !t.metronome;
-    }
-}
-
 #[test]
-fn pat_song_switches_on_a_click_and_a_right_click_asks_for_a_window() {
-    let mut rig = Rig::new(
-        Transport {
-            pat: true,
-            ..Default::default()
-        },
-        transport,
-    );
-    let c = probe(&rig.ctx, "patsong").unwrap();
-    let pat = c - vec2(0., PATSONG.height() / 4.);
-    let song = c + vec2(0., PATSONG.height() / 4.);
-    let top = Rect::from_min_max(PATSONG.min, pos2(PATSONG.right(), c.y));
-    let bottom = Rect::from_min_max(pos2(PATSONG.left(), c.y), PATSONG.max);
-    // PAT lit orange in pattern mode, SONG green in song mode, past their
-    // labels.
-    let shot = rig.shot();
-    assert!(share(&shot, top, orange) > 0.5);
-    assert_eq!(share(&shot, bottom, green), 0.);
-    rig.click(song);
-    assert!(!rig.state.pat);
-    let shot = rig.shot();
-    assert!(share(&shot, bottom, green) > 0.5);
-    assert_eq!(share(&shot, top, orange), 0.);
-    // A click anywhere on it switches, as the L key does.
-    rig.click(song);
-    assert!(rig.state.pat);
-    assert_eq!(rig.state.switches, 2);
-    // FL opens the Channel rack from PAT and the Playlist from SONG.
-    rig.click_with(pat, PointerButton::Secondary);
-    rig.click_with(song, PointerButton::Secondary);
-    assert_eq!(rig.state.opened, [Half::Pat, Half::Song]);
-    assert_eq!(rig.state.switches, 2);
-    // A toggle reports its click and shows orange while on.
+fn a_toolbar_toggle_reports_its_click_and_lights_while_on() {
+    let mut rig = Rig::new(false, |on, ui| {
+        if Toggle::new(ph::METRONOME, *on)
+            .probe("metronome")
+            .show(ui, Id::new("metronome"), TOGGLE)
+            .clicked()
+        {
+            *on = !*on;
+        }
+    });
     let t = probe(&rig.ctx, "metronome").unwrap();
     assert_eq!(share(&rig.shot(), TOGGLE, orange), 0.);
     rig.click(t);
-    assert!(rig.state.metronome);
+    assert!(rig.state);
     rig.hover(TOGGLE.max + vec2(40., 40.));
     assert!(share(&rig.shot(), TOGGLE, orange) > 0.5);
 }
@@ -1206,7 +1010,7 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
     g.frames += 1;
     let p = ui.painter().clone();
     let mut hints = vec![];
-    // The toolbar: the main menu, PAT/SONG, the tempo and option toggles.
+    // The toolbar: the main menu, the tempo and option toggles.
     p.block(rect(0., 0., 1536., 76.), 0, HEADER);
     p.block(rect(10., 8., 452., 28.), 4, rgb(0x18191c));
     g.menu = MenuBar::new(&TITLES).probe("menu").show(
@@ -1218,7 +1022,6 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
                 "FILE" => &[
                     ("New", "Ctrl+N"),
                     ("Open…", "Ctrl+O"),
-                    ("Open demo song", ""),
                     ("Save", "Ctrl+S"),
                     ("Save as…", ""),
                     ("Export WAV…", "Ctrl+E"),
@@ -1231,14 +1034,12 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
             }
         },
     );
-    PatSong::new(true).show(ui, Id::new("pat"), rect(474., 6., 36., 42.));
-    PatSong::new(false).show(ui, Id::new("song"), rect(516., 6., 36., 42.));
     hints.push(
         Number::new("Tempo", 140., 10.0..=522.0)
             .fine(0.001)
             .format(|v| format!("{v:.3}"))
             .lcd()
-            .show(ui, Id::new("tempo"), rect(562., 13., 78., 28.))
+            .show(ui, Id::new("tempo"), rect(474., 13., 78., 28.))
             .hint,
     );
     for (i, (glyph, on)) in [
@@ -1253,7 +1054,7 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
         Toggle::new(glyph, on).show(
             ui,
             Id::new(("toggle", i)),
-            rect(652. + 34. * i as f32, 12., 30., 30.),
+            rect(564. + 34. * i as f32, 12., 30., 30.),
         );
     }
     // The hint bar.
@@ -1341,100 +1142,18 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
         caption(&p, pos2(at.center().x, 456.), label);
     }
 
-    heading(&p, pos2(24., 494.), "Steps");
-    let lit = [0, 3, 4, 8, 10, 12, 13];
-    Steps::new(16).show(ui, Id::new("steps16"), rect(40., 510., 384., 24.), |i| {
-        lit.contains(&i)
-    });
-    caption(
-        &p,
-        pos2(232., 538.),
-        "16 steps, blocks of 4 grey and red-grey, lit when on",
-    );
-    Steps::new(32).show(ui, Id::new("steps32"), rect(40., 556., 640., 22.), |i| {
-        i % 3 == 0
-    });
-    caption(&p, pos2(360., 582.), "32 steps");
-
-    heading(&p, pos2(24., 616.), "Number displays");
-    let selector = |v: f64| {
-        if v == 0. {
-            "---".to_string()
-        } else {
-            format!("{v:.0}")
-        }
-    };
-    for (i, v) in [0., 12.].into_iter().enumerate() {
-        let at = rect(40. + 60. * i as f32, 632., 44., 22.);
-        hints.push(
-            Number::new("Mixer track", v, 0.0..=125.0)
-                .format(selector)
-                .show(ui, Id::new(("insert", i)), at)
-                .hint,
-        );
-        caption(
-            &p,
-            pos2(at.center().x, 658.),
-            if v == 0. { "Master" } else { "Insert 12" },
-        );
-    }
+    heading(&p, pos2(24., 494.), "Number displays");
     Number::new("Tempo", 140., 10.0..=522.0)
         .fine(0.001)
         .format(|v| format!("{v:.3}"))
         .lcd()
-        .show(ui, Id::new("tempo-2"), rect(170., 630., 80., 26.));
-    caption(&p, pos2(210., 658.), "tempo, FL's LCD");
+        .show(ui, Id::new("tempo-2"), rect(40., 508., 80., 26.));
+    caption(&p, pos2(80., 536.), "tempo, FL's LCD");
     Number::new("Tempo", 98.25, 10.0..=522.0)
         .fine(0.001)
         .format(|v| format!("{v:.3}"))
-        .show(ui, Id::new("tempo-3"), rect(270., 632., 80., 22.));
-    caption(&p, pos2(310., 658.), "tempo, dark");
-
-    // FL's Channel rack row and a Mixer strip, built from the controls.
-    heading(&p, pos2(24., 700.), "In a Channel rack row");
-    p.block(rect(30., 716., 690., 76.), 4, rgb(0x1b1c20));
-    for (k, (name, on, steps)) in [
-        ("Kick", true, [0, 4, 8, 12].as_slice()),
-        ("Sampler", false, [2, 6, 7, 14].as_slice()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let y = 724. + 32. * k as f32;
-        Light::new(on).show(ui, Id::new(("rack-light", k)), rect(40., y + 6., 12., 12.));
-        Knob::pan("Pan", if k == 0 { 0. } else { -0.4 }).show(
-            ui,
-            Id::new(("rack-pan", k)),
-            rect(58., y + 3., 18., 18.),
-        );
-        Knob::level("Volume", 0.78, 0.0..=1.25, 1.).show(
-            ui,
-            Id::new(("rack-vol", k)),
-            rect(80., y + 3., 18., 18.),
-        );
-        Number::new("Mixer track", k as f64 * 3., 0.0..=125.0)
-            .format(selector)
-            .show(
-                ui,
-                Id::new(("rack-insert", k)),
-                rect(104., y + 1., 40., 22.),
-            );
-        let button = rect(152., y, 96., 24.);
-        p.block(button, 3, rgb(0x3a3c43));
-        p.outline(button, 3, rgb(0x15161a));
-        p.label(button.center(), Align2::CENTER_CENTER, name, 13., WHITE);
-        let selector = rect(254., y + 1., 8., 22.);
-        p.block(selector, 2, rgb(0x2a2b30));
-        if k == 0 {
-            p.rect_stroke(selector, 2, Stroke::new(2_f32, GREEN), StrokeKind::Inside);
-        }
-        Steps::new(16).show(
-            ui,
-            Id::new(("rack-steps", k)),
-            rect(270., y, 440., 24.),
-            |i| steps.contains(&i),
-        );
-    }
+        .show(ui, Id::new("tempo-3"), rect(140., 510., 80., 22.));
+    caption(&p, pos2(180., 536.), "tempo, dark");
 
     heading(&p, pos2(1000., 100.), "Meters");
     let meters: [([f32; 2], [f32; 2], &str); 6] = [

@@ -30,19 +30,21 @@ pub(super) fn listen(
     end: u64,
     emit: impl FnMut(u64, &[[f32; 2]]) -> Result<()>,
 ) -> Result<()> {
-    listen_route(path, v, registry, end, None, emit)
+    listen_route(path, v, registry, end, None, false, emit)
 }
 /// Render from zero to `end`. The range can reach past the end of the
-/// song into its tail and the silence after it.
+/// song into its tail and the silence after it. `offline` renders for a
+/// file, as an export or a stem does, and PACT plugins hear it.
 pub(super) fn listen_route(
     path: &Path,
     v: &Value,
     registry: Registry,
     end: u64,
     stem: Option<(&str, bool)>,
+    offline: bool,
     mut emit: impl FnMut(u64, &[[f32; 2]]) -> Result<()>,
 ) -> Result<()> {
-    stream(path, v, registry, end, stem, |at, block| {
+    stream(path, v, registry, end, stem, offline, |at, block| {
         emit(at, block)?;
         Ok(true)
     })
@@ -53,6 +55,7 @@ fn engine(
     v: &Value,
     registry: Registry,
     stem: Option<(&str, bool)>,
+    offline: bool,
 ) -> Result<(Score, Audio, u64)> {
     let mut data = v.clone();
     let dir = root(path)?;
@@ -60,7 +63,16 @@ fn engine(
     let score = Score::load(data)?;
     let stop = Stop::default();
     let epoch = stop.epoch();
-    let audio = Audio::prepare_route(&score, &dir, (128, Output::Manual), registry, stop, 1, stem)?;
+    let audio = Audio::prepare_route(
+        &score,
+        &dir,
+        (128, Output::Manual),
+        registry,
+        stop,
+        1,
+        stem,
+        offline,
+    )?;
     Ok((score, audio, epoch))
 }
 /// The next `n` frames, once playback is checked to have stayed exact.
@@ -93,9 +105,10 @@ fn stream(
     registry: Registry,
     end: u64,
     stem: Option<(&str, bool)>,
+    offline: bool,
     mut emit: impl FnMut(u64, &[[f32; 2]]) -> Result<bool>,
 ) -> Result<()> {
-    let (score, mut audio, epoch) = engine(path, v, registry, stem)?;
+    let (score, mut audio, epoch) = engine(path, v, registry, stem, offline)?;
     ensure!(end > 0 && end <= score.horizon(), "invalid render range");
     audio.engine.play(epoch, vec![[0, end]], false)?;
     let mut at = 0;
@@ -163,6 +176,7 @@ fn with_tail(
     v: &Value,
     registry: Registry,
     stem: Option<(&str, bool)>,
+    offline: bool,
     mut write: impl FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<Vec<[f32; 2]>> {
     let end = v["frames"].as_u64().context("frames")?;
@@ -174,6 +188,7 @@ fn with_tail(
         registry,
         end + length::MAX_TAIL_SECONDS * rate,
         stem,
+        offline,
         |at, block| {
             let split = (end.saturating_sub(at) as usize).min(block.len());
             write(&block[..split])?;
@@ -193,7 +208,7 @@ fn ring_out(
     [start, end]: [u64; 2],
     mut write: impl FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<Vec<[f32; 2]>> {
-    let (score, mut audio, epoch) = engine(path, v, registry, stem)?;
+    let (score, mut audio, epoch) = engine(path, v, registry, stem, true)?;
     ensure!(
         start < end && end <= score.horizon(),
         "invalid render range"
@@ -227,7 +242,7 @@ fn looped(
     [start, end]: [u64; 2],
     mut write: impl FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<()> {
-    let (score, mut audio, epoch) = engine(path, v, registry, stem)?;
+    let (score, mut audio, epoch) = engine(path, v, registry, stem, true)?;
     ensure!(
         start < end && end <= score.horizon(),
         "invalid render range"
@@ -343,7 +358,7 @@ pub fn write_stem<W: Write + Seek>(
     let (v, _) = read(path, 0)?;
     ensure!(v["token"] == expected, "Song changed before rendering");
     let mut wav = Wav::new(writer, v["rate"].as_u64().context("rate")?.try_into()?)?;
-    let after = with_tail(path, &v, registry, Some((track, true)), |block| {
+    let after = with_tail(path, &v, registry, Some((track, true)), true, |block| {
         wav.write(block)
     })?;
     wav.write(&after)?;
@@ -376,13 +391,13 @@ pub(super) fn export(
         v["rate"].as_u64().context("rate")?.try_into()?,
     )?;
     match tail {
-        Tail::Cut => listen_route(path, v, registry, end, route, |at, block| {
+        Tail::Cut => listen_route(path, v, registry, end, route, true, |at, block| {
             wav.write(&block[start.saturating_sub(at).min(block.len() as u64) as usize..])
         })?,
         Tail::Keep => {
             let after = match span {
                 Some(span) => ring_out(path, v, registry, route, span, |b| wav.write(b))?,
-                None => with_tail(path, v, registry, route, |b| wav.write(b))?,
+                None => with_tail(path, v, registry, route, true, |b| wav.write(b))?,
             };
             wav.write(&after)?;
         }

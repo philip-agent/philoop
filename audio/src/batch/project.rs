@@ -17,13 +17,6 @@ pub fn files(p: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-pub(super) fn uses_vst3(p: &Value, order: &[String]) -> bool {
-    order.iter().any(|id| {
-        let node = &p["nodes"][id];
-        node["op"] == "plugin" && text(node, "path").to_ascii_lowercase().ends_with(".vst3")
-    })
-}
-
 pub fn parents(n: &Value) -> BTreeSet<&str> {
     fields(&n["inputs"])
         .values()
@@ -223,9 +216,17 @@ fn patch(n: &Value, frames: usize) -> Result<()> {
 fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let op = text(n, "op");
     let extra: &[&str] = match op {
-        "processor" => &["stage"],
         "kernel" => &["source", "function", "events", "capabilities"],
-        "plugin" => &["path", "index", "binary_sha256"],
+        "plugin" => &["path", "index", "binary_sha256", "events", "tempo", "meter"],
+        "pact" => &[
+            "events",
+            "state",
+            "view",
+            "tempo",
+            "meter",
+            "track",
+            "render_mode",
+        ],
         "patch" => &["graph", "edits", "input_gaps"],
         "sample" | "mix" => &[],
         _ => bail!("unknown op {op}"),
@@ -237,7 +238,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
             }
             "op" => {}
             "cache" => ensure!(n[key].is_boolean(), "cache must be boolean"),
-            "params" | "automation" | "files" if !matches!(op, "patch" | "processor") => {
+            "params" | "automation" | "files" if op != "patch" => {
                 object(&n[key])?;
             }
             other => ensure!(extra.contains(&other), "unknown field {other}"),
@@ -278,9 +279,6 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     }
     let mut controls = params.keys().chain(curves.keys());
     match op {
-        "processor" => {
-            stage::check(n, frames)?;
-        }
         "kernel" => {
             relative(&n["source"])?;
             if let Some(c) = n.get("capabilities") {
@@ -336,21 +334,38 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
             "expected input ports and matching gain controls"
         ),
         "plugin" => {
+            crate::pact::Tempo::read(n.get("tempo"), n.get("meter"))?;
             let path = Path::new(text(n, "path"));
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let valid_ext = path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
+                e.eq_ignore_ascii_case("clap")
+                    || e.eq_ignore_ascii_case("vst3")
+                    || (e.eq_ignore_ascii_case("so")
+                        && path.ancestors().any(|a| {
+                            a.extension()
+                                .is_some_and(|ae| ae.eq_ignore_ascii_case("vst3"))
+                        }))
+            }) || path.ancestors().any(|a| {
+                a.extension().is_some_and(|ae| {
+                    ae.eq_ignore_ascii_case("clap") || ae.eq_ignore_ascii_case("vst3")
+                })
+            });
             ensure!(
-                ports.len() == 1
-                    && ports.contains_key("audio")
+                (ports.is_empty() || (ports.len() == 1 && ports.contains_key("audio")))
                     && files.keys().all(|k| k == "state")
                     && path.is_absolute()
-                    && matches!(ext.as_str(), "clap" | "vst3")
+                    && valid_ext
                     && n.get("index").is_none_or(Value::is_u64),
-                "expected inputs.audio, absolute plugin path and valid index"
+                "expected optional inputs.audio, absolute plugin path and valid index"
             );
+            if let Some(events) = n.get("events") {
+                for e in events.as_array().context("expected events list")? {
+                    object(e)?;
+                    ensure!(
+                        e["frame"].is_u64() && num(&e["frame"]) < frames,
+                        "event frame outside timeline"
+                    );
+                }
+            }
             ensure!(
                 n.get("binary_sha256")
                     .is_none_or(|v| v.as_str().is_some_and(is_hash)),
@@ -363,6 +378,46 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
                     && curves.values().all(|c| c["mode"] == "step")
                     && params.values().all(number),
                 "plugin needs numeric IDs, numeric values and step automation"
+            );
+        }
+        "pact" => {
+            ensure!(
+                (ports.is_empty() || (ports.len() == 1 && ports.contains_key("audio")))
+                    && files.len() == 1
+                    && files.contains_key("bundle"),
+                "pact requires files.bundle and optional inputs.audio"
+            );
+            if let Some(events) = n.get("events") {
+                for e in events.as_array().context("expected events list")? {
+                    object(e)?;
+                    ensure!(
+                        e["frame"].is_u64() && num(&e["frame"]) < frames,
+                        "event frame outside timeline"
+                    );
+                }
+            }
+            ensure!(
+                n.get("state").is_none_or(Value::is_object),
+                "pact state must be a JSON object"
+            );
+            ensure!(
+                n.get("view").is_none_or(|v| v.is_string() || v.is_object()),
+                "pact view must be a view id string or OAC ViewSpec object"
+            );
+            crate::pact::Tempo::read(n.get("tempo"), n.get("meter"))?;
+            if let Some(track) = n.get("track") {
+                serde_json::from_value::<pact_spec::TrackInfo>(track.clone())
+                    .context("pact track must be a PACT track record")?;
+            }
+            ensure!(
+                n.get("render_mode")
+                    .is_none_or(|m| m == "offline" || m == "realtime"),
+                "pact render_mode must be realtime or offline"
+            );
+            ensure!(
+                curves.values().all(|c| c["mode"] == "step")
+                    && params.values().all(|v| number(v) || v.is_boolean()),
+                "pact needs numeric/boolean param values and step automation"
             );
         }
         "patch" => patch(n, frames)?,
@@ -582,8 +637,7 @@ pub fn wav_destinations(
     Ok(())
 }
 
-/// The trusted load/save API and CLI use the same decoder and graph contract.
-/// Untrusted inspection has an additional protected reader in intake.
+/// The trusted load/save API uses the same decoder and graph contract.
 pub(super) fn dispatch(r: &Value) -> Result<Value> {
     let path = Path::new(text(r, "path"));
     match text(r, "action") {

@@ -2,7 +2,6 @@ use super::*;
 use crate::graph::Graph;
 
 pub(super) enum Change {
-    Schedule(usize, crate::processor::Schedule),
     Bus(Option<Bus>),
     Level(usize, Stereo, u32),
     Mix(usize, f32, u32),
@@ -10,6 +9,8 @@ pub(super) enum Change {
     Insert(usize, Option<Box<dyn Effect>>, Option<usize>),
     Control(usize, usize, f32, u32),
     Meter(usize),
+    /// The info rides back with the retired command, never freed here.
+    Track(usize, Box<crate::pact::spec::TrackInfo>),
 }
 
 impl Change {
@@ -56,15 +57,7 @@ impl Change {
                 // command ring instead of deallocating on the audio thread.
                 std::mem::swap(&mut buses[*i].sends, sends);
             }
-            Self::Schedule(i, schedule) => buses[*i]
-                .effect
-                .as_mut()
-                .unwrap()
-                .scheduled()
-                .unwrap()
-                .replace(schedule),
             Self::Insert(i, effect, _) => {
-                buses[*i].contextual = false;
                 std::mem::swap(&mut buses[*i].effect, effect);
             }
             Self::Control(i, index, value, ramp) => {
@@ -72,6 +65,7 @@ impl Change {
                 effect.controls().unwrap().set(*index, *value, *ramp);
             }
             Self::Meter(i) => buses[*i].meter = true,
+            Self::Track(i, info) => buses[*i].track(info),
         }
     }
 }
@@ -93,7 +87,6 @@ pub(super) struct Bus {
     wet_elapsed: u32,
     wet_length: u32,
     pub(super) effect: Option<Box<dyn Effect>>,
-    pub(super) contextual: bool,
     /// Measure the output for the session's meters.
     pub(super) meter: bool,
     /// The loudest output sample on each side since the renderer last
@@ -118,37 +111,33 @@ impl Bus {
             wet_elapsed: 0,
             wet_length: 0,
             effect: None,
-            contextual: false,
             meter: false,
             peak: [0.; 2],
             sum: [0.; 2],
         }
     }
+    /// Take the level and mix a ramp is heading for at once.
     pub fn settle_level(&mut self) {
         self.current = self.target;
         self.elapsed = self.length;
         self.wet = self.wet_target;
         self.wet_elapsed = self.wet_length;
     }
-    pub(super) fn set_wet(&mut self, wet: f32) {
-        self.wet = wet;
-        self.wet_from = wet;
-        self.wet_target = wet;
-        self.wet_elapsed = 0;
-        self.wet_length = 0;
-    }
     pub fn add(&mut self, x: Stereo) {
         self.sum[0] += x[0] as f64;
         self.sum[1] += x[1] as f64;
-    }
-    pub fn fault(&mut self) -> Option<Fault> {
-        self.effect.as_mut()?.scheduled()?.fault()
     }
     pub fn reset(&mut self) {
         self.sum = [0.; 2];
         if let Some(e) = &mut self.effect {
             e.reset();
         }
+    }
+    /// Start fresh at `pos`, as Play does: the insert clears its history
+    /// and an instrument strikes the notes that sound there.
+    pub fn restart(&mut self, pos: u64) {
+        self.reset();
+        self.relocate(pos);
     }
     pub fn relocate(&mut self, pos: u64) {
         if let Some(e) = &mut self.effect {
@@ -160,7 +149,17 @@ impl Bus {
             e.ring_out();
         }
     }
-    pub fn tick(&mut self, pos: u64) -> Stereo {
+    pub fn transport(&mut self, playhead: &super::Playhead) {
+        if let Some(e) = &mut self.effect {
+            e.transport(playhead);
+        }
+    }
+    pub fn track(&mut self, info: &crate::pact::spec::TrackInfo) {
+        if let Some(e) = &mut self.effect {
+            e.track(info);
+        }
+    }
+    pub fn tick(&mut self, pos: u64, remaining: usize) -> Stereo {
         let mut x = self.sum.map(|v| v as f32);
         self.sum = [0.; 2];
         // Casting a finite f64 sum to stereo f32 can overflow. An insert
@@ -175,10 +174,10 @@ impl Bus {
         }
         if let Some(e) = &mut self.effect {
             if self.wet == 1.0 {
-                x = e.tick(pos, x);
+                x = e.tick_span(pos, x, remaining);
             } else {
                 let dry = x;
-                let wet_out = e.tick(pos, x);
+                let wet_out = e.tick_span(pos, x, remaining);
                 if !finite(wet_out) {
                     return wet_out;
                 }
@@ -215,14 +214,6 @@ pub struct Delay {
     fade: u64,
 }
 impl Delay {
-    pub(super) fn settings(&self) -> (Vec<(usize, Stereo)>, u64, u64) {
-        (self.taps.clone(), self.end, self.fade)
-    }
-    pub(super) fn resume(&mut self, state: &Self) {
-        self.cursor = state.cursor;
-        self.filled = state.filled;
-        self.ring.copy_from_slice(&state.ring);
-    }
     pub fn new(taps: Vec<(usize, Stereo)>, end: u64, fade: u64) -> Result<Self> {
         ensure!(
             taps.len() <= 64

@@ -105,14 +105,15 @@ impl Studio {
     }
 
     fn dismiss(&mut self, current: &Dialog) {
+        if matches!(current, Dialog::NewSession) {
+            self.agent.draft_session.installing = false;
+        }
         if matches!(current, Dialog::Error(_)) {
             self.dialog = if let Some(next) = self.failures.waiting.pop_front() {
                 self.failures.unseen = true;
                 Dialog::Error(next)
             } else {
-                let resume = self.failures.resume.take().unwrap_or(Dialog::None);
-                self.failures.unseen = resume == Dialog::Sources && !self.bench.error.is_empty();
-                resume
+                self.failures.resume.take().unwrap_or(Dialog::None)
             };
         }
     }
@@ -125,81 +126,58 @@ impl Studio {
         // An Escape or pointer release in this input batch was made before
         // the musician could see a newly arrived failure.
         let first = std::mem::take(&mut self.failures.unseen);
-        let hold = first || current == Dialog::Sources && self.bench.busy;
-        if !hold && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.dismiss(&current);
-            return;
-        }
+        let hold = first;
         let title = match current {
             Dialog::Unsaved(_) | Dialog::About => "Philoop",
             Dialog::Export => "Export",
-            Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Harness => "Choose a harness",
+            Dialog::NewSession => "New session",
             Dialog::Install(_) => "Install a harness",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Settings => "Project settings",
-            Dialog::Rename => "Rename pattern",
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
         let picker = matches!(current, Dialog::Harness | Dialog::Install(_));
-        let width = if current == Dialog::Sources {
-            660.
-        } else if picker {
+        let width = if picker {
             512.
+        } else if current == Dialog::NewSession {
+            460.
         } else {
             425.
         };
-        // Dialogs stay in front of every window.
-        let popup = Window::new(title)
-            .id(Id::new(("dialog", title)))
-            .order(Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .default_height(if current == Dialog::Sources {
-                (ctx.screen_rect().height() - 100.).max(260.)
-            } else {
-                420.
-            })
-            .vscroll(current == Dialog::Sources)
-            .max_height((ctx.screen_rect().height() - 100.).max(260.))
-            .anchor(
-                if current == Dialog::Sources {
-                    Align2::CENTER_TOP
-                } else {
-                    Align2::CENTER_CENTER
-                },
-                if current == Dialog::Sources {
-                    vec2(0., 32.)
-                } else {
-                    Vec2::ZERO
-                },
-            )
-            .default_width(width);
-        let mut stay = true;
-        popup.show(ctx, |ui| {
-            if first && current != Dialog::Sources {
-                ui.disable();
-                ctx.request_repaint();
-            }
-            ui.set_width(width);
-            stay = self.panel(ui, song, &current);
-            // The save question has its own Cancel.
-            if matches!(current, Dialog::Unsaved(_)) {
-                return;
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
-                    self.dialog = Dialog::Harness;
-                    stay = false;
+        let max_height = (ctx.screen_rect().height() - 100.).max(260.);
+        let resp = modal::Modal::new(Id::new(("dialog", title)), title)
+            .width(width)
+            .max_height(max_height)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .vscroll(false)
+            .dismissible(!hold)
+            .disable_body(first)
+            .show(ctx, |ui| {
+                let mut stay = self.panel(ui, song, &current);
+                // The save question and New session modal draw their own footers.
+                if matches!(current, Dialog::Unsaved(_) | Dialog::NewSession) {
+                    return stay;
                 }
-                if ui.add_enabled(!hold, Button::new("Close")).clicked() {
-                    stay = false;
-                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
+                        self.dialog = if self.agent.draft_session.installing {
+                            Dialog::NewSession
+                        } else {
+                            Dialog::Harness
+                        };
+                        stay = false;
+                    }
+                    if ui.add_enabled(!hold, Button::new("Close")).clicked() {
+                        stay = false;
+                    }
+                });
+                stay
             });
-        });
+        let stay = resp.inner && !resp.dismissed;
         if stay {
             self.dialog = current;
         } else {
@@ -210,7 +188,6 @@ impl Studio {
     fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
         let mut stay = true;
         match current {
-            Dialog::Sources => return song.is_some_and(|s| self.source_panel(ui, s)),
             Dialog::Recovery => {
                 ui.label("Philoop could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
                 let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();
@@ -239,6 +216,7 @@ impl Studio {
                 });
             }
             Dialog::Harness => return self.harness_dialog(ui),
+            Dialog::NewSession => return self.new_session_dialog(ui),
             Dialog::Install(key) => return self.install_dialog(ui, key),
             Dialog::Settings => {
                 let Some(s) = song else { return false };
@@ -297,7 +275,7 @@ impl Studio {
                         ui.radio_value(
                             &mut law,
                             philoop_music::mixer::PanLaw::Circular,
-                            "Circular (-3 dB channel center, default)",
+                            "Circular (default)",
                         );
                         ui.radio_value(
                             &mut law,
@@ -338,7 +316,7 @@ impl Studio {
                     // Like FL Studio, a selection or section has the same
                     // choice as the whole song.
                     ui.label(match (&self.range, self.order.first()) {
-                        (None, None) => "Full song. After the End:".into(),
+                        (None, None) => "After the full song ends".into(),
                         (None, Some(section)) => format!("{section}. After it ends:"),
                         (Some(_), _) => "Selection. After it ends:".into(),
                     });
@@ -381,78 +359,6 @@ impl Studio {
                 self.pages.probe("open-confirm", open.rect.center());
                 if open.clicked() {
                     self.send(json!({"op":"open","path":path}));
-                    stay = false;
-                }
-            }
-            Dialog::Rename => {
-                let Some(d) = song.and_then(|s| s.pages.as_ref()) else {
-                    return false;
-                };
-                let field = ui.text_edit_singleline(&mut self.name);
-                self.pages.probe("rename-field", field.rect.center());
-                let name = self.name.trim().to_owned();
-                let current = fl::pattern_name(d, &self.fl.pattern);
-                let old_color = d
-                    .playlist
-                    .patterns
-                    .get(&self.fl.pattern)
-                    .and_then(|p| p.color.clone());
-                ui.add_space(6.);
-                let palette = fl::fl_palette();
-                let mut picked_color = self.fl.rename.color.clone();
-                if self.fl.rename.focus {
-                    picked_color = old_color.clone();
-                    self.fl.rename.color = old_color.clone();
-                    self.fl.rename.focus = false;
-                }
-                Grid::new("pattern-rename-palette")
-                    .spacing(vec2(3., 3.))
-                    .show(ui, |ui| {
-                        for (i, c) in palette.iter().enumerate() {
-                            let hex = fl::format_hex_color(*c);
-                            let selected = picked_color.as_deref() == Some(hex.as_str());
-                            let (r, resp) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
-                            ui.painter().rect_filled(r, 2., *c);
-                            if selected {
-                                ui.painter().rect_stroke(
-                                    r,
-                                    2.,
-                                    Stroke::new(2_f32, WHITE),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if resp.clicked() {
-                                picked_color = Some(hex);
-                            }
-                            if (i + 1) % 12 == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                self.fl.rename.color = picked_color.clone();
-                ui.add_space(4.);
-                let apply = ui
-                    .horizontal(|ui| {
-                        if ui.button("Default color").clicked() {
-                            self.fl.rename.color = None;
-                        }
-                        ui.add_enabled(
-                            !name.is_empty()
-                                && (name != current || self.fl.rename.color != old_color),
-                            Button::new("Rename"),
-                        )
-                    })
-                    .inner;
-                self.pages.probe("rename-apply", apply.rect.center());
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (apply.clicked() || enter)
-                    && !name.is_empty()
-                    && (name != current || self.fl.rename.color != old_color)
-                {
-                    let color = self.fl.rename.color.clone();
-                    self.fl_edit(
-                        json!({"op":"pattern","pattern":self.fl.pattern,"name":name,"color":color}),
-                    );
                     stay = false;
                 }
             }

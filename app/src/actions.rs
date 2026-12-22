@@ -9,26 +9,26 @@ impl Studio {
     }
 
     pub fn editing_paused(&self) -> bool {
-        self.closing
-            || (self.bench.retired.is_some()
-                && self.song.as_ref().is_none_or(|s| s.pages.is_none()))
-            || self.opening()
-            || self.dialog != Dialog::None
+        self.closing || self.opening() || self.dialog != Dialog::None
     }
 
     pub fn refresh_projection(&mut self) {
-        if let Some(song) = &self.song {
-            self.projection_token = song.token.clone();
-            self.reloading = true;
-            self.send(json!({"op":"refresh"}));
+        let Some(song) = &self.song else {
+            return;
+        };
+        self.projection_token = song.token.clone();
+        self.reloading = true;
+        if self.refresh_in_flight || self.closing {
+            self.refresh_queued = true;
+            return;
         }
+        self.refresh_in_flight = true;
+        self.refresh_queued = false;
+        self.send(json!({"op":"refresh"}));
     }
 
     pub fn pending(&self) -> bool {
-        self.pages.saves.active()
-            || self.bench.busy
-            || self.bench.retired.is_some()
-            || self.control.as_ref().is_some_and(Control::busy)
+        self.pages.saves.active() || self.control.as_ref().is_some_and(Control::busy)
     }
 
     /// Playback begins, of the song or a WAV. Each playback counts
@@ -55,9 +55,6 @@ impl Studio {
         }
         self.playing = false;
         self.playing_file = false;
-        // A pattern looping on its own never moved the song, so its
-        // playhead stays where playback started.
-        self.looping = None;
         self.visit = 0;
     }
 
@@ -105,8 +102,11 @@ impl Studio {
             self.status = "Opening song…".into();
             return;
         }
+        // A jump only moves the playing song, so it never waits for the
+        // refreshed arrangement.
         if (self.reloading || self.pages.needs_refresh)
             && !matches!(cmd["op"].as_str(), Some("ride" | "cancel"))
+            && cmd["jump"] != true
         {
             self.stop();
             self.dialog = Dialog::Error(
@@ -116,18 +116,7 @@ impl Studio {
             return;
         }
         if let Some(control) = &mut self.control {
-            let op = cmd["op"].as_str().unwrap_or_default();
-            if !matches!(op, "pitch" | "play_note" | "repeat" | "cancel" | "ride")
-                && control.cancel_priming()
-                && !matches!(op, "play" | "play_file" | "seek")
-            {
-                self.playing = false;
-                self.status = "Selection changed. Press Space to hear it.".into();
-            }
             if control.send(cmd).is_ok() {
-                if control.preparing() {
-                    self.status = "Preparing selection… Space stops".into();
-                }
                 return;
             }
         }
@@ -189,13 +178,10 @@ impl Studio {
     pub(crate) fn dispatch(&mut self, mut cmd: Value) {
         let op = cmd["op"].as_str().unwrap_or_default().to_owned();
         let op = op.as_str();
-        let load = matches!(op, "new" | "open" | "demo");
-        if load {
-            self.cancel_inspection();
-            if cmd.get("work_root").is_none() {
-                if let Some(home) = &self.home {
-                    cmd["work_root"] = json!(philoop::untitled::root(home));
-                }
+        let load = matches!(op, "new" | "open");
+        if load && cmd.get("work_root").is_none() {
+            if let Some(home) = &self.home {
+                cmd["work_root"] = json!(philoop::untitled::root(home));
             }
         }
         match op {
@@ -231,21 +217,6 @@ impl Studio {
             }
             "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" => {}
             _ => {
-                if matches!(
-                    op,
-                    "new"
-                        | "open"
-                        | "demo"
-                        | "section"
-                        | "import"
-                        | "controls"
-                        | "change"
-                        | "processor_undo"
-                        | "processor_redo"
-                ) && self.control.as_ref().is_some_and(Control::preparing)
-                {
-                    self.stop();
-                }
                 if (load && self.switch_blocked())
                     || (!load && (self.pending() || self.gesture.is_some()))
                 {
@@ -267,7 +238,7 @@ impl Studio {
                         });
                     }
                     if op == "review" {
-                        self.agent.sending = false;
+                        self.agent.unsend();
                     }
                     self.dialog = Dialog::Error(message.into());
                     return;
@@ -276,20 +247,9 @@ impl Studio {
         }
         if load {
             self.projection_token.clear();
+            self.refresh_queued = false;
             self.reloading = true;
             self.status = "Opening song…".into();
-        }
-        if matches!(
-            op,
-            "source"
-                | "change"
-                | "controls"
-                | "processor_undo"
-                | "processor_redo"
-                | "authorize"
-                | "read_python"
-        ) {
-            self.bench.begin();
         }
         let export = op == "export";
         let save = op == "save_song";
@@ -310,8 +270,11 @@ impl Studio {
                 self.after_save = None;
                 self.status = "Save song failed".into();
             }
-            self.bench.busy = false;
             self.reloading = false;
+            if op == "refresh" {
+                self.refresh_in_flight = false;
+                self.refresh_queued = false;
+            }
             if run {
                 self.agent.finished(agent::Finished {
                     error: Some(e.to_string()),
@@ -319,7 +282,7 @@ impl Studio {
                 });
             }
             if check {
-                self.agent.sending = false;
+                self.agent.unsend();
             }
             self.dialog = Dialog::Error(e.to_string());
         }
@@ -383,6 +346,9 @@ impl Studio {
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
+        // Sent before the worker took the last move, the status still
+        // shows where the song was.
+        let moved = update.serial >= control.moved;
         if generation_changed {
             // A Philoop reset can retire the audio route independently of
             // whether the displayed draft already includes this revision.
@@ -398,26 +364,17 @@ impl Studio {
             let missed = state["missed"].as_u64().unwrap_or_default();
             let before = *self.dropouts_before.get_or_insert(missed);
             if state["starting"] == true {
-                self.status = "Starting…".into();
+                // A move of the playing song goes on playing as it starts.
+                if state["playing"] != true {
+                    self.status = "Starting…".into();
+                }
             } else if state["playing"] == true {
                 self.status = playing_status(
                     state["version"] != state["applied"] && !self.playing_file,
                     missed.saturating_sub(before),
                     state["realtime"] == true,
                 );
-                if let Some(pattern) = &self.looping {
-                    // A pattern looping on its own keeps the song's playhead
-                    // where it was and counts its own time.
-                    self.loop_frame = state["frame"].as_u64().unwrap_or(self.loop_frame);
-                    let name = self
-                        .song
-                        .as_ref()
-                        .and_then(|s| s.pages.as_ref())
-                        .map_or(pattern.as_str(), |d| fl::pattern_name(d, pattern));
-                    self.status = self
-                        .status
-                        .replacen("Playing", &format!("Looping {name}"), 1);
-                } else if !self.playing_file {
+                if !self.playing_file && moved {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
                 }
@@ -462,8 +419,7 @@ impl Studio {
             changes.push(format!("{what} {} {}", change.kind, change.id));
             refresh = true;
         }
-        // A saved live edit can move the end of the song. Redraw the End
-        // and the empty bars after it.
+        // A saved live edit can change the song length for Repeat and Export.
         if !following
             && self.gesture.is_none()
             && state["pending"] == 0
@@ -564,18 +520,6 @@ impl Studio {
             self.apply_reply(|app| app.event(event))
         }
         self.settle_pages();
-        if self.control.as_ref().is_none_or(|c| c.blocked)
-            || (!self.reloading
-                && self
-                    .song
-                    .as_ref()
-                    .is_none_or(|s| self.bench.retired.as_ref() != Some(&s.token)))
-        {
-            self.bench.retired = None;
-        }
-        if self.playing && self.control.as_ref().is_some_and(Control::preparing) {
-            self.status = "Preparing selection… Space stops".into();
-        }
     }
 
     /// A note you click plays on its own, as in FL Studio, but only while
@@ -588,8 +532,7 @@ impl Studio {
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
-        // FL Studio's window keys, F5 to F12, Enter and Tab, go to the
-        // windows before egui sees them. A dialog or a text field keeps them.
+        // Handle Close all before egui. A dialog or text field keeps its keys.
         self.fl.windows.paused = self.editing_paused();
         self.fl.windows.keys(ctx, input);
         // A Stop in this batch, or a reply processed before layout, must
@@ -617,8 +560,8 @@ impl Studio {
             }
         }
         let line_speed = ctx.options(|o| o.line_scroll_speed).max(1.);
-        let roll_rect = self.fl.windows.rect(&windows::Win::PianoRoll);
-        let roll_focused = self.fl.windows.focused() == Some(&windows::Win::PianoRoll);
+        let roll_rect = self.fl.bottom_rect;
+        let roll_focused = self.active_pane() == Some(fl::Pane::PianoRoll);
         let raw_alt = input.modifiers.alt;
         self.fl.roll_alt_wheel = 0.;
         input.events.retain(|event| match *event {
@@ -637,7 +580,7 @@ impl Studio {
                 && !modifiers.command
                 && !modifiers.ctrl
                 && roll_focused
-                && roll_rect.is_some_and(|r| ptr.is_some_and(|p| r.contains(p))) =>
+                && ptr.is_some_and(|p| roll_rect.contains(p)) =>
             {
                 let scale = match unit {
                     eframe::egui::MouseWheelUnit::Point => 1.0,

@@ -1,0 +1,81 @@
+{
+  "name": "listen",
+  "description": "Hear the current Philoop mix as WAV audio. Call before any edits, then repeat the same request for original and current audio. Use absolute start and exclusive stop frames (default first 15s, next_start continues) OR windows for several excerpts. Each excerpt has JSON metadata then WAVs in the listed order. Stay inside each approved visit. Missing IDs return no audio. Never opens a sound device.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "visit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "1-based play order index, default 1."
+      },
+      "start": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "stop": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "windows": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "visit": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based play order index, default 1."
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stop": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "clip": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Audio clip ID to follow, or with event the MIDI clip that plays the note."
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "description": "With clip, the ID of a note in that MIDI clip to follow where the clip plays it."
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Score note ID to follow."
+            },
+            "before": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Frames before onset, default 0."
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Frames from onset."
+            }
+          }
+        },
+        "description": "Each item uses start and stop, or an audio clip, a score note or a MIDI clip and event ID with after and optional before to follow its onset across edits. Set visit per item. Up to 15s total, counting repeats."
+      },
+      "expected_token": {
+        "type": "string",
+        "description": "Reject changes since this workspace token."
+      }
+    }
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  }
+}

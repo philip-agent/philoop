@@ -2,6 +2,7 @@
 //! PCM and component state never pass through JSON or the filesystem.
 use super::*;
 use crate::batch::clap;
+use crate::plugin::PluginFormat;
 
 fn ordered(changes: Value, frames: usize, vst3: bool) -> Result<Vec<Change>> {
     let mut points: Vec<Change> = serde_json::from_value(changes)?;
@@ -13,8 +14,7 @@ fn ordered(changes: Value, frames: usize, vst3: bool) -> Result<Vec<Change>> {
         );
     }
     if vst3 {
-        // The adapter gets one normalized step per parameter and frame.
-        // Keep the last occurrence when two edits target the same step.
+        // One normalized step per parameter and frame; last occurrence wins ties.
         let mut steps = BTreeMap::new();
         for (frame, id, value) in points {
             steps.insert((frame, id), value);
@@ -28,43 +28,76 @@ fn ordered(changes: Value, frames: usize, vst3: bool) -> Result<Vec<Change>> {
 }
 
 pub fn process(
-    mut req: Value,
+    req: Value,
     pcm: &[f32],
     state: Option<&[u8]>,
 ) -> Result<(Vec<f32>, Option<Vec<u8>>)> {
+    let (data, _, saved) = process_with_events(req, pcm, state)?;
+    Ok((data, saved))
+}
+
+pub(super) fn process_with_events(
+    mut req: Value,
+    pcm: &[f32],
+    state: Option<&[u8]>,
+) -> Result<(Vec<f32>, usize, Option<Vec<u8>>)> {
     ensure!(req["op"] == "process", "unknown plugin operation");
     let channels = num(&req["channels"]);
     let frames = num(&req["frames"]);
-    ensure!(channels > 0 && frames > 0, "invalid plugin dimensions");
+    ensure!(frames > 0, "invalid plugin frame count");
     let rate = num(&req["rate"]);
-    ensure!(
-        channels.checked_mul(frames) == Some(pcm.len()),
-        "invalid plugin input dimensions"
-    );
-    let input = Signal {
-        channels,
-        frames,
-        data: pcm.to_vec(),
-    };
     ensure!(rate > 0, "invalid sample rate");
-    let events = req["changes"].take();
-    let path = module(&req)?;
-    let index = index(&req)?;
-    let vst3 = path.extension().unwrap().eq_ignore_ascii_case("vst3");
-    let changes = ordered(events, frames, vst3)?;
-    let (out, saved) = if vst3 {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            let adapter = Adapter::new(&req, &req["environment"])?;
-            adapter.render(path, index, &input, rate, &changes, state)?
-        }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        bail!("VST3 needs Windows x64 and the native VST3 adapter")
+    let input = if channels > 0 {
+        ensure!(
+            channels.checked_mul(frames) == Some(pcm.len()),
+            "invalid plugin input dimensions"
+        );
+        Some(Signal {
+            channels,
+            frames,
+            data: pcm.to_vec(),
+        })
     } else {
-        clap::render(path, index, &input, rate, changes, state)?
+        ensure!(
+            pcm.is_empty(),
+            "unexpected PCM input for 0-channel instrument"
+        );
+        None
+    };
+    let param_changes = req["changes"].take();
+    let raw_events = req["events"].take();
+    let (format, path) = module(&req)?;
+    let idx = index(&req)?;
+    let vst3 = format == PluginFormat::Vst3;
+    let changes = ordered(param_changes, frames, vst3)?;
+    let extra_events = midi_events(&raw_events, frames)?;
+    let time = crate::pact::Tempo::read(req.get("tempo"), req.get("meter"))?;
+    let (out, saved) = match format {
+        PluginFormat::Vst3 => render_vst3(
+            &path,
+            idx,
+            input.as_ref(),
+            frames,
+            rate,
+            &changes,
+            &extra_events,
+            state,
+            time,
+        )?,
+        PluginFormat::Clap => clap::render(
+            &path,
+            idx,
+            input.as_ref(),
+            frames,
+            rate,
+            changes,
+            extra_events,
+            state,
+            time,
+        )?,
     };
     out.check()?;
-    Ok((out.data, saved))
+    Ok((out.data, out.channels, saved))
 }
 
 #[cfg(test)]

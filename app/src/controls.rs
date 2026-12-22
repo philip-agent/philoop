@@ -1,5 +1,5 @@
-//! FL Studio's controls in Philoop's colors: knobs, lights, faders, step
-//! buttons, number displays, peak meters, the main menu and toggles. Each
+//! FL Studio's controls in Philoop's colors: knobs, lights, faders,
+//! number displays, peak meters, the main menu and toggles. Each
 //! draws in a rect under an id from the caller and reports what the
 //! musician did. A dragged value previews live, makes one edit when the
 //! button comes up, and Esc puts back its start, as Philoop's gestures do.
@@ -12,7 +12,7 @@ use std::ops::RangeInclusive;
 
 /// FL Studio's green, of lit lights and the selected fader.
 pub const GREEN: Color32 = rgb(0xa8e44a);
-/// FL Studio's orange, of PAT and toolbar options that are on.
+/// FL Studio's orange for active toolbar options.
 pub const ORANGE: Color32 = rgb(0xffc376);
 /// A meter over 0 dB.
 pub const RED: Color32 = rgb(0xff4b3e);
@@ -519,12 +519,6 @@ fn drive(
     live
 }
 
-/// FL Studio's volume display: "78%  -5.2 dB  0.55".
-pub fn fl_volume_text(gain: f64) -> String {
-    let pct = (philoop_music::mixer::fl_volume_norm(gain) * 100.).round();
-    format!("{pct:.0}%  {}  {gain:.2}", db(gain as f32))
-}
-
 /// FL Studio's stereo separation display: "50% separated", "original", "50% merged".
 pub fn sep_text(v: f64) -> String {
     let n = (v * 100.).round();
@@ -558,14 +552,11 @@ pub fn eq_hz_text(v: f64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KnobCurve {
     Linear,
-    /// FL Studio's `0..=100%` channel volume taper (`0.0..=1.0` gain, default 78% = -5.2 dB).
-    FlVolume,
     /// Logarithmic frequency across `EQ_MIN_HZ..=EQ_MAX_HZ`.
     LogHz,
 }
 
-/// FL Studio's knob, as the Channel rack's volume and pan and the Mixer's
-/// pan. Drag up or down, with Ctrl to go finer, or turn the wheel over
+/// The Mixer's pan knob. Drag up or down, with Ctrl to go finer, or turn the wheel over
 /// it. Alt+click, a middle click or a double click resets it. Its arc
 /// shows the value from the bottom left or, for a pan, from the top.
 pub struct Knob<'a> {
@@ -595,22 +586,6 @@ impl<'a> Knob<'a> {
             arc_pos: ARC,
             arc_neg: ARC,
             format: Box::new(percent_text),
-            enabled: true,
-            probe: None,
-        }
-    }
-    /// FL Studio's channel volume knob: `0..=100%` FL volume taper, default 78% (-5.2 dB).
-    pub fn fl_volume(name: &'a str, gain: f64) -> Self {
-        Self {
-            name,
-            value: gain,
-            range: 0.0..=1.0,
-            default: philoop_music::mixer::default_channel_volume(),
-            center: false,
-            curve: KnobCurve::FlVolume,
-            arc_pos: ARC,
-            arc_neg: ARC,
-            format: Box::new(fl_volume_text),
             enabled: true,
             probe: None,
         }
@@ -678,7 +653,6 @@ impl<'a> Knob<'a> {
         let (lo, hi) = (*self.range.start(), *self.range.end());
         match self.curve {
             KnobCurve::Linear => ((v - lo) / (hi - lo)).clamp(0., 1.),
-            KnobCurve::FlVolume => philoop_music::mixer::fl_volume_norm(v).clamp(0., 1.),
             KnobCurve::LogHz => philoop_music::mixer::EqBand::norm_from_hz(v),
         }
     }
@@ -702,14 +676,12 @@ impl<'a> Knob<'a> {
         let (lo, hi) = (*self.range.start(), *self.range.end());
         let to_norm = |v: f64| match curve {
             KnobCurve::Linear => ((v - lo) / (hi - lo)).clamp(0., 1.),
-            KnobCurve::FlVolume => philoop_music::mixer::fl_volume_norm(v).clamp(0., 1.),
             KnobCurve::LogHz => philoop_music::mixer::EqBand::norm_from_hz(v),
         };
         let from_norm = |t: f64| {
             let t = t.clamp(0., 1.);
             match curve {
                 KnobCurve::Linear => lo + t * (hi - lo),
-                KnobCurve::FlVolume => philoop_music::mixer::fl_volume_gain(t),
                 KnobCurve::LogHz => philoop_music::mixer::EqBand::hz_from_norm(t),
             }
         };
@@ -770,13 +742,9 @@ impl<'a> Knob<'a> {
     }
 }
 
-/// FL Studio's green light, as the mute switch of a channel or a mixer
-/// track, lit while it plays. A click toggles it. Ctrl+click or a right
-/// click asks to solo. Shift+click locks its mute state; Alt+click or
-/// Alt+right-click asks for Alt-solo (keeping upstream sources).
+/// The mute light toggles on a click and solos on a right click.
 pub struct Light<'a> {
     on: bool,
-    locked: bool,
     enabled: bool,
     probe: Option<&'a str>,
 }
@@ -787,23 +755,15 @@ pub struct Lit {
     pub response: Response,
     pub toggle: bool,
     pub solo: bool,
-    pub alt_solo: bool,
-    pub lock: bool,
 }
 
 impl<'a> Light<'a> {
     pub fn new(on: bool) -> Self {
         Self {
             on,
-            locked: false,
             enabled: true,
             probe: None,
         }
-    }
-    /// Marks the light as mute-locked (immune to solo-by-muting).
-    pub fn locked(mut self, locked: bool) -> Self {
-        self.locked = locked;
-        self
     }
     /// A disabled light is dimmed and takes no clicks.
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -823,18 +783,8 @@ impl<'a> Light<'a> {
         let response = ui.interact(r, id, sense);
         mark(ui, self.probe, r.center());
         let enabled = self.enabled && ui.is_enabled();
-        let (ctrl, shift, alt) = ui.input(|i| {
-            (
-                i.modifiers.ctrl || i.modifiers.command,
-                i.modifiers.shift,
-                i.modifiers.alt,
-            )
-        });
-        let lock = enabled && response.clicked() && shift && !ctrl && !alt;
-        let alt_solo = enabled && alt && (response.clicked() || response.secondary_clicked());
-        let toggle = enabled && response.clicked() && !ctrl && !shift && !alt;
-        let solo =
-            enabled && !alt && (response.secondary_clicked() || (response.clicked() && ctrl));
+        let toggle = enabled && response.clicked();
+        let solo = enabled && response.secondary_clicked();
         let p = ui.painter();
         let c = r.center();
         let radius = r.width().min(r.height()) / 2.;
@@ -859,9 +809,6 @@ impl<'a> Light<'a> {
             outline,
             Stroke::new(1_f32, fade(rim, enabled)),
         ));
-        if self.locked {
-            p.circle_stroke(c, radius - 0.5, Stroke::new(1.2_f32, fade(ORANGE, enabled)));
-        }
         if enabled && response.hovered() {
             p.circle_stroke(c, radius + 0.5, Stroke::new(1_f32, rgb(0x70747c)));
         }
@@ -869,8 +816,6 @@ impl<'a> Light<'a> {
             response,
             toggle,
             solo,
-            alt_solo,
-            lock,
         }
     }
 }
@@ -1025,174 +970,6 @@ impl<'a> Fader<'a> {
     }
 }
 
-/// One gesture on a row of steps: the steps it changed and whether they
-/// lit up or went out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StepEdit {
-    pub steps: Vec<usize>,
-    pub on: bool,
-}
-
-/// A row being painted with the first step's new state, from step `lo` to
-/// `hi`. Esc drops it until the button comes up.
-#[derive(Clone, Copy, Debug)]
-struct Paint {
-    on: bool,
-    lo: usize,
-    hi: usize,
-    dropped: bool,
-}
-
-/// FL Studio's step buttons for one channel: blocks of four, grey then
-/// red-grey, lit pale when on. A left click lights a step and a right
-/// click puts it out. A drag paints the first step's new state over every
-/// step the pointer crosses, as one edit when the button comes up, and
-/// Esc drops it.
-pub struct Steps<'a> {
-    count: usize,
-    probe: Option<&'a str>,
-}
-
-impl<'a> Steps<'a> {
-    pub fn new(count: usize) -> Self {
-        Self { count, probe: None }
-    }
-    /// Names each step for tests, as "step-0".
-    pub fn probe(mut self, key: &'a str) -> Self {
-        self.probe = Some(key);
-        self
-    }
-    /// Step `i`'s button in a row of `count` across `r`.
-    pub fn cell(r: Rect, count: usize, i: usize) -> Rect {
-        let w = r.width() / count.max(1) as f32;
-        let gap = (w * 0.16).clamp(1., 4.);
-        Rect::from_min_max(
-            pos2(r.left() + w * i as f32 + gap / 2., r.top()),
-            pos2(r.left() + w * (i + 1) as f32 - gap / 2., r.bottom()),
-        )
-    }
-    pub fn show(
-        self,
-        ui: &mut Ui,
-        id: Id,
-        r: Rect,
-        is_on: impl Fn(usize) -> bool,
-    ) -> Option<StepEdit> {
-        let n = self.count;
-        if n == 0 {
-            return None;
-        }
-        let response = ui.interact(r, id, Sense::CLICK | Sense::DRAG);
-        if cfg!(test) {
-            if let Some(key) = self.probe {
-                for i in 0..n {
-                    mark(
-                        ui,
-                        Some(&format!("{key}-{i}")),
-                        Self::cell(r, n, i).center(),
-                    );
-                }
-            }
-        }
-        let ctx = ui.ctx().clone();
-        let at = |x: f32| (((x - r.left()) / r.width() * n as f32).max(0.) as usize).min(n - 1);
-        let (x, left, right, left_down, right_down, esc) = ctx.input(|i| {
-            (
-                i.pointer.latest_pos().map(|p| p.x),
-                i.pointer.button_pressed(PointerButton::Primary),
-                i.pointer.button_pressed(PointerButton::Secondary),
-                i.pointer.button_down(PointerButton::Primary),
-                i.pointer.button_down(PointerButton::Secondary),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        let mut paint = ctx.data(|d| d.get_temp::<Paint>(id));
-        // A press and its release in one frame still counts.
-        let pressed = (response.is_pointer_button_down_on() && (left || right))
-            || response.clicked()
-            || response.secondary_clicked();
-        if let (None, true, Some(x)) = (paint, ui.is_enabled() && pressed, x) {
-            paint = Some(Paint {
-                on: left || response.clicked(),
-                lo: at(x),
-                hi: at(x),
-                dropped: false,
-            });
-        }
-        let mut edit = None;
-        if let Some(mut stroke) = paint {
-            stroke.dropped |= esc || !ui.is_enabled();
-            if let (Some(x), false) = (x, stroke.dropped) {
-                stroke.lo = stroke.lo.min(at(x));
-                stroke.hi = stroke.hi.max(at(x));
-            }
-            paint = if (stroke.on && left_down) || (!stroke.on && right_down) {
-                Some(stroke)
-            } else {
-                let steps: Vec<usize> = (stroke.lo..=stroke.hi)
-                    .filter(|&i| !stroke.dropped && is_on(i) != stroke.on)
-                    .collect();
-                if !steps.is_empty() {
-                    edit = Some(StepEdit {
-                        steps,
-                        on: stroke.on,
-                    });
-                }
-                None
-            };
-        }
-        ctx.data_mut(|d| match paint {
-            Some(stroke) => d.insert_temp(id, stroke),
-            None => d.remove::<Paint>(id),
-        });
-        let hover = response.hover_pos().map(|q| at(q.x));
-        let p = ui.painter();
-        for i in 0..n {
-            let lit = match paint {
-                Some(s) if !s.dropped && (s.lo..=s.hi).contains(&i) => s.on,
-                _ => is_on(i),
-            };
-            let (top, bottom) = match ((i / 4) % 2 == 1, lit) {
-                (false, false) => (rgb(0x62686c), rgb(0x4b5155)),
-                (true, false) => (rgb(0x726162), rgb(0x5b4a4b)),
-                (false, true) => (rgb(0xc8d6df), rgb(0x95a5af)),
-                (true, true) => (rgb(0xe8cdcd), rgb(0xb89b9c)),
-            };
-            let lift = if hover == Some(i) { 0.12 } else { 0. };
-            let b = Self::cell(r, n, i);
-            let outline = rounded(b, 2.5);
-            shade(
-                p,
-                &outline,
-                blend(top, WHITE, lift),
-                blend(bottom, WHITE, lift),
-            );
-            p.add(Shape::closed_line(
-                outline,
-                Stroke::new(1_f32, rgb(0x1c2124)),
-            ));
-            // The slot near the top of FL Studio's buttons.
-            let y = (b.top() + b.height() * 0.2).round();
-            let slot = Rect::from_min_max(
-                pos2(b.left() + b.width() * 0.22, y),
-                pos2(b.right() - b.width() * 0.22, y + 2.),
-            );
-            let (dark, shine) = if lit {
-                (rgb(0x7a8a94), rgb(0xe2eaef))
-            } else {
-                (rgb(0x2a3034), rgb(0x6c7276))
-            };
-            p.block(slot, 0, dark);
-            p.block(
-                Rect::from_min_size(slot.left_bottom(), vec2(slot.width(), 1.)),
-                0,
-                shine,
-            );
-        }
-        edit
-    }
-}
-
 /// A value being typed into a number display, and the text it started
 /// from.
 #[derive(Clone, Debug)]
@@ -1201,8 +978,7 @@ struct Typing {
     from: String,
 }
 
-/// FL Studio's number display, as the Channel rack's mixer track selector
-/// ("---" for Master) or the tempo ("140.000"). Drag up or down, with
+/// A number display for tempo and other values. Drag up or down, with
 /// Ctrl for fine steps, turn the wheel, or click its arrows to step once.
 /// A double click types a value: Enter keeps it and Esc cancels. A right
 /// click asks the caller for a menu.
@@ -1243,7 +1019,7 @@ impl<'a> Number<'a> {
         self.fine = fine;
         self
     }
-    /// The text for a value, as "---" for Master.
+    /// The text for a value.
     pub fn format(mut self, format: impl Fn(f64) -> String + 'a) -> Self {
         self.format = Box::new(format);
         self
@@ -1703,91 +1479,6 @@ impl<'a> MenuBar<'a> {
         }
         bar.store(&ctx, id);
         open
-    }
-}
-
-/// A half of the PAT/SONG switch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Half {
-    Pat,
-    Song,
-}
-
-/// What a click on the PAT/SONG switch asked for.
-#[derive(Clone, Debug)]
-pub struct Switched {
-    pub response: Response,
-    /// A left click: switch between pattern and song mode, as the L key
-    /// does.
-    pub switch: bool,
-    /// A right click on a half. FL Studio opens the Channel rack from PAT
-    /// and the Playlist from SONG.
-    pub open: Option<Half>,
-}
-
-/// FL Studio's PAT/SONG switch: PAT lit orange in pattern mode, SONG lit
-/// green in song mode.
-pub struct PatSong<'a> {
-    pat: bool,
-    probe: Option<&'a str>,
-}
-
-impl<'a> PatSong<'a> {
-    pub fn new(pat: bool) -> Self {
-        Self { pat, probe: None }
-    }
-    pub fn probe(mut self, key: &'a str) -> Self {
-        self.probe = Some(key);
-        self
-    }
-    pub fn show(self, ui: &mut Ui, id: Id, r: Rect) -> Switched {
-        let response = ui.interact(r, id, Sense::CLICK);
-        mark(ui, self.probe, r.center());
-        let on = ui.is_enabled();
-        let half = |q: Pos2| {
-            if q.y < r.center().y {
-                Half::Pat
-            } else {
-                Half::Song
-            }
-        };
-        let open = response
-            .interact_pointer_pos()
-            .map(half)
-            .filter(|_| on && response.secondary_clicked());
-        let switch = on && response.clicked();
-        let p = ui.painter();
-        let top = Rect::from_min_max(r.min, pos2(r.right(), r.center().y));
-        let bottom = Rect::from_min_max(pos2(r.left(), r.center().y), r.max);
-        p.block(r, 4, rgb(0x141518));
-        let (lit, a, b, ink) = if self.pat {
-            (top, rgb(0xffdc8f), rgb(0xffb45e), rgb(0x4d2a00))
-        } else {
-            (bottom, rgb(0xc2ef7c), rgb(0x7cc52e), rgb(0x1f3a05))
-        };
-        shade(p, &rounded(lit.shrink(2.), 3.), a, b);
-        for (half, label, pat) in [(top, "PAT", true), (bottom, "SONG", false)] {
-            let color = if pat == self.pat {
-                ink
-            } else if response.hovered() {
-                rgb(0xa7abb2)
-            } else {
-                rgb(0x6d7179)
-            };
-            p.text(
-                half.center(),
-                Align2::CENTER_CENTER,
-                label,
-                strong(11.),
-                color,
-            );
-        }
-        p.outline(r, 4, rgb(0x3a3c43));
-        Switched {
-            response,
-            switch,
-            open,
-        }
     }
 }
 

@@ -6,20 +6,10 @@ use super::*;
 use philoop::untitled;
 use std::path::Path;
 
+// Save As may deliberately reuse a vacant former name. Only an existing
+// destination can be a request to replace the verified original.
 fn same_path(saved: &Path, dest: &Path) -> bool {
-    if let Ok(canonical) = dest.canonicalize() {
-        return canonical == saved;
-    }
-    let Some(name) = dest.file_name() else {
-        return false;
-    };
-    let parent = match dest.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    parent
-        .canonicalize()
-        .is_ok_and(|dir| dir.join(name) == saved)
+    dest.canonicalize().is_ok_and(|path| path == saved)
 }
 
 impl Studio {
@@ -74,7 +64,7 @@ impl Studio {
     /// Before another song replaces a song with unsaved changes, ask whether
     /// to save it. Returns whether the request waits for that answer.
     pub(crate) fn ask_to_save(&mut self, cmd: &Value) -> bool {
-        if !matches!(cmd["op"].as_str(), Some("new" | "open" | "demo")) {
+        if !matches!(cmd["op"].as_str(), Some("new" | "open")) {
             return false;
         }
         if self.dirty() {

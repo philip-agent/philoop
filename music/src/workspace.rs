@@ -1,6 +1,7 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
+mod asset_lock;
 mod follow;
 mod help;
 pub use follow::Playback;
@@ -11,9 +12,12 @@ mod playback;
 pub(crate) mod reversal;
 pub use reversal::{advance_history, edit_history};
 mod revision;
+#[cfg(test)]
+mod saving;
 use layout::import;
-pub use layout::insert_channels;
+pub use layout::track_channels;
 use playback::listen;
+pub(crate) use playback::Wav;
 pub use playback::{render, write_stem};
 pub(crate) use revision::valid_hash;
 use revision::{check_files, view};
@@ -29,7 +33,7 @@ use philoop_engine::batch::project as graph;
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -50,18 +54,12 @@ fn root(path: &Path) -> Result<PathBuf> {
 /// Construct an editable proposal for preview or commit. Replay of recorded
 /// deltas uses apply directly to retain exactly the original digits.
 pub fn project_edits(score: &Value, edits: &[Value]) -> Result<Value> {
-    edited(score, edits, false)
+    apply_edits(score, edits)
 }
-/// Apply a verified proposal to complete data, including typed processor fields.
+/// Apply a verified proposal to complete data.
 pub fn apply_edits(score: &Value, edits: &[Value]) -> Result<Value> {
-    edited(score, edits, true)
-}
-fn edited(score: &Value, edits: &[Value], complete: bool) -> Result<Value> {
     let mut next = score.clone();
     apply(&mut next, edits)?;
-    if complete {
-        crate::program::normalize_score(&mut next)?;
-    }
     preserve_numbers(score, &mut next);
     Ok(next)
 }
@@ -79,7 +77,7 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
             .context("invalid edit path")?;
         // Playlist maps are optional until the first row. Materialize just
         // that collection, so the inverse removes it again on Undo. Never
-        // fabricate a missing instrument, placement or event for a field edit.
+        // fabricate a missing instrument, clip or event for a field edit.
         if score["playlist"].is_object() && e.get("value").is_some() {
             let kind = path[0].as_str().unwrap();
             if (path.len() == 2 || (path.len() == 3 && kind == "tracks" && path[1] == "backing"))
@@ -95,24 +93,21 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 let map = path[1].as_str().unwrap();
                 if matches!(
                     map,
-                    "channels"
-                        | "samplers"
-                        | "patterns"
-                        | "placements"
-                        | "tracks"
-                        | "markers"
-                        | "panels"
+                    "samplers" | "patterns" | "placements" | "markers" | "panels"
                 ) && score[kind].get(map).is_none()
                 {
                     score[kind][map] = json!({});
                 }
             }
         }
+        // Master is always there, but its row only once a field differs
+        // from its default. Writing any field a track row holds makes the
+        // row, and the score's checks refuse one Master cannot hold.
         if path.len() == 3
             && path[0] == "tracks"
             && path[1] == "backing"
             && e.get("value").is_some()
-            && crate::score::supported(e)
+            && crate::score::track_field(path[2].as_str().unwrap(), score["playlist"].is_object())
             && score["tracks"].is_object()
             && score["tracks"].get("backing").is_none()
         {
@@ -225,14 +220,7 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
         if before[kind].get(id).is_some() {
             continue;
         }
-        if matches!(kind, "instruments" | "effects") {
-            let node = &score.raw[kind][id];
-            ensure!(
-                crate::score::live_parameters(kind, node),
-                "Live controls require a processor or stock instrument with params. Use preview with edits."
-            );
-            before[kind][id] = json!({"op":node["op"],"params":node["params"]});
-        } else if let Some(row) = score.raw[kind].get(id) {
+        if let Some(row) = score.raw[kind].get(id) {
             before[kind][id] = row.clone();
         }
     }
@@ -272,11 +260,12 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 1 => true,
                 2 => {
                     !processor
-                        || (matches!(old[key]["op"].as_str(), Some("native" | "stock"))
-                            && old[key]["op"] == new[key]["op"]
+                        || (old[key]["op"] == "native"
+                            && new[key]["op"] == "native"
                             && old[key]["source"] == new[key]["source"])
-                        || (old[key]["op"] == "processor"
-                            && old[key]["identity"] == new[key]["identity"])
+                        || (old[key]["op"] == "pact"
+                            && new[key]["op"] == "pact"
+                            && old[key]["files"] == new[key]["files"])
                 }
                 _ if path[0] == "playlist" => true,
                 3 => processor && key == "params",
@@ -343,14 +332,44 @@ fn project_score(base: &Value, score: &Value) -> Result<Value> {
         arrange(&base["project"], score)
     }
 }
+struct Checkpoint {
+    view: Value,
+    pins: Value,
+    base: Value,
+    history: Option<[Vec<String>; 2]>,
+}
+
 fn read_base(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     store::retry_journal(|| read_checkpoint(path, shift, None))
 }
 
 fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Value, Value, Value)> {
+    let state = read_state(path, shift, actor, None)?;
+    Ok((state.view, state.pins, state.base))
+}
+
+/// Inspect the verified workspace and, for a Playlist song, the actor's
+/// undo/redo stacks in one SQLite read transaction so a concurrent writer
+/// cannot invalidate the history read.
+pub fn inspect_history(
+    path: &Path,
+    actor: Option<&str>,
+) -> Result<(Value, Option<[Vec<String>; 2]>)> {
+    let path = path.canonicalize()?;
+    let state = store::retry_journal(|| read_state(&path, 0, Some("agent"), Some(actor)))?;
+    Ok((state.view, state.history))
+}
+
+fn read_state(
+    path: &Path,
+    shift: i64,
+    actor: Option<&str>,
+    history_actor: Option<Option<&str>>,
+) -> Result<Checkpoint> {
     let mut db = admission::open(path, false)?;
     let tx = db.transaction()?;
-    let token = token(&tx)?;
+    let (id, last) = store::head(&tx)?;
+    let token = format!("{id}.{last}");
     let admission::Verified {
         origin: base,
         score,
@@ -359,6 +378,12 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
         end,
     } = admission::verify(&tx, shift)?;
     let actions = reversal::describe(&tx, &score, actor, shift)?;
+    let history = match history_actor {
+        Some(owner) if score.get("playlist").is_some() => {
+            Some(reversal::stacks(&tx, &id, last, owner)?)
+        }
+        _ => None,
+    };
     drop(tx);
     let root = root(path)?;
     check_files(&base["project"], &root, &pins)?;
@@ -368,13 +393,19 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
     } else {
         check_files(&p, &root, &pins)?
     };
+    revision::check_pact(&p, &root, &files)?;
     let mut v = view(p, files)?;
     v["token"] = json!(token);
     v["schema"] = json!(store::SCHEMA);
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
     reversal::availability(&mut v, actions);
-    Ok((v, pins, base))
+    Ok(Checkpoint {
+        view: v,
+        pins,
+        base,
+        history,
+    })
 }
 pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;
@@ -479,6 +510,50 @@ fn new_workspace(path: &Path, v: &Value, shared: bool) -> Result<Value> {
     Ok(read(path, 0)?.0)
 }
 
+/// All immutable input names, including inactive history retained for undo.
+pub fn retained_inputs(path: &Path) -> Result<Vec<String>> {
+    let mut db = admission::open(path, false)?;
+    let tx = db.transaction()?;
+    Ok(object(&evidence::pins(&tx)?)?.keys().cloned().collect())
+}
+
+/// Hold this guard from the first visible import through publication or
+/// rollback. Save As can adopt identical files, even for a different song.
+/// While holding it, only *try* the song reservation (see reserve below):
+/// an overwrite may already own that reservation and be waiting here.
+pub fn reserve_import(path: &Path) -> Result<std::fs::File> {
+    let dir = root(path)?;
+    let guard = asset_lock::acquire(&dir)?;
+    ensure!(root(path)? == dir, "Song folder changed. Try again.");
+    Ok(guard)
+}
+
+/// Serialize SQLite writers with replacement of the database at this name.
+/// Lock a stable sibling, never the inode that is about to be replaced.
+/// Leave it in place: unlinking after unlock can split Unix waiters across
+/// two inodes. Closing the handle (including process exit) releases the lock.
+pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".saving");
+    if let Ok(meta) = std::fs::symlink_metadata(&name) {
+        ensure!(
+            meta.is_file() && meta.len() == 0,
+            "Invalid song reservation file"
+        );
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE, no deletion
+    }
+    let file = options.open(name)?;
+    file.try_lock()
+        .context("Song is being saved. Try again or use Save As.")?;
+    Ok(file)
+}
+
 /// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
 /// relative files referenced by the snapshot into `dest`'s folder.
 ///
@@ -486,11 +561,41 @@ fn new_workspace(path: &Path, v: &Value, shared: bool) -> Result<Value> {
 /// When `overwrite` is false, refuses an occupied destination. When true,
 /// atomically replaces `dest`.
 pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) -> Result<Value> {
+    save_snapshot(src, dest, overwrite, shared, None).map(|(view, _)| view)
+}
+
+/// A desktop overwrite compares the complete database observed at Open or
+/// the previous Save. A score digest alone cannot identify divergent history.
+pub fn save_snapshot(
+    src: &Path,
+    dest: &Path,
+    overwrite: bool,
+    shared: bool,
+    observed: Option<&str>,
+) -> Result<(Value, String)> {
     let src = src.canonicalize()?;
     graph::editable(dest)?;
     let src_dir = root(&src)?;
     let dest_dir = root(dest)?;
-    if overwrite {
+    let check_destination = || -> Result<()> {
+        if let Some(expected) = observed {
+            ensure!(
+                philoop_engine::batch::sha(dest).is_ok_and(|digest| digest == expected),
+                "The saved song changed. Your working copy is intact. Use Save As."
+            );
+        }
+        Ok(())
+    };
+    check_destination()?;
+    let _reservation = if overwrite {
+        Some(reserve(dest)?)
+    } else {
+        None
+    };
+    let check_target = || -> Result<()> {
+        if !overwrite {
+            return vacant_workspace(dest);
+        }
         no_sidecars(dest)?;
         match std::fs::symlink_metadata(dest) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -506,9 +611,9 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
                 );
             }
         }
-    } else {
-        vacant_workspace(dest)?;
-    }
+        Ok(())
+    };
+    check_target()?;
 
     // Take a consistent point-in-time snapshot into a private temporary folder.
     let stage_dir = tempfile::tempdir()?;
@@ -519,16 +624,30 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
     }
 
     // Verify the snapshot and read every pinned asset it knows about.
-    let mut created_files: Vec<PathBuf> = vec![];
+    // Keep the folder guard outside the closure so rollback is protected too.
+    let mut assets = None;
+    let mut created_files = vec![];
     let mut created_dirs: Vec<PathBuf> = vec![];
-    let sync = (|| -> Result<Value> {
-        {
+    let sync = (|| -> Result<(Value, String)> {
+        let mut staged = {
             let mut snap_db = open_database(&snap, false)?;
             let tx = snap_db.transaction()?;
             admission::verify(&tx, 0)?;
             let pins = evidence::pins(&tx)?;
+            let pins = object(&pins)?;
+            // Keep the directory nonempty while waiting. A failed first
+            // save may otherwise remove it and split Unix directory locks.
+            let staged = staged_file(&dest_dir, shared)?;
+            // Take the song reservation first (for overwrite), then the folder.
+            // Even different song names can adopt each other's staged inputs.
+            if !pins.is_empty() {
+                assets = Some(asset_lock::acquire(&dest_dir)?);
+                ensure!(root(dest)? == dest_dir, "Song folder changed. Try again.");
+                check_target()?;
+                check_destination()?;
+            }
             if src_dir != dest_dir {
-                for (name, digest_val) in object(&pins)? {
+                for (name, digest_val) in pins {
                     let digest = digest_val.as_str().context("pin hash")?;
                     ensure!(
                         Path::new(name)
@@ -591,28 +710,43 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
                         "workspace input changed: {name}"
                     );
                     staged_asset.persist_noclobber(&to)?;
-                    created_files.push(to);
+                    created_files.push((to, name.clone(), digest.to_owned()));
                 }
             }
-        }
+            staged
+        };
 
-        let mut staged = staged_file(&dest_dir, shared)?;
+        #[cfg(test)]
+        saving::after_assets()?;
         std::io::copy(&mut std::fs::File::open(&snap)?, &mut staged)?;
         staged.flush()?;
         staged.as_file().sync_all()?;
         let verified = read(staged.path(), 0)?.0;
+        let stamp = philoop_engine::batch::sha(staged.path())?;
         if overwrite {
             no_sidecars(dest)?;
+            check_destination()?;
             staged.persist(dest)?;
         } else {
             vacant_workspace(dest)?;
             staged.persist_noclobber(dest)?;
         }
-        Ok(verified)
+        Ok((verified, stamp))
     })();
-    if let Err(e) = sync {
-        for file in created_files.into_iter().rev() {
-            let _ = std::fs::remove_file(file);
+    if let Err(mut e) = sync {
+        for (file, name, digest) in created_files.into_iter().rev() {
+            // A non-cooperating program may have replaced our copy.
+            if !(file.symlink_metadata().is_ok_and(|m| m.is_file())
+                && evidence::verify(None, &dest_dir, &name, &digest, &mut [0; 65536])
+                    .unwrap_or(false))
+            {
+                e = e.context(format!("Could not verify staged input {}", file.display()));
+            } else if let Err(err) = std::fs::remove_file(&file) {
+                e = e.context(format!(
+                    "Cannot remove staged input {}: {err}",
+                    file.display()
+                ));
+            }
         }
         for dir in created_dirs.into_iter().rev() {
             let _ = std::fs::remove_dir(dir);
@@ -641,6 +775,7 @@ fn save(
     // Detect a path replacement during preflight/render, even on a
     // retained asset. Re-read through the same immutable file pins.
     check_files(&v["project"], &root(path)?, &v["files"])?;
+    let _reservation = reserve(&path.canonicalize()?)?;
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");
@@ -749,8 +884,7 @@ fn save(
 
 fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
     let reversing = matches!(op, "preview_revert" | "revert");
-    let adoption = matches!(op, "check" | "adopt" | "adopt_direct");
-    if matches!(op, "adopt" | "revert") {
+    if op == "revert" {
         ensure!(
             valid_hash(&r["checked"]),
             "{op} requires checked from preview"
@@ -778,52 +912,21 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     }
     let (mut v, mut pins, base) = read_checkpoint(path, shift, r["actor"].as_str())?;
     exact(&v, r)?;
-    let mut admissions = vec![];
     let mut detached = Vec::new();
-    let mut candidates;
     let mut edits = vec![];
     let mut inverse = None;
     let mut added = json!({});
     let dir = root(path)?;
     if shift == 0 {
-        let mut built = BTreeMap::new();
         if reversing {
             ensure!(
                 object(r)?.keys().all(|k| matches!(
                     k.as_str(),
-                    "op" | "expected"
-                        | "target"
-                        | "actor"
-                        | "checked"
-                        | "authorized"
-                        | "playable"
-                        | "gesture"
+                    "op" | "expected" | "target" | "actor" | "checked" | "playable" | "gesture"
                 )),
                 "revert accepts only a receipt, not extra edits"
             );
             edits = reversal::load(path, r, &v["score"])?;
-        }
-        if adoption {
-            candidates = match r.get("candidates") {
-                Some(c) => c.as_array().context("expected candidates")?.clone(),
-                None => vec![r["candidate"].clone()],
-            };
-            ensure!(!candidates.is_empty(), "missing candidate");
-            for c in &mut candidates {
-                exact(&v, c)?;
-                crate::program::normalize_candidate(c)?;
-                let kind = string(c, "kind")?;
-                let id = string(c, "id")?;
-                crate::program::previous(&v, c, kind, id)?;
-                ensure!(
-                    matches!(kind, "instruments" | "effects")
-                        && c["node"]["op"] == "processor"
-                        && c["base"] == v["digest"]
-                        && built.insert((kind, id), &c["node"]).is_none(),
-                    "invalid candidate or changed base"
-                );
-                edits.push(json!({"path":[kind,id],"value":c["node"]}));
-            }
         }
         if let Some(list) = r.get("edits") {
             edits.extend_from_slice(list.as_array().context("edits must be a list")?);
@@ -836,31 +939,9 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         } else {
             apply_edits(&v["score"], &edits)?
         };
-        for ((kind, id), n) in &built {
-            // Unassigned candidates do not enter the song render, but still
-            // require explicit authorization and valid module initialization.
-            crate::program::verify(n, kind)?;
-            registry.check(n)?;
-            admissions.push(*n);
-            ensure!(&raw[*kind][*id] == *n, "edits replaced candidate");
-        }
-        for kind in ["instruments", "effects"] {
-            for (id, n) in rows(&raw, kind)? {
-                if !reversing && n["op"] == "processor" && !built.contains_key(&(kind, id.as_str()))
-                {
-                    let old = &v["score"][kind][id];
-                    ensure!(
-                        old["identity"] == n["identity"]
-                            && old["voices"] == n["voices"]
-                            && old["release"] == n["release"],
-                        "use build/adopt for a new processor"
-                    );
-                }
-            }
-        }
         ensure!(
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
-            "Keep the Playlist. Remove individual placements or patterns instead."
+            "Keep the Playlist. Remove individual clips or tracks instead."
         );
         // A bypassed patch can still be compiled before accepting its source.
         if raw.get("playlist").is_some() {
@@ -895,13 +976,13 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             }
         }
         let files = check_files(&p, &dir, &pins)?;
+        revision::check_pact(&p, &dir, &files)?;
+        if !reversing {
+            revision::check_pact_edits(&v["score"], &raw, &dir, &files)?;
+        }
         let mut next = view(p, files)?;
         edits = difference(&v["score"], &next["score"]);
-        if adoption
-            || reversing
-            || raw.get("playlist").is_some()
-            || reversal::controls(&edits, &raw)
-        {
+        if reversing || raw.get("playlist").is_some() || reversal::controls(&edits, &raw) {
             inverse = Some(difference(&next["score"], &v["score"]));
         }
         for k in ["token", "schema", "can_undo", "can_redo"] {
@@ -918,20 +999,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     if let Some(checked) = r.get("checked") {
         ensure!(checked == &v["digest"], "checked proposal changed");
     }
-    if op == "revert" {
-        for kind in ["instruments", "effects"] {
-            for (_, node) in rows(&v["score"], kind)? {
-                if node["op"] == "processor" {
-                    registry.check(node)?;
-                    admissions.push(node);
-                }
-            }
-        }
-    }
-    for node in admissions {
-        crate::program::restore(node)?;
-    }
-    let audition = adoption || op == "revert" || r["playable"] == true;
+    let audition = op == "revert" || r["playable"] == true;
     let prepare = r["prepare"] == true;
     let score = layout::checked(&v, &dir)?;
     for id in detached {
@@ -955,9 +1023,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             |_, _| Ok(()),
         )?;
     }
-    if op == "check" {
-        return Ok(v);
-    }
     save(path, r, &v, &edits, &added, shift, inverse.as_deref())
 }
 /// JSON API shared by the headless agent command and Rust hosts.
@@ -965,11 +1030,8 @@ pub fn project(path: &Path, request: Value) -> Result<Value> {
     project_with_registry(path, request, Registry::default())
 }
 
-pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> Result<Value> {
+pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Result<Value> {
     let op = string(&r, "op")?;
-    for id in names(&r, "authorized")? {
-        registry.authorize(id);
-    }
     if let Some(out) = r["out"].as_str() {
         graph::editable(Path::new(out))?;
     }
@@ -981,22 +1043,15 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         "describe" => {
             return Ok(
                 json!({"workspace_schema":store::SCHEMA,"graph_format":"philoop.graph/1","operations":[
-                    "create","inspect","listen","route","changes","recover","edit","undo","redo","source","draft",
-                    "digest","build","check","adopt","adopt_direct","preview_revert","revert",
+                    "create","inspect","listen","route","changes","recover","edit","undo","redo","preview_revert","revert",
                     "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","token"],
-                    "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
-                        "abi":1,"typed_python":"PHILOOP_PYTHON_COMPILER","approval":"authorized_digest",
-                        "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
-                    "starter":{"op":"native","version":crate::starter::VERSION,
-                        "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
-                        "sha256":&*crate::starter::DIGEST},
-                    "transport":{"context":["play","seek"],"requires":["epoch","version"],"history":"refresh at discontinuity"},
-                    "modes":["--session","--follow","--pcm"],
+                    "receipt":["preview_revert","revert"],
+                    "transport":{"jump":["play","seek"],"requires":["epoch"],"start":"at once, like a DAW: effects start fresh and instruments strike the notes that sound there","jump_history":"a playing mix rings on, as at the loop point"},
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"]},
-                    "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
-                    "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
+                    "score_example":{"tracks":{"lead":{"instruments":["loop"]}},"instruments":{"loop":{"op":"sample","files":{"audio":"loop.wav"},"params":{"gain":1}}}},
+                    "cas":"expected","edit":{"path":["instruments","loop","params","gain"],"value":0.5},"manual_block":128}),
             )
         }
         "calibrate"
@@ -1033,7 +1088,6 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         }
         "mix_graph" => return mix_graph(&r["controls"]),
         "token" => return history_request(&path.canonicalize()?, &r),
-        "digest" => return crate::program::source_digest(&r),
         "route" => {
             let clock = crate::time::Clock::new(
                 r["rate"].as_u64().context("rate")?.try_into()?,
@@ -1065,9 +1119,11 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             )?))
         }
         "arrange" => {
-            let mut score = r["score"].clone();
-            crate::program::normalize_score(&mut score)?;
-            return arrange(&crate::program::editable_graph(&r["project"])?, &score);
+            ensure!(
+                r["project"]["metadata"].get("philoop").is_none(),
+                "open the sealed revision first"
+            );
+            return arrange(&r["project"], &r["score"]);
         }
         "create" => {
             // The song grows and shrinks with its content. There is no length to set.
@@ -1077,7 +1133,11 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             );
             // Without a project the song starts from one frame of silence.
             let p = if r.get("project").is_some() && r.get("score") == Some(&Value::Null) {
-                let base = crate::program::editable_graph(&r["project"])?;
+                let base = r["project"].clone();
+                ensure!(
+                    base["metadata"].get("philoop").is_none(),
+                    "open the sealed revision first"
+                );
                 ensure!(
                     base["metadata"].get("arrangement").is_none(),
                     "project already has an arrangement"
@@ -1095,6 +1155,10 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                         }}}
                     })
                 });
+                ensure!(
+                    base["metadata"].get("philoop").is_none(),
+                    "open the sealed revision first"
+                );
                 let mut score = r
                     .get("score")
                     .or_else(|| base["metadata"]["arrangement"].get("score"))
@@ -1103,11 +1167,11 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                 if object(&score)?.is_empty() {
                     score = json!({"tracks":{},"instruments":{},"effects":{},"notes":{},"regions":{},"takes":{},"clips":{}});
                 }
-                crate::program::normalize_score(&mut score)?;
-                arrange(&crate::program::editable_graph(&base)?, &score)?
+                arrange(&base, &score)?
             };
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
+            revision::check_pact(&p, &dir, &files)?;
             let v = view(p, files)?;
             layout::checked(&v, &dir)?;
             if r["playable"] == true {
@@ -1146,10 +1210,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             return Ok(result);
         }
     }
-    if matches!(
-        op,
-        "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
-    ) {
+    if matches!(op, "edit" | "undo" | "redo" | "preview_revert" | "revert") {
         return change(&path, &r, registry, op);
     }
     if matches!(op, "changes" | "recover") {
@@ -1166,9 +1227,6 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
     exact(&v, &r)?;
     match op {
         "inspect" => Ok(v),
-        "source" => crate::program::source(&v, &r, &root(&path)?),
-        "draft" => crate::program::draft(&v, &r),
-        "build" => crate::program::build(&v, &r),
         "listen" => {
             let start = r["start"].as_u64().context("start")?;
             let stop = r["stop"].as_u64().context("stop")?;

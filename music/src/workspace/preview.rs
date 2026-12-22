@@ -57,18 +57,35 @@ fn signature(v: &Value) -> Result<String> {
     digest(&json!([p, v["files"]]))
 }
 
-/// Mix a bank of pre-fader stems as the song does: each insert's stem at
-/// its fader, summed pairwise. Like FL Studio's Master, `backing` adds its
-/// own stem to that sum and its fader scales the whole mix.
+/// Mix a bank of pre-fader stems as a song without buses or sends does:
+/// each track's stem at its fader, summed pairwise. Like FL Studio's
+/// Master, `backing` adds its own stem to that sum and its fader scales the
+/// whole mix.
 pub fn mix_graph(controls: &Value) -> Result<Value> {
+    mix_graph_with(controls, crate::mixer::PanLaw::Triangular)
+}
+
+fn score_pan_law(score: &Value) -> crate::mixer::PanLaw {
+    if score.get("playlist").is_some() {
+        score["playlist"]
+            .get("pan_law")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or(crate::mixer::PanLaw::Circular)
+    } else {
+        crate::mixer::PanLaw::Triangular
+    }
+}
+
+fn mix_graph_with(controls: &Value, pan_law: crate::mixer::PanLaw) -> Result<Value> {
     let c: BTreeMap<_, _> = object(controls)?.iter().collect();
     ensure!(
         !c.is_empty() && c.len() <= 128,
         "expected 1..128 stereo stems"
     );
-    let score = Score::load(
+    let mut score = Score::load(
         json!({"score":{"tracks":controls},"rate":48000,"frames":1,"layout":{"tracks":{}},"output":"score/mix"}),
     )?;
+    score.pan_law = pan_law;
     let mut nodes = json!({});
     let mut outputs = vec![];
     for channel in 0..2 {
@@ -136,7 +153,7 @@ fn native(
 ) -> Result<Vec<[f32; 2]>> {
     let stem = route(v, target)?;
     let mut result = vec![];
-    listen_route(path, v, registry, stop, stem, |at, block| {
+    listen_route(path, v, registry, stop, stem, false, |at, block| {
         result
             .extend_from_slice(&block[start.saturating_sub(at).min(block.len() as u64) as usize..]);
         Ok(())
@@ -169,7 +186,7 @@ pub(super) fn route<'a>(v: &Value, target: &'a str) -> Result<Option<(&'a str, b
 }
 
 // Stage exact bytes to close the interval between revision verification and
-// the independent Batch engine reading a file. Never run a project-chosen helper.
+// the independent Batch engine reading a file.
 fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let base = root(path)?;
@@ -184,10 +201,9 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
         )?;
         ensure!(*hash == philoop_engine::batch::sha(&to)?, "changed input");
     }
-    let binary = Path::new(string(r, "engine")?).canonicalize()?;
-    let mut job = json!({"authorize":digest(&v["project"])?,"action":"host_render","project":v["project"],"root":dir.path(),
-        "standalone":false,"_host":{"binary":binary,"patch_binary":binary},
-        "environment":{"worker_sha256":philoop_engine::batch::sha(&binary)?}});
+    let exe = philoop_engine::batch::sha(&std::env::current_exe()?)?;
+    let mut job = json!({"action":"host_render","project":v["project"],"root":dir.path(),
+        "environment":{"runtime":exe,"mix":{"backend":"rust"}}});
     for k in ["store", "base", "fresh", "targets", "retain"] {
         if let Some(x) = r.get(k) {
             job[k] = x.clone();
@@ -217,6 +233,46 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
     )
 }
 
+/// Keep only the nodes reachable from the requested targets, rejecting
+/// native session-only processors.
+fn playable_graph(project: &Value, request: &Value) -> Result<Value> {
+    let mut roots = if request.get("targets").is_some() {
+        crate::arrange::names(request, "targets")?.collect::<Vec<_>>()
+    } else {
+        vec![project["output"].as_str().context("output")?]
+    };
+    let first = *roots.first().context("expected at least one target")?;
+    let mut reachable = std::collections::BTreeSet::new();
+    let nodes = object(&project["nodes"])?;
+    while let Some(name) = roots.pop() {
+        if reachable.insert(name) {
+            let node = nodes
+                .get(name)
+                .with_context(|| format!("unknown target {name}"))?;
+            roots.extend(philoop_engine::batch::project::parents(node));
+        }
+    }
+    let mut result = project.clone();
+    result["nodes"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|id, _| reachable.contains(id.as_str()));
+    if !reachable.contains(project["output"].as_str().context("output")?) {
+        result["output"] = json!(first);
+    }
+    for name in reachable {
+        ensure!(
+            nodes[name]["op"] != "native",
+            "{name} requires the native session"
+        );
+    }
+    // An independent playback graph is not itself an editable revision.
+    if let Some(meta) = result["metadata"].as_object_mut() {
+        meta.remove("arrangement");
+    }
+    Ok(result)
+}
+
 pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Value> {
     let path = &path.canonicalize()?;
     let mut v = read(path, 0)?.0;
@@ -224,23 +280,26 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
     if let Some(edits) = r.get("edits") {
         let score = apply_edits(&v["score"], edits.as_array().context("edits")?)?;
         let p = project_score(&v, &score)?;
-        let files = check_files(&p, &root(path)?, &v["files"])?;
+        let dir = root(path)?;
+        let files = check_files(&p, &dir, &v["files"])?;
+        super::revision::check_pact_edits(&v["score"], &score, &dir, &files)?;
         v = view(p, files)?;
     }
     let op = string(r, "op")?;
-    if r.get("engine").is_some() || op == "play_graph" {
+    let batch = r.get("store").is_some();
+    if batch || op == "play_graph" {
         ensure!(
             matches!(op, "render" | "preview" | "play_graph"),
-            "engine is for Batch preview/render only"
+            "store is for Batch preview/render only"
         );
-        let graph = crate::program::stages(&v["project"], &registry, r)?;
+        let graph = playable_graph(&v["project"], r)?;
         if op == "play_graph" {
-            return Ok(json!({"authorize":digest(&graph)?,"project":graph}));
+            return Ok(json!({"project":graph}));
         }
         v["project"] = graph;
     }
     if op == "render" {
-        if r.get("engine").is_some() {
+        if batch {
             ensure!(
                 ["start", "stop", "region"]
                     .iter()
@@ -278,7 +337,9 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         );
         if op == "mix_sync" {
             let c = tracks(&v)?;
-            return Ok(json!({"controls":c,"graph":mix_graph(&c)?}));
+            return Ok(
+                json!({"controls":c,"graph":mix_graph_with(&c, score_pan_law(&v["score"]))?}),
+            );
         }
         let start = bank["start"].as_u64().context("bank start")?;
         let stop = bank["stop"].as_u64().context("bank stop")?;
@@ -306,8 +367,13 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 .is_none_or(Vec::is_empty),
             "Master's effects act on the whole mix. Use preview or export instead of a bank."
         );
+        // Each stem plays straight into Master's sum.
+        ensure!(
+            !crate::mixer::routed(&v["score"]),
+            "Buses and sends mix tracks into each other. Use preview or export instead of a bank."
+        );
         let c = tracks(&v)?;
-        let graph = mix_graph(&c)?;
+        let graph = mix_graph_with(&c, score_pan_law(&v["score"]))?;
         let out = Path::new(string(r, "out")?);
         let mut file = NamedTempFile::new_in(root(out)?)?;
         let channels = object(&c)?.len() * 2;
@@ -339,6 +405,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 registry.clone(),
                 b,
                 Some((id, true)),
+                true,
                 |at, block| {
                     let skip = a.saturating_sub(at).min(block.len() as u64) as usize;
                     for sample in block[skip..].iter().flatten() {
@@ -380,7 +447,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         );
     }
     ensure!(b - a <= 1_000_000, "preview limit 1000000 frames");
-    if r.get("engine").is_some() {
+    if batch {
         return offline(path, &v, r, Some([a, b]));
     }
     let default = json!([v["project"]["output"]]);

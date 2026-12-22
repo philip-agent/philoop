@@ -9,35 +9,32 @@ pub mod listening;
 pub mod midi;
 pub mod mixer;
 pub mod playlist;
-pub mod starter;
 pub mod takes;
 pub use alignment::calibrate;
 pub use listening::{analyze, compare_phrases};
 pub use midi::{export_midi, import_midi, import_midi_track, import_notes, note_events, read_midi};
 pub use takes::{capture, passes, punch};
-mod program;
 mod workspace;
 pub use arrange::{arrange, beat_frame, span};
 pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
-    advance_history, apply_edits, difference, edit_history, insert_channels, mix_graph, project,
-    project_edits, project_with_registry, render, save_workspace, vacant_workspace, write_stem,
-    Playback,
+    advance_history, apply_edits, difference, edit_history, inspect_history, mix_graph, project,
+    project_edits, project_with_registry, render, reserve_import, retained_inputs, save_snapshot,
+    save_workspace, track_channels, vacant_workspace, write_stem, Playback,
 };
 mod audio;
 mod evidence;
 mod meter;
 mod rides;
 mod score;
-mod stock;
 mod store;
 mod time;
 
 use anyhow::{bail, ensure, Context, Result};
 use audio::Audio;
 pub use audio::{Levels, Processor, Registry};
-pub use philoop_engine::session::{Delay, Effect, Output, Stop, Timing, Voice};
+pub use philoop_engine::session::{Delay, Effect, Output, Stop, Superseded, Timing, Voice};
 use score::{Keys, Score};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -61,14 +58,6 @@ struct Preview {
     inverse: Vec<Value>,
     edits: Vec<Value>,
 }
-/// FL Studio's pattern mode. The prepared audio plays the song holding
-/// only this pattern, which loops through the normal mixer.
-struct Loop {
-    pattern: String,
-    score: Score,
-    span: [u64; 2],
-}
-
 pub struct Session {
     score: Score,
     root: PathBuf,
@@ -81,7 +70,6 @@ pub struct Session {
     version: u64,
     saved: u64,
     audio: Option<Audio>,
-    looped: Option<Loop>,
     stop: Stop,
     blocked: bool,
 }
@@ -96,7 +84,7 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Verify the workspace and all active inputs without running any processor or compiler.
+    /// Verify inputs, including sandboxed PACT descriptors, without initializing DSP.
     pub fn open_native(path: &Path, actor: &str, stop: Stop) -> Result<Self> {
         let path = std::path::absolute(path)?;
         let (store, data, history) = Store::open(&path, actor)?;
@@ -116,7 +104,6 @@ impl Session {
             version: 1,
             saved: 1,
             audio: None,
-            looped: None,
             stop,
             blocked: false,
         })
@@ -143,7 +130,11 @@ impl Session {
     }
     pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
         ensure!(!self.prepared(), "session already prepared");
-        // Release any reference-only sink before opening the song output.
+        // Like a DAW, an open output stays open. The song goes in place of a
+        // dry reference.
+        if let Some(audio) = self.audio.as_mut().filter(|a| a.plays(block, output)) {
+            return audio.install(&self.score, registry, self.version);
+        }
         self.release();
         self.audio = Some(Audio::prepare(
             &self.score,
@@ -156,65 +147,30 @@ impl Session {
         )?);
         Ok(())
     }
-    /// Prepare FL Studio's pattern mode. Play then loops one pattern on its
-    /// own through the normal mixer: its channels, their inserts and Master,
-    /// with every mute and solo as it is. No audio clip, raw note or backing
-    /// plays. Edits to the song reach the loop as they arrive.
-    pub fn prepare_pattern(
-        &mut self,
-        pattern: &str,
-        block: usize,
-        output: Output,
-        registry: Registry,
-    ) -> Result<()> {
-        ensure!(!self.prepared(), "session already prepared");
-        let (score, span) = self.score.pattern_loop(pattern)?;
-        self.release();
-        self.audio = Some(Audio::prepare(
-            &score,
-            &self.root,
-            block,
-            output,
-            registry,
-            self.stop.clone(),
-            self.version,
-        )?);
-        self.looped = Some(Loop {
-            pattern: pattern.into(),
-            score,
-            span,
-        });
-        Ok(())
-    }
-    /// The pattern that pattern mode is prepared to loop, if any.
-    pub fn looping(&self) -> Option<&str> {
-        self.looped.as_ref().map(|l| l.pattern.as_str())
-    }
-    /// Let go of prepared playback, so the song or another pattern can be
-    /// prepared. Stop it first.
+    /// Let go of prepared playback and close the output, so it can be
+    /// prepared again. Stop it first.
     pub fn release(&mut self) {
         self.audio = None;
-        self.looped = None;
     }
-    /// Keep prepared playback in step with the song. In pattern mode the
-    /// audio holds only the looped pattern, so it follows that instead.
+    /// Let go of the prepared song but keep the output open, as a DAW does,
+    /// so the next Play needn't open it again. Stop it first.
+    pub fn rest(&mut self) {
+        if let Some(audio) = &mut self.audio {
+            if audio.clear(self.version).is_err() {
+                self.audio = None;
+            }
+        }
+    }
+    /// Keep prepared playback in step with the song. Like FL Studio,
+    /// playback goes on through any change: one the running graph cannot
+    /// take builds the graph again.
     fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
-        let Some(audio) = self.audio.as_mut() else {
+        let Some(audio) = self.audio.as_mut().filter(|a| a.prepared()) else {
             return Ok(());
         };
-        let Some(looped) = self.looped.as_mut() else {
-            return audio.update(&self.score, keys, solo_changed, version);
-        };
-        let (next, span) = self.score.pattern_loop(&looped.pattern)?;
-        let keys = looped
-            .score
-            .event_changes(&next)
-            .filter(|keys| audio.fits(&next, keys))
-            .context("The pattern's sound changed. Press Space to hear it again.")?;
-        audio.update(&next, &keys, false, version)?;
-        looped.score = next;
-        looped.span = span;
-        Ok(())
+        audio
+            .update(&self.score, keys, solo_changed, version)
+            .or_else(|_| audio.rebuild(&self.score, version))
     }
     fn audio(&mut self) -> Result<&mut Audio> {
         self.audio.as_mut().context("prepare playback first")
@@ -243,21 +199,23 @@ impl Session {
             duration,
         )
     }
-    /// Hear one note through its channel in place of the route, as a Piano
-    /// Roll plays a key or note you click. Call `prepare_audition` or
-    /// `prepare` first. Only that instrument or sample loads. The channel's
-    /// volume and pan and the faders of its insert and Master apply, but no
-    /// effects. A Sampler plays its sample repitched from C5. `note.tick`
-    /// places an instrument's note in the song, which sets its length in
-    /// frames. False means an empty Sampler, which is silent.
+    /// Hear one note on an instrument track in place of the route, as a
+    /// Piano roll plays a key or note you click. Call `prepare_audition` or
+    /// `prepare` first. Only that instrument or sample loads. The faders of
+    /// the track, the buses its output passes and Master apply, but no
+    /// effects or sends. A Sampler plays its sample repitched from C5.
+    /// `note.tick` places an instrument's note in the song, which sets its
+    /// length in frames. False means an empty Sampler or an instrument that
+    /// plays no notes, which are silent.
     pub fn audition_note(
         &mut self,
         epoch: u64,
+        track: &str,
         note: &playlist::Note,
         registry: &Registry,
     ) -> Result<bool> {
         let audio = self.audio.as_mut().context("prepare_audition first")?;
-        audio.note(epoch, &self.score, registry, note)
+        audio.note(epoch, &self.score, registry, track, note)
     }
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.score.span(v)
@@ -285,21 +243,19 @@ impl Session {
         state["score"] = self.score.authored();
         state
     }
-    /// The loudest sample on each side that each mixer insert and Channel
-    /// rack channel played since the last call, as linear gain: FL Studio's
-    /// Mixer meters and channel lights. Master is `backing`. Every insert
-    /// and channel of the song has a key, even before playback. Stopped,
-    /// all read zero at once. Poll it each frame while playing and hold the
-    /// peaks on screen. Device output reports what the device has played.
+    /// The loudest sample on each side that each track played after its
+    /// fader since the last call, as linear gain: the meters on the track
+    /// headers and Mixer strips. Master is `backing`. Every track of the
+    /// song has a key, even before playback. Stopped, all read zero at once.
+    /// Poll it each frame while playing and hold the peaks on screen. Device
+    /// output reports what the device has played.
     pub fn levels(&mut self) -> Levels {
-        let zero = |id: &str| (id.to_owned(), [0.; 2]);
-        let channels = self.score.raw["playlist"]["channels"].as_object();
         let mut levels = Levels {
-            inserts: self.score.track_ids().into_iter().map(zero).collect(),
-            channels: channels
+            tracks: self
+                .score
+                .track_ids()
                 .into_iter()
-                .flatten()
-                .map(|(id, _)| zero(id))
+                .map(|id| (id.to_owned(), [0.; 2]))
                 .collect(),
         };
         if let Some(audio) = self.audio.as_mut() {
@@ -308,14 +264,9 @@ impl Session {
             // begins from silence.
             let heard = audio.levels();
             if state.playing && state.epoch == self.stop.epoch() {
-                for (all, measured) in [
-                    (&mut levels.inserts, heard.inserts),
-                    (&mut levels.channels, heard.channels),
-                ] {
-                    for (id, peak) in measured {
-                        if let Some(level) = all.get_mut(&id) {
-                            *level = peak;
-                        }
+                for (id, peak) in heard.tracks {
+                    if let Some(level) = levels.tracks.get_mut(&id) {
+                        *level = peak;
                     }
                 }
             }
@@ -360,7 +311,10 @@ impl Session {
         let epoch = cmd["epoch"]
             .as_u64()
             .context("capture stop epoch before queuing transport")?;
-        ensure!(epoch == self.stop.epoch(), "stale transport request");
+        ensure!(
+            epoch == self.stop.epoch(),
+            Superseded("stale transport request")
+        );
         if op == "repeat" {
             let repeat = cmd["repeat"].as_bool().context("repeat flag")?;
             let a = self.audio()?;
@@ -370,11 +324,8 @@ impl Session {
         }
         let horizon = self.score.horizon();
         // Without a selection, Play covers the whole song and the silence
-        // after it. A seek keeps the current route. Pattern mode plays its
-        // clip from the start instead.
-        let song = cmd.get("visits").is_none()
-            && self.looped.is_none()
-            && (op == "play" || self.audio()?.song);
+        // after it. A seek keeps the current route.
+        let song = cmd.get("visits").is_none() && (op == "play" || self.audio()?.song);
         let visits = if let Some(v) = cmd.get("visits") {
             let list = v.as_array().context("expected visits")?;
             ensure!((1..=65536).contains(&list.len()), "invalid visit count");
@@ -385,8 +336,6 @@ impl Session {
                 .collect::<Result<Vec<_>>>()?
         } else if song {
             vec![[0, horizon]]
-        } else if let Some(looped) = self.looped.as_ref().filter(|_| op == "play") {
-            vec![looped.span]
         } else {
             self.audio()?.visits.clone()
         };
@@ -397,29 +346,11 @@ impl Session {
         let frame = cmd
             .get("frame")
             .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
-        // Effects warm up from frame zero. Like other DAWs, start them cold
-        // far into a long song, and after the last echo of the song has faded.
-        let rate = u64::from(self.score.rate);
-        let warm = frame <= philoop_engine::session::WARM_SECONDS * rate
-            && visits
-                .iter()
-                .all(|v| v[0] <= philoop_engine::session::WARM_SECONDS * rate)
-            && !(song && frame >= self.score.frames + length::MAX_TAIL_SECONDS * rate);
-        let context = warm
-            && cmd
-                .get("context")
-                .map_or(Ok(false), |v| v.as_bool().context("context flag"))?;
-        let stop = self.stop.clone();
-        let guard = if context {
-            ensure!(cmd["version"] == self.version, "stale selection version");
-            ensure!(
-                cmd.get("expected").is_none_or(|v| v == &self.store.token()),
-                "stale selection token"
-            );
-            Some(self.store.priming(stop.clone(), epoch)?)
-        } else {
-            None
-        };
+        // Like a DAW, Play starts at once wherever it is. A jump moves a
+        // playing mix there, as at the loop point.
+        let jump = cmd
+            .get("jump")
+            .map_or(Ok(false), |v| v.as_bool().context("jump flag"))?;
         let end = self.score.frames;
         let a = self.audio()?;
         let repeat = cmd
@@ -427,19 +358,18 @@ impl Session {
             .map_or(Ok(op == "seek" && a.repeat), |v| {
                 v.as_bool().context("repeat")
             })?;
-        if song {
+        if jump && song {
             a.engine
-                .play_song_from(epoch, [end, horizon], repeat, frame, context)?;
-        } else if context {
+                .jump_song_from(epoch, [end, horizon], repeat, frame)?;
+        } else if jump {
             a.engine
-                .play_context_from(epoch, visits.clone(), repeat, visit, frame)?;
+                .jump_from(epoch, visits.clone(), repeat, visit, frame)?;
+        } else if song {
+            a.engine
+                .play_song_from(epoch, [end, horizon], repeat, frame)?;
         } else {
             a.engine
                 .play_from(epoch, visits.clone(), repeat, visit, frame)?;
-        }
-        if context {
-            drop(guard);
-            ensure!(stop.epoch() == epoch, "selection cancelled");
         }
         a.visits = visits;
         a.repeat = repeat;
@@ -551,7 +481,7 @@ impl Session {
         };
         let durable = matches!(op, "commit" | "undo" | "redo");
         ensure!(!durable || self.pending.len() < 128, "save queue full");
-        let was_solo = self.score.solos > 0;
+        let was_silenced = self.score.silenced.clone();
         let frames = self.score.frames;
         let mut keys = Keys::new();
         let mut diff = self
@@ -606,13 +536,14 @@ impl Session {
         if same {
             keys.clear()
         }
-        if let Err(e) = self.follow(&keys, was_solo != (self.score.solos > 0), self.version + 1) {
-            if op == "cancel" || self.looped.is_some() {
+        let solo_changed = was_silenced != self.score.silenced;
+        if let Err(e) = self.follow(&keys, solo_changed, self.version + 1) {
+            if op == "cancel" {
                 // Cancelling must always discard the draft, even if a
-                // newly prepared sink cannot admit the prior media. A clip
-                // looping in pattern mode stops rather than block the edit.
+                // newly prepared sink cannot admit the prior media. The
+                // output stays open.
                 self.stop.stop();
-                self.release();
+                self.rest();
             } else {
                 self.score.restore(&inverse);
                 self.score.restore(&restore_preview);
@@ -689,7 +620,7 @@ impl Session {
         // publishing its token or changing history. A failed replay restores
         // the old view until verification replaces it with a full snapshot.
         let mut keys = Keys::new();
-        let was_solo = self.score.solos > 0;
+        let was_silenced = self.score.silenced.clone();
         let frames = self.score.frames;
         let rollback = self
             .preview
@@ -718,13 +649,14 @@ impl Session {
         self.store.seq = seq;
         self.version += 1;
         self.saved = self.version;
+        let solo_changed = was_silenced != self.score.silenced;
         let playback = self
             .audio
             .is_some()
-            .then(|| self.follow(&keys, was_solo != (self.score.solos > 0), self.version));
+            .then(|| self.follow(&keys, solo_changed, self.version));
         if matches!(playback, Some(Err(_))) {
             self.stop.stop();
-            self.release();
+            self.rest();
         }
         self.follow_end(frames);
         // Every accepted change has exactly one ordered edit notification,
@@ -814,10 +746,7 @@ impl Session {
                                 && !self.blocked
                                 && self.pending.is_empty()
                                 && self.preview.is_none();
-                            // Pattern mode follows its clip once the new
-                            // score is in place.
-                            let looped = calm && self.looped.is_some();
-                            let compatible = if calm && !looped {
+                            let compatible = if calm {
                                 self.score.event_changes(&score).filter(|keys| {
                                     self.audio
                                         .as_ref()
@@ -826,24 +755,34 @@ impl Session {
                             } else {
                                 None
                             };
-                            if looped {
+                            if let Some(audio) =
+                                self.audio.as_mut().filter(|audio| audio.prepared())
+                            {
+                                // Like FL Studio, the song plays on through
+                                // any change. One the running graph cannot
+                                // take builds the graph again.
                                 score.rides = self.score.rides.clone();
-                            } else if let Some(keys) = &compatible {
-                                score.rides = self.score.rides.clone();
-                                if let Some(audio) = &mut self.audio {
-                                    if let Err(err) = audio.update(
-                                        &score,
-                                        keys,
-                                        (self.score.solos > 0) != (score.solos > 0),
-                                        self.version + 1,
-                                    ) {
-                                        self.stop.stop();
-                                        self.release();
-                                        out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
-                                    }
+                                let next = self.version + 1;
+                                let played = match &compatible {
+                                    Some(keys) => audio
+                                        .update(
+                                            &score,
+                                            keys,
+                                            self.score.silenced != score.silenced,
+                                            next,
+                                        )
+                                        .or_else(|_| audio.rebuild(&score, next)),
+                                    None => audio.rebuild(&score, next),
+                                };
+                                if let Err(err) = played {
+                                    self.stop.stop();
+                                    self.rest();
+                                    out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
                                 }
-                            } else {
-                                self.stop.stop();
+                            } else if self.audio.as_ref().is_some_and(|a| a.rate() != score.rate) {
+                                // An open output holds no song to keep in
+                                // step, unless the song moves to another
+                                // rate. Nothing plays to stop.
                                 self.release();
                             }
 
@@ -858,13 +797,6 @@ impl Session {
                             self.blocked = false;
                             self.version += 1;
                             self.saved = self.version;
-                            if looped {
-                                if let Err(err) = self.follow(&Keys::new(), false, self.version) {
-                                    self.stop.stop();
-                                    self.release();
-                                    out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
-                                }
-                            }
                             let mut v = self.reply(&[], None);
                             v["kind"] = json!("reset");
                             out.push(v)

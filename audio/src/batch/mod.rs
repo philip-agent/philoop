@@ -17,7 +17,6 @@ mod clap;
 pub mod collection;
 mod execute;
 mod identity;
-pub mod intake;
 pub mod iteration;
 pub mod jobs;
 pub mod local;
@@ -25,13 +24,12 @@ pub mod media;
 pub mod network;
 pub use audio::{write_wave, Signal};
 pub use store::read_npy;
+mod pact;
 mod planning;
 mod plugin;
 pub mod project;
 mod replay;
-pub mod sandbox;
 pub mod session;
-mod stage;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -264,6 +262,18 @@ struct Job {
 
 impl Job {
     fn new(mut request: Value) -> Result<Self> {
+        // A render is an export, and a PACT plugin hears that it renders
+        // offline. A preview plays as playback does, in real time. The mode
+        // is part of the node, so their stored products never mix.
+        if text(&request, "action") == "render" {
+            if let Some(nodes) = request["project"]["nodes"].as_object_mut() {
+                for node in nodes.values_mut() {
+                    if node["op"] == "pact" && node.get("render_mode").is_none() {
+                        node["render_mode"] = json!("offline");
+                    }
+                }
+            }
+        }
         let p = &request["project"];
         let targets = if request["targets"].is_null() {
             vec![text(p, "output").to_owned()]
@@ -275,14 +285,6 @@ impl Job {
         let windows = iteration::windows(&request, frames)?;
         let partial = !windows.is_empty();
         let action = text(&request, "action");
-        if matches!(action, "render" | "preview" | "pinned")
-            && order.iter().any(|k| p["nodes"][k]["op"] == "processor")
-        {
-            ensure!(
-                request["authorize"] == digest(p)?,
-                "processor project not authorized"
-            );
-        }
         ensure!(
             action == "plan"
                 || (matches!(action, "render" | "snapshot" | "inspect") && !partial)
@@ -383,15 +385,12 @@ fn run_with_base(
         | "project_files"
         | "project_dependencies"
         | "project_relative" => return project::dispatch(&request),
-        "read_project" => return intake::dispatch(&request),
         "host_render" | "host_batch" | "host_probe" => return jobs::dispatch(request),
-        "host_sandbox" | "host_plan" | "host_preview" | "host_audition" => {
+        "host_plan" | "host_preview" | "host_audition" => {
             return iteration::dispatch(&request, host)
         }
-        "sandbox" => return sandbox::run(&request),
         "session" => return session::run(&request),
         "inventory" | "collect" => return collection::run(&request),
-        "plugin_insert" => return plugin::isolated(&request),
         "plugin_probe" => return plugin::dispatch(&request),
         "open_run" | "verify" | "checkout" | "publish" | "declarations" | "scan"
         | "pinned_inputs" => return archive::dispatch(&request),
@@ -437,6 +436,17 @@ fn run_with_base(
         return Ok(
             json!({"snapshot":job.snapshot, "files":job.hashes, "metrics":metrics, "project":job.p()}),
         );
+    }
+    // Cache reuse can bypass process entirely. Admit requested dependencies
+    // before reusing audio or publishing a render snapshot.
+    if job.request["action"] != "plan" {
+        let mut checked = std::collections::BTreeSet::new();
+        for id in &job.order {
+            let node = job.node(id);
+            if node["op"] == "pact" && checked.insert(text(&node["files"], "bundle")) {
+                pact::load(&job, node, &job.root)?;
+            }
+        }
     }
     let mut storage = json!({
         "audio_bytes":0, "state_bytes":0, "scratch_bytes":0, "peak_scratch_bytes":0,
