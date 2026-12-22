@@ -208,6 +208,7 @@ fn describe(compiled: &CompiledCore) -> Result<Described> {
 
 /// An isolated, live PACT v1 audio core instance backed by Cranelift JIT code.
 pub struct PactInstance {
+    writable_ids: Vec<u32>,
     store: Store<SandboxState>,
     memory: Memory,
     allocator: Allocator,
@@ -334,7 +335,15 @@ impl PactInstance {
             desc_cap.max(64 * 1024),
         )?;
 
+        let mut writable_ids: Vec<_> = manifest
+            .params
+            .iter()
+            .filter(|p| !p.readonly)
+            .map(|p| p.id)
+            .collect();
+        writable_ids.sort_unstable();
         Ok(Self {
+            writable_ids,
             store,
             memory,
             allocator,
@@ -529,6 +538,7 @@ impl PactInstance {
             );
         }
 
+        let mut written = 0;
         // Write tightly packed planar inputs (channel c at in_ptr + c * frames * 4)
         // and packed 24-byte events straight into linear memory.
         {
@@ -546,8 +556,14 @@ impl PactInstance {
                     *dst = sample.to_le_bytes();
                 }
             }
-            for (i, ev) in events.iter().enumerate() {
-                let start = self.arena.events_ptr as usize + i * EVENT_SIZE;
+            for ev in events {
+                if let Event::ParamChange { id, .. } = ev {
+                    if self.writable_ids.binary_search(id).is_err() {
+                        continue;
+                    }
+                }
+                let start = self.arena.events_ptr as usize + written * EVENT_SIZE;
+                written += 1;
                 let slot: &mut [u8; EVENT_SIZE] =
                     (&mut data[start..start + EVENT_SIZE]).try_into().unwrap();
                 ev.encode(slot);
@@ -586,7 +602,7 @@ impl PactInstance {
                     self.arena.out_ptr,
                     frames as u32,
                     self.arena.events_ptr,
-                    events.len() as u32,
+                    written as u32,
                 ),
             )
             .map_err(|e| self.record_trap("pact_process", e))?;

@@ -76,6 +76,14 @@ fn read_bundle(path: &Path, pin: Option<&str>) -> Result<PluginBundle> {
     Ok(bundle)
 }
 
+/// Stable keys take precedence over numeric aliases, even for read-only
+/// controls whose key happens to be another control's decimal ID.
+pub fn parameter<'a>(manifest: &'a Manifest, key: &str) -> Option<&'a spec::ParamSpec> {
+    manifest
+        .param_by_key(key)
+        .or_else(|| manifest.param_by_id(key.parse().ok()?))
+}
+
 /// Apply explicit parameter edits. A read-only key or ID is a write error.
 pub fn apply_spec_state(
     inst: &mut PactInstance,
@@ -103,10 +111,7 @@ fn apply_params(inst: &mut PactInstance, params: Option<&Value>, restoring: bool
                 continue;
             };
             let manifest = inst.manifest();
-            if let Some(p) = manifest
-                .param_by_key(k)
-                .or_else(|| manifest.param_by_id(k.parse().ok()?))
-            {
+            if let Some(p) = parameter(manifest, k) {
                 if restoring && p.readonly {
                     continue;
                 }
@@ -508,12 +513,11 @@ pub fn parse_midi_events(raw_events: &Value) -> Result<Vec<TimelineEvent>> {
 pub fn step_events(manifest: &Manifest, automation: &Value) -> Result<Vec<TimelineEvent>> {
     let mut events = Vec::new();
     for (key, curve) in automation.as_object().into_iter().flatten() {
-        let id = if let Some(p) = manifest.param_by_key(key) {
-            p.id
-        } else {
-            key.parse::<u32>()
-                .with_context(|| format!("unknown PACT automation parameter {key:?}"))?
+        // Preserve obsolete curves in the score without sending them to DSP.
+        let Some(param) = parameter(manifest, key).filter(|p| !p.readonly) else {
+            continue;
         };
+        let id = param.id;
         for (index, point) in curve["points"]
             .as_array()
             .context("missing PACT steps")?

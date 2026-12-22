@@ -64,6 +64,8 @@ pub(super) fn current(mut env: Value) -> Value {
     }
     if let Some(map) = env.as_object_mut() {
         map.insert("mix_port_order".into(), json!("sorted-v1"));
+        // Old PACT products could contain writes to read-only outputs.
+        map.insert("pact_events".into(), json!("writable-v1"));
     }
     env
 }
@@ -73,6 +75,11 @@ pub(super) fn environment(env: &Value, op: &str) -> Value {
     if op != "patch" {
         if let Some(map) = e.as_object_mut() {
             map.remove("patch_sha256");
+        }
+    }
+    if !op.is_empty() && op != "pact" {
+        if let Some(map) = e.as_object_mut() {
+            map.remove("pact_events");
         }
     }
     if !op.is_empty() && op != "mix" {

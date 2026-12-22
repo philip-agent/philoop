@@ -280,7 +280,9 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
     if let Some(edits) = r.get("edits") {
         let score = apply_edits(&v["score"], edits.as_array().context("edits")?)?;
         let p = project_score(&v, &score)?;
-        let files = check_files(&p, &root(path)?, &v["files"])?;
+        let dir = root(path)?;
+        let files = check_files(&p, &dir, &v["files"])?;
+        super::revision::check_pact_edits(&v["score"], &score, &dir, &files)?;
         v = view(p, files)?;
     }
     let op = string(r, "op")?;

@@ -671,6 +671,25 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
     };
+    // Report the ABI event count at left[150]. For nonempty blocks
+    // report the first four event slots on the right instead of track info.
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::F32ConvertI32U);
+    f.instruction(&Instruction::F32Store(mem(150 * 4, 2)));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    byte_loop(
+        &mut f,
+        4 * pact_spec::EVENT_SIZE as u32,
+        &|f| {
+            f.instruction(&Instruction::LocalGet(3));
+        },
+        true,
+    );
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
     // Left: the transport record, read through the host's pointer now.
     f.instruction(&Instruction::GlobalGet(1));
     f.instruction(&Instruction::I32Const(TRANSPORT_SIZE as i32));
@@ -1037,4 +1056,64 @@ fn a_host_never_allocates_per_block() {
     let later = record(&mut inst, &Transport::default());
     assert!(first.counts[5] > 0);
     assert_eq!(later.counts[5], first.counts[5]);
+}
+
+#[test]
+fn event_count_and_bytes_follow_writable_ids_even_after_a_full_block() -> anyhow::Result<()> {
+    use pact_spec::{Event, EVENT_SIZE};
+    let mut manifest: Manifest = serde_json::from_slice(&recorder_manifest())?;
+    manifest.params = serde_json::from_value(serde_json::json!([
+        {"id":20,"key":"meter","name":"Meter","min":0.0,"max":1.0,"default":0.0,"readonly":true},
+        {"id":799,"key":"level","name":"Level","min":0.0,"max":1.0,"default":0.0}
+    ]))?;
+    let wasm = recorder_wasm(&serde_json::to_vec(&manifest)?, Recorder::default());
+    let engine = PactEngine::new(HostConfig::default())?;
+    let mut inst = engine
+        .compile(&wasm)?
+        .instantiate(48000., 512, None, None)?;
+    let mut check = |events: &[Event], expected: &[Event]| -> anyhow::Result<()> {
+        let (mut l, mut r) = ([0.; 512], [0.; 512]);
+        inst.process(
+            &[&[0.; 512], &[0.; 512]],
+            &mut [&mut l, &mut r],
+            512,
+            events,
+            &Transport::default(),
+        )?;
+        assert_eq!(l[150], expected.len() as f32);
+        for (bytes, event) in r.as_chunks::<EVENT_SIZE>().0.iter().zip(expected) {
+            let mut packed = [0; EVENT_SIZE];
+            event.encode(&mut packed);
+            assert_eq!(*bytes, packed.map(f32::from));
+        }
+        Ok(())
+    };
+    let change = |id| Event::ParamChange {
+        frame: 8,
+        id,
+        value: 0.5,
+    };
+    let note = Event::NoteOn {
+        frame: 0,
+        channel: 1,
+        key: 51,
+        note_id: 3,
+        velocity: 0.25,
+    };
+    let cc = Event::MidiCc {
+        frame: 8,
+        channel: 0,
+        cc: 10,
+        value: 0.5,
+    };
+    let bend = Event::PitchBend {
+        frame: 511,
+        channel: 0,
+        value: 0.3,
+    };
+    check(
+        &[note, change(20), cc, change(799), change(1), bend],
+        &[note, cc, change(799), bend],
+    )?;
+    check(&[change(20), change(1)], &[])
 }

@@ -71,26 +71,38 @@ pub(super) fn check_pact_edits(
     for kind in ["instruments", "effects"] {
         for (id, node) in rows(after, kind)? {
             let old = &before[kind][id];
+            let same = old["op"] == "pact" && old["files"] == node["files"];
             if node["op"] != "pact"
-                || (node["params"] == old["params"]
+                || (same
+                    && node["params"] == old["params"]
                     && node["state"]["params"] == old["state"]["params"]
-                    && node["files"] == old["files"])
+                    && node["automation"] == old["automation"])
             {
                 continue;
             }
             let file = string(&node["files"], "bundle")?;
             let bundle = pact::load_pinned(&root.join(file), string(files, file)?)?;
             let manifest = &bundle.manifest;
+            for (key, curve) in node["automation"].as_object().into_iter().flatten() {
+                if same && old["automation"].get(key) == Some(curve) {
+                    continue;
+                }
+                let param = pact::parameter(manifest, key).with_context(|| {
+                    format!("{kind}/{id}: unknown PACT automation parameter {key:?}")
+                })?;
+                ensure!(
+                    !param.readonly,
+                    "{kind}/{id}: automation parameter {key:?} is read-only"
+                );
+            }
             for (source, previous, state) in
                 [(node, old, false), (&node["state"], &old["state"], true)]
             {
                 for (key, value) in source["params"].as_object().into_iter().flatten() {
-                    if node["files"] == old["files"] && previous["params"].get(key) == Some(value) {
+                    if same && previous["params"].get(key) == Some(value) {
                         continue;
                     }
-                    let param = manifest
-                        .param_by_key(key)
-                        .or_else(|| manifest.param_by_id(key.parse().ok()?));
+                    let param = pact::parameter(manifest, key);
                     if param.is_some_and(|p| p.readonly) {
                         ensure!(
                             state
