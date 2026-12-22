@@ -3,6 +3,16 @@ use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use std::{borrow::Cow, fs, io::ErrorKind, path::Path, sync::LazyLock};
 
+const MARKDOWN_ALLOWLIST: &[&str] = &[
+    "AGENTS.md",
+    "PHILOSOPHY.md",
+    "README.md",
+    "oac/SPEC.md",
+    "pact/SPEC.md",
+];
+static MARKDOWN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\.(md|markdown|mdx|mdown|mdwn|mkd|mkdn|mkdown)$").unwrap());
+
 static ARTIFACT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(\.(py[co]?|pyw|whl|pyd|pyz|pyt|ipynb|egg|exe|dll|so|dylib)|",
@@ -105,6 +115,10 @@ fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
 
 fn check_path(path: &str) -> Result<()> {
     ensure!(
+        !MARKDOWN.is_match(path) || MARKDOWN_ALLOWLIST.contains(&path),
+        "Unapproved Markdown file {path}. Only add a path to MARKDOWN_ALLOWLIST in checks/repository.rs when explicitly requested."
+    );
+    ensure!(
         !ARTIFACT.is_match(path),
         "Unexpected source or binary {path}"
     );
@@ -116,32 +130,28 @@ fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+fn untracked_sources(files: &str) -> impl Iterator<Item = &str> {
+    files
+        .split_terminator('\0')
+        .filter(|path| path.ends_with(".rs") || MARKDOWN.is_match(path))
+}
+
 pub fn check() -> Result<()> {
     let files = capture("git", &["ls-files", "-z"])?;
-    let new_rust = capture(
-        "git",
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-            "*.rs",
-        ],
-    )?;
+    let untracked = capture("git", &["ls-files", "-z", "--others", "--exclude-standard"])?;
     let mut count = 0;
     let mut lock = false;
     for name in files
         .split_terminator('\0')
-        .chain(new_rust.split_terminator('\0'))
+        .chain(untracked_sources(&untracked))
     {
+        check_path(name)?;
         let path = Path::new(name);
         let metadata = match fs::symlink_metadata(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             result => result.with_context(|| format!("inspect {name}"))?,
         };
         ensure!(metadata.is_file(), "Expected a regular file at {name}");
-        check_path(name)?;
         let bytes = fs::read(path).with_context(|| format!("read {name}"))?;
         check_source(name, &bytes)?;
         lock |= name == "Cargo.lock";
@@ -155,6 +165,47 @@ pub fn check() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_untracked_rust_and_markdown_before_staging() {
+        let files = "app/new.rs\0notes/new guide.MD\0scratch.txt\0more.markdown\0";
+        assert_eq!(
+            untracked_sources(files).collect::<Vec<_>>(),
+            ["app/new.rs", "notes/new guide.MD", "more.markdown"]
+        );
+    }
+
+    #[test]
+    fn markdown_is_allowed_only_at_approved_paths() {
+        for path in [
+            "AGENTS.md",
+            "PHILOSOPHY.md",
+            "README.md",
+            "oac/SPEC.md",
+            "pact/SPEC.md",
+            "app/src/assistant/markdown.rs",
+            "README.md.bak",
+        ] {
+            check_path(path).unwrap();
+        }
+        for path in [
+            "ARCHITECTURE.md",
+            "readme.md",
+            "agent/README.md",
+            "docs/oac/SPEC.md",
+            "notes/plan.MD",
+            ".github/pull_request_template.Md",
+            "docs/new guide.Markdown",
+            "guide.mdx",
+            "notes.mdown",
+        ] {
+            let error = check_path(path).unwrap_err().to_string();
+            assert!(
+                error.contains(path) && error.contains("Markdown"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn reject_nested_locks_and_foreign_artifacts() {
