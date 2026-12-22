@@ -4,13 +4,13 @@ use anyhow::{bail, ensure, Context, Result};
 use pact_spec::{
     abi::{DEFAULT_MAX_MEMORY_BYTES, MAX_WASM_BYTES},
     bundle::sha256_hex,
-    PluginBundle,
+    Manifest, PluginBundle,
 };
 use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -63,6 +63,7 @@ impl HostConfig {
 pub struct CompiledCore {
     pub(crate) engine: Engine,
     pub(crate) module: Module,
+    pub(crate) descriptor: OnceLock<Manifest>,
     pub(crate) sha256: String,
     pub(crate) config: HostConfig,
 }
@@ -184,6 +185,7 @@ impl PactEngine {
         let compiled = Arc::new(CompiledCore {
             engine: self.engine.clone(),
             module,
+            descriptor: OnceLock::new(),
             sha256: sha256.clone(),
             config: self.config,
         });
@@ -199,6 +201,60 @@ impl PactEngine {
         let wasm = bundle
             .decode_wasm()
             .map_err(|e| anyhow::anyhow!("invalid PACT bundle: {e}"))?;
-        self.compile(&wasm)
+        let core = self.compile(&wasm)?;
+        // The cache identifies the Wasm only. Each wrapper, even for a
+        // previously accepted core, must agree before any controls are used.
+        check_contract(&bundle.manifest, crate::instance::descriptor(&core)?)?;
+        Ok(core)
     }
+}
+
+/// Names, presentation, parameter order and baked defaults belong to the
+/// preset. The host and guest must agree on routing and parameter semantics.
+fn check_contract(bundle: &Manifest, guest: &Manifest) -> Result<()> {
+    let layout = |bus: &pact_spec::BusSpec| (bus.channels, bus.main);
+    ensure!(
+        bundle.id == guest.id
+            && bundle.category == guest.category
+            && bundle
+                .audio_inputs
+                .iter()
+                .map(layout)
+                .eq(guest.audio_inputs.iter().map(layout))
+            && bundle
+                .audio_outputs
+                .iter()
+                .map(layout)
+                .eq(guest.audio_outputs.iter().map(layout))
+            && bundle.latency_samples == guest.latency_samples
+            && bundle.tail_samples == guest.tail_samples,
+        "PACT manifest mismatch: plugin identity or audio layout"
+    );
+    ensure!(
+        bundle.params.len() == guest.params.len(),
+        "PACT manifest mismatch: parameter count"
+    );
+    let by_id: BTreeMap<_, _> = guest.params.iter().map(|p| (p.id, p)).collect();
+    for p in &bundle.params {
+        let q = by_id
+            .get(&p.id)
+            .with_context(|| format!("PACT manifest mismatch: unknown parameter ID {}", p.id))?;
+        ensure!(
+            p.key == q.key
+                && p.kind == q.kind
+                && p.min == q.min
+                && p.max == q.max
+                && p.curve == q.curve
+                && (p.curve != pact_spec::ParamCurve::Skew
+                    || p.skew.unwrap_or(1.) == q.skew.unwrap_or(1.))
+                && p.labels == q.labels
+                && p.unit == q.unit
+                && p.readonly == q.readonly
+                && p.automatable == q.automatable
+                && p.modulatable == q.modulatable,
+            "PACT manifest mismatch: parameter ID {} disagrees with pact_describe",
+            p.id
+        );
+    }
+    Ok(())
 }

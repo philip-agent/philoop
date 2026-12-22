@@ -239,6 +239,9 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                     }
                     if let Some(f) = node.get("files") {
                         data["score"][kind][id]["files"] = f.clone();
+                        if let Some(file) = f["bundle"].as_str() {
+                            data["score"][kind][id]["bundle_pin"] = view["files"][file].clone();
+                        }
                     }
                 }
                 if kind == "instruments" && node["op"] == "processor" {

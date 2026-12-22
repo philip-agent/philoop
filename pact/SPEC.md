@@ -223,6 +223,8 @@ Expression IDs: `0` volume, `1` pan, `2` tuning in semitones, `3` vibrato, `4` b
 
 ## 6. Portable Bundle Format (`.pact`, `pact.bundle/1`)
 
+Decoding checks the package without executing Wasm. When opening a song or using a bundle, the host checks each wrapper against the sandboxed `pact_describe` result, including when the Wasm is cached. The plugin ID, category, audio bus layout, latency, tail and parameter contract must agree. Match parameters by ID and require the same key, kind, bounds, curve, units, labels and behavior flags. A preset may change display names, presentation, order and valid defaults without recompiling the core. A disagreement rejects the bundle before DSP initialization or state restoration.
+
 ```json
 {
   "format": "pact.bundle/1",

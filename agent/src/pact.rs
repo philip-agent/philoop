@@ -233,11 +233,7 @@ fn load_verified_bundle(root: &Path, view: &Value, spec: &Value) -> Result<Plugi
         .with_context(|| format!("Missing workspace pin for {rel}"))?;
     let full = root.join(rel).canonicalize()?;
     ensure!(full.starts_with(root), "PACT bundle escapes workspace");
-    ensure!(
-        hash(&full)? == expected,
-        "Workspace PACT bundle changed: {rel}"
-    );
-    pact::load_bundle(&full)
+    pact::load_pinned(&full, expected)
 }
 
 /// Inspect any PACT instrument (by its track) or effect in the open song OR
@@ -458,9 +454,7 @@ pub fn save_op(root: &Path, view: &Value, cmd: &Value, songs: &[&Path]) -> Resul
         bundle.default_state = Some(baked);
     }
 
-    bundle
-        .decode_wasm()
-        .map_err(|e| anyhow::anyhow!("Invalid PACT bundle: {e}"))?;
+    pact::shared_engine()?.compile_bundle(&bundle)?;
 
     let overwrite = cmd
         .get("overwrite")

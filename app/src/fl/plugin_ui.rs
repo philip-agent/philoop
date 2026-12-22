@@ -164,7 +164,7 @@ struct CachedBundle {
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
 #[derive(Default)]
 pub(crate) struct State {
-    bundles: HashMap<(PathBuf, String), CachedBundle>,
+    bundles: HashMap<(PathBuf, String, String), CachedBundle>,
     /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
     graph_search: HashMap<String, String>,
     /// The gear belongs to one floating window, even if a track and FX share an ID.
@@ -179,15 +179,15 @@ impl State {
     }
 
     /// Load & cache a `.pact` bundle's manifest, modular OAC theme, and optional
-    /// faceplate by `(song_root, rel_path)`.
-    fn load(&mut self, root: &Path, rel: &str) -> Result<&CachedBundle, String> {
-        let key = (root.to_path_buf(), rel.to_owned());
+    /// faceplate by song, relative path and admitted file pin.
+    fn load(&mut self, root: &Path, rel: &str, pin: &str) -> Result<&CachedBundle, String> {
+        let key = (root.to_path_buf(), rel.to_owned(), pin.to_owned());
         if !self.bundles.contains_key(&key) {
             let full = root.join(rel);
-            let mut bundle: PluginBundle =
-                pact::load_bundle(&full).map_err(|e| format!("Could not load {rel}: {e:#}"))?;
+            let mut bundle: PluginBundle = pact::pinned_metadata(&full, pin)
+                .map_err(|e| format!("Could not load {rel}: {e:#}"))?;
             if let Some(defaults) = bundle.default_state.as_ref() {
-                for param in &mut bundle.manifest.params {
+                for param in bundle.manifest.params.iter_mut().filter(|p| !p.readonly) {
                     if let Some(value) = defaults["params"][&param.key].as_f64() {
                         param.default = value.clamp(param.min, param.max);
                     }
@@ -205,8 +205,10 @@ impl State {
         Ok(self.bundles.get(&key).unwrap())
     }
 
-    pub(super) fn display_name(&mut self, root: &Path, rel: &str) -> Option<String> {
-        self.load(root, rel).ok().map(|b| b.manifest.name.clone())
+    pub(super) fn display_name(&mut self, root: &Path, rel: &str, pin: &str) -> Option<String> {
+        self.load(root, rel, pin)
+            .ok()
+            .map(|b| b.manifest.name.clone())
     }
 }
 
@@ -215,6 +217,10 @@ impl State {
 fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for p in &manifest.params {
+        if p.readonly {
+            out.insert(p.key.clone(), p.default);
+            continue;
+        }
         let mut val = spec["state"]["params"][&p.key]
             .as_f64()
             .unwrap_or(p.default);
@@ -459,19 +465,24 @@ impl Studio {
             return;
         };
 
-        let (manifest, plugin_theme, faceplate_opt) = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.theme.clone(), b.ui.clone()),
-            Err(err) => {
-                ui.painter().block(canvas_rect, 0, BACK);
-                let mut inner = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt(("pact-err", target.id()))
-                        .max_rect(canvas_rect.shrink2(vec2(12., 10.))),
-                );
-                inner.label(RichText::new(err).color(ORANGE));
-                return;
-            }
-        };
+        let (manifest, plugin_theme, faceplate_opt) =
+            match self
+                .fl
+                .plugins
+                .load(root, rel, spec["bundle_pin"].as_str().unwrap_or_default())
+            {
+                Ok(b) => (b.manifest.clone(), b.theme.clone(), b.ui.clone()),
+                Err(err) => {
+                    ui.painter().block(canvas_rect, 0, BACK);
+                    let mut inner = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt(("pact-err", target.id()))
+                            .max_rect(canvas_rect.shrink2(vec2(12., 10.))),
+                    );
+                    inner.label(RichText::new(err).color(ORANGE));
+                    return;
+                }
+            };
         let params = current_params(&manifest, spec);
         let mode = resolve_mode(faceplate_opt.as_ref(), spec);
         let has_faceplate = faceplate_opt.is_some();
@@ -1026,9 +1037,11 @@ impl Studio {
             let default_name = spec["files"]["bundle"]
                 .as_str()
                 .and_then(|rel| {
-                    s.workspace
-                        .parent()
-                        .and_then(|root| self.fl.plugins.display_name(root, rel))
+                    s.workspace.parent().and_then(|root| {
+                        self.fl
+                            .plugins
+                            .display_name(root, rel, spec["bundle_pin"].as_str()?)
+                    })
                 })
                 .unwrap_or_else(|| id.to_owned());
             let target = Target::Effect { id, owner };
@@ -1269,7 +1282,9 @@ fn process(l:f32,r:f32)->(f32,f32){(l*gain,r*gain)}"#;
     )
     .unwrap();
     let mut cache = State::default();
-    let manifest = &cache.load(dir.path(), "gain.pact").unwrap().manifest;
+    let pin = pact::spec::bundle::sha256_hex(&serde_json::to_vec(&bundle).unwrap());
+    assert!(cache.load(dir.path(), "gain.pact", "wrong").is_err());
+    let manifest = &cache.load(dir.path(), "gain.pact", &pin).unwrap().manifest;
     assert_eq!(current_params(manifest, &json!({}))["gain"], 0.25);
     assert_eq!(
         current_params(manifest, &json!({"state":{"params":{"gain":0.5}}}))["gain"],

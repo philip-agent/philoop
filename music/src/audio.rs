@@ -304,9 +304,7 @@ impl Audio {
             source.starts_with(&self.root),
             "PACT bundle escapes workspace"
         );
-        let actual = philoop_engine::batch::sha(&source)?;
-        ensure!(actual == expected, "workspace PACT bundle changed: {name}");
-        philoop_engine::pact::load_bundle(&source)
+        philoop_engine::pact::load_pinned(&source, expected)
     }
 
     fn pact_timeline_events(

@@ -437,6 +437,17 @@ fn run_with_base(
             json!({"snapshot":job.snapshot, "files":job.hashes, "metrics":metrics, "project":job.p()}),
         );
     }
+    // Cache reuse can bypass process entirely. Admit requested dependencies
+    // before reusing audio or publishing a render snapshot.
+    if job.request["action"] != "plan" {
+        let mut checked = std::collections::BTreeSet::new();
+        for id in &job.order {
+            let node = job.node(id);
+            if node["op"] == "pact" && checked.insert(text(&node["files"], "bundle")) {
+                pact::load(&job, node, &job.root)?;
+            }
+        }
+    }
     let mut storage = json!({
         "audio_bytes":0, "state_bytes":0, "scratch_bytes":0, "peak_scratch_bytes":0,
         "checkpoint_bytes":0, "reused_audio_bytes":0

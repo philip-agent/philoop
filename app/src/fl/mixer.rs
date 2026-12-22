@@ -1533,7 +1533,13 @@ impl Studio {
                         .as_ref()
                         .and_then(|s| s.workspace.parent())
                         .zip(d.score["effects"][&fx.id]["files"]["bundle"].as_str())
-                        .and_then(|(root, rel)| self.fl.plugins.display_name(root, rel))
+                        .and_then(|(root, rel)| {
+                            self.fl.plugins.display_name(
+                                root,
+                                rel,
+                                d.score["effects"][&fx.id]["bundle_pin"].as_str()?,
+                            )
+                        })
                         .unwrap_or_else(|| fx.id.clone());
                     self.open_save_plugin_prompt(
                         SavePluginTarget::Effect(fx.id.clone()),

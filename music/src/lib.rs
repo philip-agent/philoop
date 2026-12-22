@@ -84,7 +84,7 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Verify the workspace and all active inputs without running any processor or compiler.
+    /// Verify inputs, including sandboxed PACT descriptors, without initializing DSP.
     pub fn open_native(path: &Path, actor: &str, stop: Stop) -> Result<Self> {
         let path = std::path::absolute(path)?;
         let (store, data, history) = Store::open(&path, actor)?;

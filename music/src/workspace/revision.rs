@@ -43,6 +43,22 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
     Ok(active)
 }
 
+/// Verify only the current graph. Inactive undo history stays inert.
+/// Run after file verification, outside any database transaction.
+pub(super) fn check_pact(p: &Value, root: &Path, files: &Value) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for (_, node) in rows(p, "nodes")? {
+        if node["op"] == "pact" {
+            let file = string(&node["files"], "bundle")?;
+            if seen.insert(file) {
+                philoop_engine::pact::load_pinned(&root.join(file), string(files, file)?)
+                    .with_context(|| format!("checking PACT bundle {file}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Raw score edits can bypass plugin_set. Reject newly written read-only
 /// values but allow an unrelated edit to retain an older snapshot.
 pub(super) fn check_pact_edits(
@@ -63,8 +79,7 @@ pub(super) fn check_pact_edits(
                 continue;
             }
             let file = string(&node["files"], "bundle")?;
-            ensure!(files.get(file).is_some(), "missing pin for {file}");
-            let bundle = pact::load_bundle(&root.join(file))?;
+            let bundle = pact::load_pinned(&root.join(file), string(files, file)?)?;
             let manifest = &bundle.manifest;
             for (source, previous, state) in
                 [(node, old, false), (&node["state"], &old["state"], true)]

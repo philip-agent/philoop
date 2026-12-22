@@ -32,14 +32,42 @@ pub fn shared_engine() -> Result<&'static PactEngine> {
 
 /// Read, deserialize, and SHA-256 verify a `.pact` [`PluginBundle`] from disk.
 pub fn load_bundle(path: &Path) -> Result<PluginBundle> {
-    let meta =
-        fs::metadata(path).with_context(|| format!("missing PACT bundle {}", path.display()))?;
+    let bundle = read_bundle(path, None)?;
+    shared_engine()?.compile_bundle(&bundle)?;
+    Ok(bundle)
+}
+
+/// The UI reads only metadata from bytes already admitted on the worker.
+pub fn pinned_metadata(path: &Path, pin: &str) -> Result<PluginBundle> {
+    read_bundle(path, Some(pin))
+}
+
+/// Check the pin against the same bytes used for sandbox admission.
+pub fn load_pinned(path: &Path, pin: &str) -> Result<PluginBundle> {
+    let bundle = pinned_metadata(path, pin)?;
+    shared_engine()?.compile_bundle(&bundle)?;
+    Ok(bundle)
+}
+
+fn read_bundle(path: &Path, pin: Option<&str>) -> Result<PluginBundle> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .with_context(|| format!("missing PACT bundle {}", path.display()))?
+        .take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
     ensure!(
-        meta.len() <= MAX_BUNDLE_BYTES as u64,
+        bytes.len() <= MAX_BUNDLE_BYTES,
         "PACT bundle {} exceeds {MAX_BUNDLE_BYTES} byte limit",
         path.display()
     );
-    let bytes = fs::read(path).with_context(|| format!("failed reading {}", path.display()))?;
+    if let Some(pin) = pin {
+        ensure!(
+            spec::bundle::sha256_hex(&bytes) == pin,
+            "workspace PACT bundle changed: {}",
+            path.display()
+        );
+    }
     let bundle: PluginBundle = serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid PACT bundle JSON in {}", path.display()))?;
     bundle

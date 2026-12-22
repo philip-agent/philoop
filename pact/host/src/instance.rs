@@ -93,6 +93,119 @@ fn optional<P: WasmParams, R: WasmResults>(
     .map(Some)
 }
 
+// Probe and real instances use the same sandbox and ABI checks. A probe
+// needs neither a dummy sample rate nor a call to pact_init.
+struct Described {
+    store: Store<SandboxState>,
+    inst: Instance,
+    memory: Memory,
+    allocator: Allocator,
+    manifest: Manifest,
+    desc_cap: u32,
+}
+
+pub(crate) fn descriptor(core: &CompiledCore) -> Result<&Manifest> {
+    if core.descriptor.get().is_none() {
+        describe(core)?;
+    }
+    Ok(core.descriptor.get().expect("successful describe"))
+}
+
+fn describe(compiled: &CompiledCore) -> Result<Described> {
+    let mut linker = Linker::new(&compiled.engine);
+    math::register(&mut linker)?;
+
+    let mut store = Store::new(
+        &compiled.engine,
+        SandboxState {
+            max_memory: compiled.config.max_memory_bytes,
+            max_tables: compiled.config.max_table_elements,
+        },
+    );
+    store.limiter(|s| s);
+    let control_ticks = compiled.config.control_ticks();
+    store.set_epoch_deadline(control_ticks);
+
+    let inst = wt(
+        linker.instantiate(&mut store, &compiled.module),
+        "failed to instantiate PACT module",
+    )?;
+
+    let memory = inst
+        .get_memory(&mut store, exports::MEMORY)
+        .context("PACT module missing linear memory export `memory`")?;
+
+    let fn_abi = wt(
+        inst.get_typed_func::<(), u32>(&mut store, exports::ABI_VERSION),
+        "PACT module missing `pact_abi_version`",
+    )?;
+    let version = wt(
+        fn_abi.call(&mut store, ()),
+        "trap inside `pact_abi_version`",
+    )?;
+    ensure!(
+        version == ABI_VERSION,
+        "unsupported PACT ABI version {version} (host expects {ABI_VERSION})"
+    );
+
+    let allocator = if let Some(alloc) = optional::<u32, u32>(&inst, &mut store, exports::ALLOC)? {
+        Allocator::GuestAlloc(alloc)
+    } else {
+        let io_base = wt(
+            inst.get_typed_func::<(), u32>(&mut store, exports::IO_BASE),
+            "PACT module must export either `pact_io_base` or `pact_alloc`",
+        )?;
+        let base = wt(io_base.call(&mut store, ()), "trap inside `pact_io_base`")?;
+        Allocator::HostArena { base }
+    };
+
+    let fn_describe = wt(
+        inst.get_typed_func::<(u32, u32), i32>(&mut store, exports::DESCRIBE),
+        "PACT module missing `pact_describe`",
+    )?;
+    // 1. Read and validate manifest via temporary control probe.
+    store.set_epoch_deadline(control_ticks);
+    let needed = wt(
+        fn_describe.call(&mut store, (0, 0)),
+        "trap inside `pact_describe`",
+    )?;
+    ensure!(
+        needed > 0 && (needed as usize) <= MAX_MANIFEST_BYTES,
+        "invalid PACT manifest size {needed}"
+    );
+    let desc_cap = needed as u32;
+    let desc_ptr = reserve_temp(&mut store, &memory, &allocator, desc_cap)?;
+    store.set_epoch_deadline(control_ticks);
+    let written = wt(
+        fn_describe.call(&mut store, (desc_ptr, desc_cap)),
+        "trap inside `pact_describe`",
+    )?;
+    ensure!(
+        written == needed,
+        "PACT `pact_describe` returned inconsistent size {written} (expected {needed})"
+    );
+    let manifest_bytes = read_guest(&store, &memory, desc_ptr, written as usize)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&manifest_bytes).context("invalid PACT manifest JSON")?;
+    manifest
+        .validate()
+        .map_err(|e| anyhow::anyhow!("invalid PACT manifest: {e}"))?;
+
+    let first = compiled.descriptor.get_or_init(|| manifest.clone());
+    ensure!(
+        first == &manifest,
+        "PACT guest manifest changed between instances"
+    );
+    Ok(Described {
+        store,
+        inst,
+        memory,
+        allocator,
+        manifest,
+        desc_cap,
+    })
+}
+
 /// An isolated, live PACT v1 audio core instance backed by Cranelift JIT code.
 pub struct PactInstance {
     store: Store<SandboxState>,
@@ -145,59 +258,16 @@ impl PactInstance {
             "invalid PACT max_block {max_block} (must be 1..={MAX_BLOCK_FRAMES})"
         );
 
-        let mut linker = Linker::new(&compiled.engine);
-        math::register(&mut linker)?;
-
-        let mut store = Store::new(
-            &compiled.engine,
-            SandboxState {
-                max_memory: compiled.config.max_memory_bytes,
-                max_tables: compiled.config.max_table_elements,
-            },
-        );
-        store.limiter(|s| s);
+        let Described {
+            mut store,
+            inst,
+            memory,
+            allocator,
+            manifest,
+            desc_cap,
+        } = describe(compiled)?;
         let control_ticks = compiled.config.control_ticks();
         let process_ticks = compiled.config.process_ticks();
-        store.set_epoch_deadline(control_ticks);
-
-        let inst = wt(
-            linker.instantiate(&mut store, &compiled.module),
-            "failed to instantiate PACT module",
-        )?;
-
-        let memory = inst
-            .get_memory(&mut store, exports::MEMORY)
-            .context("PACT module missing linear memory export `memory`")?;
-
-        let fn_abi = wt(
-            inst.get_typed_func::<(), u32>(&mut store, exports::ABI_VERSION),
-            "PACT module missing `pact_abi_version`",
-        )?;
-        let version = wt(
-            fn_abi.call(&mut store, ()),
-            "trap inside `pact_abi_version`",
-        )?;
-        ensure!(
-            version == ABI_VERSION,
-            "unsupported PACT ABI version {version} (host expects {ABI_VERSION})"
-        );
-
-        let allocator =
-            if let Some(alloc) = optional::<u32, u32>(&inst, &mut store, exports::ALLOC)? {
-                Allocator::GuestAlloc(alloc)
-            } else {
-                let io_base = wt(
-                    inst.get_typed_func::<(), u32>(&mut store, exports::IO_BASE),
-                    "PACT module must export either `pact_io_base` or `pact_alloc`",
-                )?;
-                let base = wt(io_base.call(&mut store, ()), "trap inside `pact_io_base`")?;
-                Allocator::HostArena { base }
-            };
-
-        let fn_describe = wt(
-            inst.get_typed_func::<(u32, u32), i32>(&mut store, exports::DESCRIBE),
-            "PACT module missing `pact_describe`",
-        )?;
         let fn_init = wt(
             inst.get_typed_func::<(f64, u32, u32, u32), i32>(&mut store, exports::INIT),
             "PACT module missing `pact_init`",
@@ -237,34 +307,6 @@ impl PactInstance {
         let fn_set_render_mode = optional::<u32, i32>(&inst, &mut store, exports::SET_RENDER_MODE)?;
         let fn_set_track_info =
             optional::<(u32, u32), ()>(&inst, &mut store, exports::SET_TRACK_INFO)?;
-
-        // 1. Read and validate manifest via temporary control probe.
-        store.set_epoch_deadline(control_ticks);
-        let needed = wt(
-            fn_describe.call(&mut store, (0, 0)),
-            "trap inside `pact_describe`",
-        )?;
-        ensure!(
-            needed > 0 && (needed as usize) <= MAX_MANIFEST_BYTES,
-            "invalid PACT manifest size {needed}"
-        );
-        let desc_cap = needed as u32;
-        let desc_ptr = reserve_temp(&mut store, &memory, &allocator, desc_cap)?;
-        store.set_epoch_deadline(control_ticks);
-        let written = wt(
-            fn_describe.call(&mut store, (desc_ptr, desc_cap)),
-            "trap inside `pact_describe`",
-        )?;
-        ensure!(
-            written == needed,
-            "PACT `pact_describe` returned inconsistent size {written} (expected {needed})"
-        );
-        let manifest_bytes = read_guest(&store, &memory, desc_ptr, written as usize)?;
-        let manifest: Manifest =
-            serde_json::from_slice(&manifest_bytes).context("invalid PACT manifest JSON")?;
-        manifest
-            .validate()
-            .map_err(|e| anyhow::anyhow!("invalid PACT manifest: {e}"))?;
 
         let in_ch = in_channels.unwrap_or_else(|| manifest.total_input_channels());
         let out_ch = out_channels.unwrap_or_else(|| manifest.total_output_channels());

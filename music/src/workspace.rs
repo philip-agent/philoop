@@ -393,6 +393,7 @@ fn read_state(
     } else {
         check_files(&p, &root, &pins)?
     };
+    revision::check_pact(&p, &root, &files)?;
     let mut v = view(p, files)?;
     v["token"] = json!(token);
     v["schema"] = json!(store::SCHEMA);
@@ -975,6 +976,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             }
         }
         let files = check_files(&p, &dir, &pins)?;
+        revision::check_pact(&p, &dir, &files)?;
         if !reversing {
             revision::check_pact_edits(&v["score"], &raw, &dir, &files)?;
         }
@@ -1169,6 +1171,7 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
             };
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
+            revision::check_pact(&p, &dir, &files)?;
             let v = view(p, files)?;
             layout::checked(&v, &dir)?;
             if r["playable"] == true {

@@ -8,16 +8,19 @@ use pact_spec::{
 };
 use store::Product;
 
+pub(super) fn load(job: &Job, node: &Value, root: &Path) -> Result<pact_spec::PluginBundle> {
+    let rel = text(&node["files"], "bundle");
+    let path = store::input(&root.canonicalize()?, rel)?;
+    runtime::load_pinned(&path, job.hashes[rel].as_str().context("missing PACT pin")?)
+}
+
 pub(super) fn process(
     job: &Job,
     node: &Value,
     root: &Path,
     input: Option<&Signal>,
 ) -> Result<Product> {
-    let rel = text(&node["files"], "bundle");
-    let canon_root = root.canonicalize()?;
-    let path = store::input(&canon_root, rel)?;
-    let bundle = runtime::load_bundle(&path)?;
+    let bundle = load(job, node, root)?;
 
     let is_instrument = bundle.manifest.category == PluginCategory::Instrument;
     let in_ch = if is_instrument { 0u32 } else { 2u32 };
