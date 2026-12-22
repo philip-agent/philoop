@@ -736,7 +736,7 @@ impl Studio {
         };
 
         if let Some(cmd) = switch_cmd {
-            self.fl_edit_later(cmd);
+            self.edit(cmd);
         }
 
         for act in actions {
@@ -746,7 +746,7 @@ impl Studio {
                     value,
                     commit: true,
                 } => {
-                    self.fl_edit_later(json!({
+                    self.edit(json!({
                         "op": "plugin_set",
                         field: id,
                         "params": { key: value }
@@ -754,7 +754,7 @@ impl Studio {
                 }
                 SurfaceAction::SetParam { commit: false, .. } => {}
                 SurfaceAction::InvokeTool { tool, args } => {
-                    self.fl_edit_later(json!({
+                    self.edit(json!({
                         "op": "plugin_tool",
                         field: id,
                         "tool": tool,
@@ -1028,26 +1028,20 @@ impl Studio {
                         .probe(&format!("effect-light-{id}"))
                         .show(ui, Id::new(("effect-light", id)), light_r);
                     if lit.toggle {
-                        self.fl_edit(json!({
+                        self.edit(json!({
                             "op": "route_effect",
                             "track": track_key,
                             "slot": slot_num,
                             "connected": !fx.enabled
                         }));
                     }
-                    let title = format!("{id} mix");
-                    let live = Knob::mix(&title, fx.mix)
-                        .probe(&format!("effect-mix-{id}"))
-                        .show(ui, Id::new(("effect-mix", id)), mix_r);
-                    self.fl_control_menu(
+                    self.effect_mix_control(
                         ui,
-                        &["playlist", "fx", id, "mix"],
-                        &title,
-                        &live,
-                        1.0,
-                        0.0,
-                        1.0,
-                        true,
+                        fx,
+                        &format!("{id} mix"),
+                        Id::new(("effect-mix", id)),
+                        &format!("effect-mix-{id}"),
+                        mix_r,
                     );
                 }
 
@@ -1089,7 +1083,7 @@ impl Studio {
                             .show(ui, Id::new(("fx-gain", id)), r);
                         ui.label(RichText::new(db(live.value as f32)).color(CAPTION));
                         if live.commit && (live.value - g).abs() > 1e-9 {
-                            self.fl_edit(json!({"op":"arrange","edits":[
+                            self.edit(json!({"op":"arrange","edits":[
                                 {"path":["effects",id,"gain"],"value":live.value}
                             ]}));
                         }
@@ -1108,7 +1102,7 @@ impl Studio {
                         let shown = 40.0 * (18000.0_f64 / 40.0).powf(live.value);
                         ui.label(RichText::new(format!("{shown:.0} Hz")).color(CAPTION));
                         if live.commit && (shown - hz).abs() > 1e-6 {
-                            self.fl_edit(json!({"op":"arrange","edits":[
+                            self.edit(json!({"op":"arrange","edits":[
                                 {"path":["effects",id,"cutoff_hz"],"value":shown}
                             ]}));
                         }
@@ -1176,7 +1170,7 @@ impl Studio {
                     self.pages
                         .probe(&format!("node-{id}-{key}"), response.rect.center());
                     if let Some(value) = instrument::released(&response, value) {
-                        self.fl_edit(json!({"op":"arrange","edits":[
+                        self.edit(json!({"op":"arrange","edits":[
                             {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
                         ]}));
                     }
@@ -1186,7 +1180,7 @@ impl Studio {
                         if ui.selectable_label(node["op"] == op, op).clicked() && node["op"] != op {
                             let mut graph = d.score["effects"][id]["graph"].clone();
                             graph["nodes"][key]["op"] = json!(op);
-                            self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                            self.edit(json!({"op":"edit_patch","id":id,"graph":graph}));
                         }
                     }
                 }
@@ -1207,7 +1201,7 @@ impl Studio {
                                 {
                                     let mut graph = d.score["effects"][id]["graph"].clone();
                                     graph["nodes"][key][pin] = json!(option);
-                                    self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                                    self.edit(json!({"op":"edit_patch","id":id,"graph":graph}));
                                 }
                             }
                         });

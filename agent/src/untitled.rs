@@ -268,7 +268,7 @@ fn keep(song: &Path, backups: &Path, title: &str, at: SystemTime) -> Result<Path
         }
     };
     let backup = folder.join(format!("{title}.{EXTENSION}"));
-    if let Err(e) = music::save_workspace(song, &backup, false, true) {
+    if let Err(e) = music::save_as(song, &backup) {
         let _ = fs::remove_dir_all(&folder);
         return Err(e);
     }
@@ -358,25 +358,20 @@ fn prune(backups: &Path, keep: usize) {
     }
 }
 
-/// Save a song explicitly like FL Studio's Save and Save as…. Writes an
-/// atomic snapshot of `working` (plus any pinned media/source files it
-/// references) to `dest`. When `overwrite` is true, atomically replaces
-/// `dest` (for saving an already-named song). When false, refuses an
-/// occupied destination without touching anything.
-pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
-    save_observed(working, dest, overwrite, None).map(|(view, _)| view)
+pub fn save_as(working: &Path, dest: &Path) -> Result<(Value, music::SavedSong)> {
+    check_destination(working, dest)?;
+    music::save_as(working, dest)
 }
 
-pub(crate) fn save_observed(
-    working: &Path,
-    dest: &Path,
-    overwrite: bool,
-    observed: Option<&str>,
-) -> Result<(Value, String)> {
+pub fn save(working: &Path, song: &mut music::SavedSong) -> Result<Value> {
+    check_destination(working, song.path())?;
+    song.save(working)
+}
+
+fn check_destination(working: &Path, dest: &Path) -> Result<()> {
     let working = working.canonicalize()?;
     let work_dir = working.parent().context("Missing working folder")?;
-    let name = dest
-        .file_stem()
+    dest.file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| is_song_path(dest) && !s.trim().is_empty())
         .context("Choose a .phlp name for the song")?;
@@ -389,8 +384,7 @@ pub(crate) fn save_observed(
         !target_dir.starts_with(work_dir),
         "Choose a folder outside Philoop's working directory"
     );
-    let dest = target_dir.join(format!("{name}.{EXTENSION}"));
-    music::save_snapshot(&working, &dest, overwrite, true, observed)
+    Ok(())
 }
 
 /// Windows can hold a file a moment after its last use, for example while
@@ -524,7 +518,7 @@ mod tests {
         let saved = Desk::default().request(&json!({"op":"new","path":groove}), false)?;
         let mut work = Working::create(&base)?;
         let path = work.dir().join("Groove.phlp");
-        music::save_workspace(&groove, &path, false, false)?;
+        music::copy_workspace(&groove, &path)?;
         let mut desk = Desk::default();
         let opened = desk.request(&json!({"op":"open","path":path}), false)?;
         work.describe("Groove", saved["digest"].as_str(), Some(groove.as_path()))?;
@@ -637,7 +631,7 @@ mod tests {
         let first = desk.request(&json!({"op":"new","path":ws}), false)?;
         let dest = tempfile::tempdir()?;
         let song = dest.path().join("My Song.phlp");
-        let saved = save(&ws, &song, false)?;
+        let (saved, mut target) = save_as(&ws, &song)?;
         assert_eq!(saved["digest"], first["digest"]);
         assert!(listing(dest.path())?.iter().all(|n| !n.ends_with(".json")));
         let edited = desk.request(
@@ -645,12 +639,12 @@ mod tests {
             false,
         )?;
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
-        assert!(save(&ws, &song, false).is_err());
+        assert!(save_as(&ws, &song).is_err());
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
-        let updated = save(&ws, &song, true)?;
+        let updated = save(&ws, &mut target)?;
         assert_eq!(updated["digest"], edited["digest"]);
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 95]]));
-        assert!(save(&ws, &work.dir().join("Inside.phlp"), false).is_err());
+        assert!(save_as(&ws, &work.dir().join("Inside.phlp")).is_err());
         Ok(())
     }
 }

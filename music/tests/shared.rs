@@ -1,5 +1,5 @@
 use anyhow::Result;
-use philoop_music::{project, render, save_workspace, Registry};
+use philoop_music::{project, render, save_as, Registry};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
@@ -64,7 +64,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let copy_ordinary = copy_dir.path().join("ordinary");
     fs::write(&copy_ordinary, "new file")?;
     let reopened = copy_dir.path().join("saved.phlp");
-    let b = save_workspace(&db, &reopened, false, true)?;
+    let (b, mut saved_song) = save_as(&db, &reopened)?;
     assert_eq!(b["score"], v["score"]);
     let heard = render(
         &db,
@@ -88,7 +88,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     same_access(&reopened, &copy_ordinary)?;
     same_access(&copy_dir.path().join("take.wav"), &copy_ordinary)?;
 
-    assert!(save_workspace(&db, &source, false, true).is_err());
+    assert!(save_as(&db, &source).is_err());
     assert_eq!(before, fs::metadata(&source)?.permissions());
     assert_eq!(fs::read(&source)?, bytes);
 
@@ -98,7 +98,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
             {"path":["tracks","backing","gain"],"value":0.5}
         ]}),
     )?;
-    let updated = save_workspace(&db, &reopened, true, true)?;
+    let updated = saved_song.save(&db)?;
     assert_eq!(updated["token"], edited["token"]);
     assert_eq!(updated["score"]["tracks"]["backing"]["gain"], 0.5);
     same_access(&reopened, &copy_ordinary)?;
@@ -106,7 +106,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let journal = copy_dir.path().join("saved.phlp-journal");
     fs::write(&journal, b"another writer's journal")?;
     let saved = fs::read(&reopened)?;
-    assert!(save_workspace(&db, &reopened, true, true).is_err());
+    assert!(saved_song.save(&db).is_err());
     assert_eq!(fs::read(&reopened)?, saved);
     assert_eq!(fs::read(&journal)?, b"another writer's journal");
     Ok(())

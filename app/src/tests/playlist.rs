@@ -156,7 +156,7 @@ fn notes(d: &Desktop, clip: &str) -> usize {
 fn remove_note(d: &mut Desktop, clip: &str) {
     let old = token(d);
     d.app
-        .fl_edit(json!({"op":"notes","clip":clip,"remove":["kick-0"]}));
+        .edit(json!({"op":"notes","clip":clip,"remove":["kick-0"]}));
     settle(d, &old);
     assert_eq!(notes(d, clip), 2);
 }
@@ -598,7 +598,7 @@ fn nested_drums() -> Desktop {
         json!({"op":"track","track":"kit","gain":0.25}),
     ] {
         let old = token(&d);
-        d.app.fl_edit(op);
+        d.app.edit(op);
         settle(&mut d, &old);
     }
     d
@@ -845,7 +845,7 @@ fn headers_select_group_and_move_tracks_with_their_strips() {
     let mut d = open();
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"group_tracks","id":"mix","tracks":["kick","snare","hat"]}));
+        .edit(json!({"op":"group_tracks","id":"mix","tracks":["kick","snare","hat"]}));
     settle(&mut d, &t);
     d.tap(at(&d, "track-kick"));
     d.tap_with(at(&d, "track-hat"), Modifiers::SHIFT);
@@ -1125,8 +1125,7 @@ fn scrolling_reaches_the_drop_area_and_ctrl_wheel_zooms_around_the_pointer() {
     let mut d = open();
     for _ in 0..12 {
         let t = token(&d);
-        d.app
-            .fl_edit_later(json!({"op":"add_track","kind":"instrument"}));
+        d.app.edit(json!({"op":"add_track","kind":"instrument"}));
         settle(&mut d, &t);
     }
     d.motion(spot(&d, 3, TICKS));
@@ -1173,7 +1172,7 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     wav(&file, 24007, 0.125);
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":3 * BAR}));
+        .edit(json!({"op":"import","path":file,"start":3 * BAR}));
     settle(&mut d, &t);
     d.key(Key::E, Modifiers::NONE);
     d.tap(at(&d, "audio-sound"));
@@ -1366,13 +1365,13 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
         "Right":{"op":"add","a":"right","b":"wet_r"}
     },"outputs":["Left","Right"]}});
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["effects","echo"],"value":echo},
         {"path":["tracks","keys","effects"],"value":["colour","echo"]}
     ]}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_clip","clip":"keys.8"}));
+    d.app.edit(json!({"op":"delete_clip","clip":"keys.8"}));
     settle(&mut d, &t);
     let reference = d.reference();
     assert_ne!(reference[..2048], reference[672000..674048]);
@@ -1486,13 +1485,13 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     d.app
-        .fl_edit_later(json!({"op":"instrument","track":"sampler","file":kick}));
+        .edit(json!({"op":"instrument","track":"sampler","file":kick}));
     d.saved();
     let t = token(&d);
     d.tap(spot(&d, 1, 100.));
     settle(&mut d, &t);
     d.app
-        .fl_edit(json!({"op":"notes","clip":"sampler.1","set":{"last":
+        .edit(json!({"op":"notes","clip":"sampler.1","set":{"last":
         {"tick":3600,"duration":240,"pitch":60,"velocity":110}}}));
     d.saved();
     assert_eq!(on_track(&d, 1), [0]);
@@ -1669,12 +1668,11 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_midi_clip() {
     let file = d.dir.path().join("sound.wav");
     wav(&file, 24000, 0.125);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"add_track","kind":"audio","id":"target"}));
+        .edit(json!({"op":"add_track","kind":"audio","id":"target"}));
     settle(&mut d, &t);
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
     let t = token(&d);
@@ -1716,12 +1714,11 @@ fn audio_moves_close_and_reopen() {
     let file = d.dir.path().join("sound.wav");
     wav(&file, 48000, 0.125);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"add_track","kind":"audio","id":"target"}));
+        .edit(json!({"op":"add_track","kind":"audio","id":"target"}));
     settle(&mut d, &t);
     let bar = ruler(&d, TICKS).x - ruler(&d, 0.).x;
     let lock = lock_writer(&d);
@@ -1990,8 +1987,7 @@ fn mute_slip_slice_zoom_and_playback_tools_work_like_fl_studio() {
     let file = d.dir.path().join("slip.wav");
     wav(&file, 48000, 0.25);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     let t = token(&d);
     let amid = spot(&d, 8, 960.);
@@ -2133,8 +2129,7 @@ fn right_and_left_edge_clip_trimming_for_midi_and_audio_clips() {
     let file = d.dir.path().join("trim.wav");
     wav(&file, 48000, 0.25);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     let t = token(&d);
     let a_right = spot(&d, 8, 1920.) - vec2(2., 0.);
@@ -2268,8 +2263,7 @@ fn audio_clip_properties_and_quick_reverse_pitch_shortcuts() {
         .collect();
     std::fs::write(&file, philoop::listen::wav(48000, &ramp, false).unwrap()).unwrap();
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
 
     d.tap_with(at(&d, "audio-prop"), Modifiers::COMMAND);
@@ -2492,7 +2486,7 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
     d.frame(vec![]);
     assert!(d.app.playlist_typing().is_some());
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_clip","clip":"kick.1"}));
+    d.app.edit(json!({"op":"delete_clip","clip":"kick.1"}));
     settle(&mut d, &t);
     d.frame(vec![]);
     assert!(
@@ -2507,7 +2501,7 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
     d.frame(vec![]);
     assert!(texts(&mut d).iter().any(|t| t == "Open in Piano roll"));
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_clip","clip":"kick.2"}));
+    d.app.edit(json!({"op":"delete_clip","clip":"kick.2"}));
     settle(&mut d, &t);
     d.frame(vec![]);
     assert!(
@@ -2518,15 +2512,14 @@ fn stale_clip_menu_rename_and_props_clear_when_target_disappears() {
     let file = d.dir.path().join("gone.wav");
     wav(&file, 24000, 0.25);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     let pos = at(&d, "audio-gone");
     double(&mut d, pos);
     d.frame(vec![]);
     assert!(d.app.playlist_props_open());
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"undo"}));
+    d.app.edit(json!({"op":"undo"}));
     settle(&mut d, &t);
     d.frame(vec![]);
     assert!(
@@ -2545,7 +2538,7 @@ fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
     d.tap_with(spot(&d, 2, 0.5 * TICKS), Modifiers::SHIFT);
     d.key(Key::C, Modifiers::COMMAND);
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_track","track":"snare"}));
+    d.app.edit(json!({"op":"delete_track","track":"snare"}));
     settle(&mut d, &t);
     d.app.select_track("pad");
     d.frame(vec![]);
@@ -2575,8 +2568,7 @@ fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
     let file = d.dir.path().join("clip1.wav");
     wav(&file, 24000, 0.25);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     d.tap(at(&d, "audio-clip1"));
     d.key(Key::C, Modifiers::COMMAND);
@@ -2594,8 +2586,7 @@ fn clipboard_paste_survives_deleted_track_and_clears_across_songs() {
     let file2 = d.dir.path().join("clip2.wav");
     wav(&file2, 24000, 0.2);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file2,"start":0}));
+    d.app.edit(json!({"op":"import","path":file2,"start":0}));
     settle(&mut d, &t);
     let t = token(&d);
     d.app.status.clear();

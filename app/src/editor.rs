@@ -8,6 +8,9 @@ mod browser;
 mod faceplate;
 mod instrument;
 mod mixer;
+mod parameter;
+use parameter::EqField;
+pub(crate) use parameter::{Parameter, TypeValue};
 mod playlist;
 mod plugin_ui;
 mod roll;
@@ -57,17 +60,6 @@ pub(crate) struct RenameColor {
     pub(crate) color: Option<String>,
     pub(crate) focus: bool,
     pub(crate) seed: usize,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct TypeValue {
-    pub(crate) path: Vec<String>,
-    pub(crate) label: String,
-    pub(crate) text: String,
-    pub(crate) min: f64,
-    pub(crate) max: f64,
-    pub(crate) percent: bool,
-    pub(crate) focus: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,7 +156,7 @@ pub(crate) struct State {
     hint: Option<String>,
     pub(crate) clipboard: Clipboard,
     pub(crate) rename: RenameColor,
-    pub(crate) type_value: TypeValue,
+    pub(crate) type_value: Option<TypeValue>,
     pub(crate) save_plugin_prompt: Option<SavePluginPrompt>,
     pub(crate) global_snap: usize,
     pub(crate) allow_left_resize: bool,
@@ -198,7 +190,7 @@ impl Default for State {
             hint: None,
             clipboard: Clipboard::default(),
             rename: RenameColor::default(),
-            type_value: TypeValue::default(),
+            type_value: None,
             save_plugin_prompt: None,
             global_snap: 0,
             allow_left_resize: true,
@@ -259,129 +251,9 @@ pub(crate) fn clock_bars_text(
 }
 
 impl Studio {
-    pub(crate) fn fl_edit(&mut self, op: Value) {
-        self.page_write(op);
-    }
-
-    pub(crate) fn fl_edit_later(&mut self, op: Value) {
-        self.queue_file_edit(op);
-    }
-
-    pub(crate) fn fl_ride(&mut self, path: &[&str], value: f64) {
-        if path == ["playlist", "swing"] || self.reloading || self.pages.needs_refresh {
-            return;
-        }
-        self.preview(json!({"op":"ride","phase":"hold","edits":[{"path":path,"value":value}]}));
-    }
-
-    pub(crate) fn fl_ride_commit(&mut self, path: &[&str], value: f64) {
-        let Some(op) = ride_op(path, value) else {
-            self.fl_ride_cancel();
-            return;
-        };
-        if path == ["playlist", "swing"] {
-            self.fl_edit(op);
-            return;
-        }
-        let before = self.pages.saves.count();
-        self.fl_edit(op);
-        if self.pages.saves.count() > before {
-            self.pages.saves.riding = true;
-            self.native(
-                json!({"op":"ride","phase":"release","edits":[{"path":path,"value":value}]}),
-            );
-            self.gesture = None;
-        } else {
-            self.cancel_preview();
-        }
-    }
-
-    pub(crate) fn fl_ride_cancel(&mut self) {
-        self.cancel_preview();
-    }
-
-    pub(crate) fn fl_control(&mut self, path: &[&str], live: &Live) {
-        if let Some(hint) = &live.hint {
-            self.hint(hint.clone());
-        }
-        if live.cancel {
-            self.fl_ride_cancel();
-        } else if live.commit {
-            self.fl_ride_commit(path, live.value);
-        } else if live.changed {
-            self.fl_ride(path, live.value);
-        }
-    }
-
     pub(crate) fn fl_level_track(&self, id: &str) -> [f32; 2] {
         let now = self.ctx.input(|i| i.time);
         Meters::level(&self.editor.meters.tracks, id, now)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fl_control_menu(
-        &mut self,
-        ui: &mut Ui,
-        path: &[&str],
-        label: &str,
-        live: &Live,
-        default: f64,
-        min: f64,
-        max: f64,
-        percent: bool,
-    ) {
-        self.fl_control(path, live);
-        let popup = live.response.id.with("val-menu");
-        if live.menu {
-            ui.memory_mut(|m| m.open_popup(popup));
-        }
-        let mut commit = None;
-        let mut open_type = false;
-        let copied = self.editor.clipboard.value;
-        popup_below_widget(
-            ui,
-            popup,
-            &live.response,
-            PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                ui.set_min_width(136.);
-                if ui.button("Reset").clicked() {
-                    commit = Some(default);
-                }
-                if ui.button("Copy value").clicked() {
-                    self.editor.clipboard.value = Some(live.value);
-                }
-                if ui
-                    .add_enabled(copied.is_some(), Button::new("Paste value"))
-                    .clicked()
-                {
-                    if let Some(v) = copied {
-                        commit = Some(v.clamp(min, max));
-                    }
-                }
-                if ui.button("Type in value…").clicked() {
-                    open_type = true;
-                }
-            },
-        );
-        if let Some(v) = commit {
-            self.fl_ride_commit(path, v);
-        }
-        if open_type {
-            self.editor.type_value = TypeValue {
-                path: path.iter().map(|s| (*s).to_owned()).collect(),
-                label: label.to_owned(),
-                text: if percent {
-                    format!("{:.1}", live.value * 100.)
-                } else {
-                    format!("{:.3}", live.value)
-                },
-                min,
-                max,
-                percent,
-                focus: true,
-            };
-        }
     }
 
     fn save_instrument_item(&mut self, ui: &mut Ui, track: &philoop::TrackView, probe: &str) {
@@ -539,7 +411,7 @@ impl Studio {
                 let text = self.editor.rename.text.trim().to_owned();
                 let color = self.editor.rename.color.clone();
                 if !text.is_empty() {
-                    self.fl_edit(match target {
+                    self.edit(match target {
                         RenameTarget::Clip(id) => {
                             json!({"op":"clip","clip":id,"name":text,"color":color})
                         }
@@ -553,71 +425,7 @@ impl Studio {
                 self.editor.rename.target = None;
             }
         }
-        if !self.editor.type_value.path.is_empty() {
-            let mut open = true;
-            let mut commit = None;
-            let modal = crate::modal::Modal::new(
-                Id::new("fl-type-value"),
-                format!("Type in value — {}", self.editor.type_value.label),
-            )
-            .min_width(240.)
-            .show(ctx, |ui| {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut self.editor.type_value.text).desired_width(180.),
-                );
-                if self.editor.type_value.focus {
-                    resp.request_focus();
-                    self.editor.type_value.focus = false;
-                }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(6.);
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || enter {
-                        let raw = self.editor.type_value.text.trim();
-                        let lower = raw.to_ascii_lowercase();
-                        let parsed = if let Some(db_str) = lower.strip_suffix("db") {
-                            db_str
-                                .trim()
-                                .parse::<f64>()
-                                .ok()
-                                .map(|d| 10.0_f64.powf(d / 20.0))
-                        } else {
-                            raw.trim_end_matches('%')
-                                .trim()
-                                .parse::<f64>()
-                                .ok()
-                                .map(|v| {
-                                    if self.editor.type_value.percent {
-                                        v / 100.
-                                    } else {
-                                        v
-                                    }
-                                })
-                        };
-                        if let Some(v) = parsed {
-                            commit = Some(
-                                v.clamp(self.editor.type_value.min, self.editor.type_value.max),
-                            );
-                        }
-                        open = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        open = false;
-                    }
-                });
-            });
-            if modal.dismissed {
-                open = false;
-            }
-            if let Some(v) = commit {
-                let owned = self.editor.type_value.path.clone();
-                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                self.fl_ride_commit(&refs, v);
-            }
-            if !open {
-                self.editor.type_value.path.clear();
-            }
-        }
+        self.show_type_value(ctx);
         if let Some(target) = self
             .editor
             .save_plugin_prompt
@@ -938,24 +746,11 @@ impl Studio {
                 };
                 spec["op"] != "pact"
             });
-        let type_value_gone = match self
+        let type_value_gone = self
             .editor
             .type_value
-            .path
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            [] => false,
-            ["tracks", track, "sends", bus] => {
-                !exists(track) || d.score["tracks"][*track]["sends"].get(*bus).is_none()
-            }
-            ["tracks", track, ..] => !exists(track),
-            ["playlist", "fx", effect, ..] => d.score["effects"].get(*effect).is_none(),
-            ["playlist", "swing"] => false,
-            _ => true,
-        };
+            .as_ref()
+            .is_some_and(|v| !v.exists(d));
         for win in gone {
             self.window_do(Act::Forget, win);
         }
@@ -969,7 +764,7 @@ impl Studio {
             self.editor.save_plugin_prompt = None;
         }
         if type_value_gone {
-            self.editor.type_value.path.clear();
+            self.editor.type_value = None;
         }
     }
 
@@ -1430,64 +1225,9 @@ impl Meters {
 
 pub(crate) const TOP: f32 = 64.;
 
-fn ride_op(path: &[&str], value: f64) -> Option<Value> {
-    match path {
-        ["tracks", track, field @ ("gain" | "pan" | "stereo_sep")] => {
-            Some(json!({"op":"track","track":track,(*field):value}))
-        }
-        ["tracks", track, "sends", bus] => {
-            Some(json!({"op":"send","track":track,"to":bus,"gain":value}))
-        }
-        ["tracks", track, "eq", band, field @ ("db" | "hz" | "width")] => {
-            let band: u64 = band.parse().ok()?;
-            Some(json!({"op":"track_eq","track":track,"band":band,(*field):value}))
-        }
-        ["playlist", "swing"] => Some(json!({"op":"swing","swing":value})),
-        ["playlist", "fx", effect, "mix"] => {
-            Some(json!({"op":"effect_mix","effect":effect,"mix":value}))
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_ride_saves_as_the_matching_operation() {
-        for (path, op) in [
-            (
-                vec!["tracks", "backing", "gain"],
-                json!({"op":"track","track":"backing","gain":0.5}),
-            ),
-            (
-                vec!["tracks", "keys", "pan"],
-                json!({"op":"track","track":"keys","pan":0.5}),
-            ),
-            (
-                vec!["tracks", "keys", "stereo_sep"],
-                json!({"op":"track","track":"keys","stereo_sep":0.5}),
-            ),
-            (
-                vec!["tracks", "keys", "sends", "room"],
-                json!({"op":"send","track":"keys","to":"room","gain":0.5}),
-            ),
-            (
-                vec!["tracks", "keys", "eq", "1", "db"],
-                json!({"op":"track_eq","track":"keys","band":1,"db":0.5}),
-            ),
-            (
-                vec!["playlist", "fx", "verb", "mix"],
-                json!({"op":"effect_mix","effect":"verb","mix":0.5}),
-            ),
-            (vec!["playlist", "swing"], json!({"op":"swing","swing":0.5})),
-        ] {
-            assert_eq!(ride_op(&path, 0.5), Some(op));
-        }
-        assert_eq!(ride_op(&["tracks", "keys", "mute"], 1.), None);
-        assert_eq!(ride_op(&["notes", "a", "pitch"], 60.), None);
-    }
 
     #[test]
     fn a_meter_rises_at_once_and_falls_24_db_a_second() {

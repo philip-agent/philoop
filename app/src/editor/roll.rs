@@ -4419,7 +4419,7 @@ impl Studio {
         if !remove.is_empty() {
             op["remove"] = json!(remove);
         }
-        self.fl_edit(op);
+        self.edit(op);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4805,9 +4805,7 @@ impl Studio {
             .map(|n| format!("Marker {n}"))
             .find(|n| !d.playlist.markers.contains_key(n))
             .unwrap();
-        self.fl_edit(
-            json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]}),
-        );
+        self.edit(Edit::Marker { name: &name, tick });
     }
 
     fn roll_playhead(&self, d: &Pages, clip: &MidiClip) -> Option<f64> {

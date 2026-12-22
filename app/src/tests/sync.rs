@@ -342,6 +342,67 @@ fn closing_defers_queued_refreshes_until_close_is_cancelled() {
 }
 
 #[test]
+fn a_new_bus_and_its_send_are_queued_together_without_previewing_either() {
+    let mut d = super::pages::open();
+    fn score(d: &Desktop) -> &Value {
+        &d.app.song.as_ref().unwrap().pages.as_ref().unwrap().score
+    }
+    let before = score(&d).clone();
+    assert!(d.app.edit(Edit::Marker {
+        name: "Intro",
+        tick: 0
+    }));
+    assert!(d.app.edit(Edit::SendToNewBus("kick")));
+    assert!(!d.app.edit(json!({"op":"track","track":"kick","mute":true})));
+    d.app.show_release();
+    assert_eq!(score(&d)["playlist"]["markers"]["Intro"], 0);
+    assert_eq!(score(&d)["tracks"], before["tracks"]);
+    assert!(!d.app.status.contains("Checking edit"));
+    d.saved();
+    assert_eq!(score(&d)["tracks"]["kick"]["sends"]["bus-1"], 1.0);
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.saved();
+    assert!(score(&d)["tracks"]["bus-1"].is_object());
+    assert!(score(&d)["tracks"]["kick"]["sends"]["bus-1"].is_null());
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.saved();
+    assert_eq!(score(&d)["tracks"], before["tracks"]);
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.saved();
+    assert_eq!(score(&d), &before);
+}
+
+#[test]
+fn submitting_a_control_always_ends_its_preview() {
+    let mut d = super::pages::open();
+    let level = crate::editor::Parameter::Gain("kick".into());
+    let initial = super::pages::token(&d);
+    for blocked in [true, false] {
+        level.hold(&mut d.app, 0.25);
+        assert!(d.app.gesture.is_some());
+        d.app.pages.needs_refresh = blocked;
+        assert_eq!(d.app.edit(Edit::Control(&level, 0.25)), !blocked);
+        assert!(d.app.gesture.is_none());
+        d.app.pages.needs_refresh = false;
+        d.saved();
+        assert_eq!(super::pages::token(&d) == initial, blocked);
+    }
+}
+
+#[test]
+fn a_rejected_new_bus_request_retains_both_steps_in_order() {
+    let mut d = super::pages::open();
+    d.app.pages.needs_refresh = true;
+    assert!(!d.app.edit(Edit::SendToNewBus("kick")));
+    let edits = &d.app.unconfirmed;
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0]["edit"]["op"], "add_track");
+    assert_eq!(edits[1]["edit"]["op"], "send");
+    assert_eq!(edits[1]["edit"]["to"], edits[0]["edit"]["id"]);
+    assert!(!d.app.pending());
+}
+
+#[test]
 fn deferred_file_edits_are_accepted_once_or_explicitly_unconfirmed() {
     let mut failures = vec![];
     for reason in ["refresh", "busy", "changed"] {
@@ -356,7 +417,7 @@ fn deferred_file_edits_are_accepted_once_or_explicitly_unconfirmed() {
                 d.app.pages.cancel_drag();
             }
         }
-        d.app.fl_edit_later(command.clone());
+        d.app.edit(command.clone());
         if reason == "busy" {
             d.app.control.as_mut().unwrap().pending -= 1;
         }

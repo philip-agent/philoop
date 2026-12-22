@@ -129,7 +129,7 @@ fn the_file_menu_reaches_its_actions() {
     d.click(trust);
     d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Other");
     let t = token(&d);
-    d.app.page_write(json!({"op":"tempo","bpm":115}));
+    d.app.edit(json!({"op":"tempo","bpm":115}));
     settle(&mut d, &t);
     assert!(d.app.dirty());
     menu(&mut d, "FILE", "save");
@@ -538,7 +538,7 @@ fn draft_tracks_follow_the_mix_and_reuse_the_saved_waveform() {
     let mut d = pages::open();
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"clone_track","track":"keys","id":"echo"}));
+        .edit(json!({"op":"clone_track","track":"keys","id":"echo"}));
     d.app.show_release();
     let view = &data(&d).view;
     assert_eq!(view.tracks[4].id, "echo");
@@ -547,7 +547,7 @@ fn draft_tracks_follow_the_mix_and_reuse_the_saved_waveform() {
     settle(&mut d, &t);
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"group_tracks","tracks":["keys","echo"],"id":"bus"}));
+        .edit(json!({"op":"group_tracks","tracks":["keys","echo"],"id":"bus"}));
     d.app.show_release();
     assert_eq!(data(&d).view.tracks[3].id, "bus");
     assert_eq!(d.app.song.as_ref().unwrap().tracks[4].id, "bus");
@@ -570,7 +570,7 @@ fn removing_a_track_forgets_its_clip_focus_and_instrument() {
         .windows
         .is_visible(&Win::Instrument("keys".into())));
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_track","track":"keys"}));
+    d.app.edit(json!({"op":"delete_track","track":"keys"}));
     settle(&mut d, &t);
     assert!(d.app.editor.windows.instruments().is_empty());
     assert_eq!(d.app.editor.clip, None);
@@ -718,7 +718,7 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     d.frame(vec![]);
     assert!(!d.app.playing);
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"tempo","bpm":100}));
+    d.app.edit(json!({"op":"tempo","bpm":100}));
     settle(&mut d, &t);
     let t = token(&d);
     send(&plugin, tap(Key::Z, Modifiers::COMMAND));
@@ -793,7 +793,7 @@ fn stale_rename_and_type_value_popups_close_when_target_disappears() {
         Some(crate::editor::RenameTarget::Track("snare".into()))
     );
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_track","track":"snare"}));
+    d.app.edit(json!({"op":"delete_track","track":"snare"}));
     settle(&mut d, &t);
     assert_eq!(
         d.app.editor.rename.target, None,
@@ -809,57 +809,51 @@ fn stale_rename_and_type_value_popups_close_when_target_disappears() {
         Some(crate::editor::RenameTarget::Clip("kick.1".into()))
     );
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_clip","clip":"kick.1"}));
+    d.app.edit(json!({"op":"delete_clip","clip":"kick.1"}));
     settle(&mut d, &t);
     assert_eq!(
         d.app.editor.rename.target, None,
         "Rename & color popup must close when its clip is deleted"
     );
 
-    d.app.editor.type_value.path = vec!["tracks".into(), "hat".into(), "gain".into()];
+    use crate::editor::{Parameter, TypeValue};
+    d.app.editor.type_value = Some(TypeValue::new(Parameter::Gain("hat".into()), "Gain", 1.));
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_track","track":"hat"}));
+    d.app.edit(json!({"op":"delete_track","track":"hat"}));
     settle(&mut d, &t);
     assert!(
-        d.app.editor.type_value.path.is_empty(),
+        d.app.editor.type_value.is_none(),
         "Type in value popup must close when its track is deleted"
     );
 
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
+        .edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app
-        .fl_edit(json!({"op":"send","track":"keys","to":"room"}));
+    d.app.edit(json!({"op":"send","track":"keys","to":"room"}));
     settle(&mut d, &t);
-    d.app.editor.type_value.path = vec![
-        "tracks".into(),
-        "keys".into(),
-        "sends".into(),
-        "room".into(),
-    ];
+    d.app.editor.type_value = Some(TypeValue::new(
+        Parameter::Send("keys".into(), "room".into()),
+        "Send",
+        1.,
+    ));
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"send","track":"keys","to":"room","remove":true}));
+        .edit(json!({"op":"send","track":"keys","to":"room","remove":true}));
     settle(&mut d, &t);
     assert!(
-        d.app.editor.type_value.path.is_empty(),
+        d.app.editor.type_value.is_none(),
         "Type in value popup must close when its send is removed"
     );
 
-    d.app.editor.type_value.path = vec![
-        "playlist".into(),
-        "fx".into(),
-        "colour".into(),
-        "mix".into(),
-    ];
+    d.app.editor.type_value = Some(TypeValue::new(Parameter::Mix("colour".into()), "Mix", 1.));
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"remove_effect","track":"keys","slot":1}));
+        .edit(json!({"op":"remove_effect","track":"keys","slot":1}));
     settle(&mut d, &t);
     assert!(
-        d.app.editor.type_value.path.is_empty(),
+        d.app.editor.type_value.is_none(),
         "Type in value popup must close when its effect is removed"
     );
 }
@@ -872,8 +866,7 @@ fn opening_another_song_clears_copied_clips_with_mixer_focused() {
     let file = d.dir.path().join("copyme.wav");
     wav(&file, 12000);
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":file,"start":0}));
+    d.app.edit(json!({"op":"import","path":file,"start":0}));
     settle(&mut d, &t);
     d.key(Key::A, Modifiers::COMMAND);
     d.key(Key::C, Modifiers::COMMAND);
@@ -900,7 +893,7 @@ fn opening_another_song_clears_copied_clips_with_mixer_focused() {
 fn ctrl_alt_shortcuts_do_not_trigger_save_open_new_or_history() {
     let mut d = super::untitled::launch();
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"tempo","bpm":110}));
+    d.app.edit(json!({"op":"tempo","bpm":110}));
     settle(&mut d, &t);
     assert!(d.app.dirty());
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "110");

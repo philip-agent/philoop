@@ -116,8 +116,7 @@ impl Studio {
                         self.stop_transport();
                         self.position = at;
                     }
-                    self.queue_page(json!({"op":"tempo","bpm":philoop::tempo_value(value)}));
-                    if self.pages.saves.active() {
+                    if self.edit(Edit::Tempo(value)) {
                         self.tempo.sent = Some(value);
                     } else {
                         self.resume_playback();

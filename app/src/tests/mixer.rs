@@ -1076,8 +1076,7 @@ fn gain_stage_matches_the_track_width() {
     }
     wav.finalize().unwrap();
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":path,"start":0}));
+    d.app.edit(json!({"op":"import","path":path,"start":0}));
     settle(&mut d, &t);
     let original = d.reference();
     for (track, slot) in [("keys", 2), ("mono", 1), ("mono", 2)] {
@@ -1129,14 +1128,14 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[1280..2304]);
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","events"],"value":[{"frame":4096,"value":240,"ramp":256}]}]}));
+    d.app.edit(json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","events"],"value":[{"frame":4096,"value":240,"ramp":256}]}]}));
     settle(&mut d, &t);
     let after = d.reference();
     assert!(first[4096..12288] != after[4096..12288]);
     compare(&d.pull(12288 - 2304), &after[2304..12288]);
     let old = token(&d);
     d.app
-        .fl_edit(json!({"op":"edit_patch","id":"colour","graph":{}}));
+        .edit(json!({"op":"edit_patch","id":"colour","graph":{}}));
     saved(&mut d);
     assert_eq!(old, token(&d));
     assert_eq!(epoch, d.status()["epoch"]);
@@ -1178,8 +1177,7 @@ fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     let wav = d.dir.path().join("Probe.wav");
     std::fs::write(&wav, philoop::listen::wav(48000, &x, false).unwrap()).unwrap();
     let t = token(&d);
-    d.app
-        .fl_edit_later(json!({"op":"import","path":wav,"start":0}));
+    d.app.edit(json!({"op":"import","path":wav,"start":0}));
     settle(&mut d, &t);
     compare(&d.reference()[..x.len()], &x);
     front(&mut d);
@@ -1191,7 +1189,7 @@ fn rack(d: &mut Desktop) {
     let delay = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Left":{"op":"delay","input":"L","frames":512,"feedback":0.5},"Right":{"op":"delay","input":"R","frames":512,"feedback":0.5}},"outputs":["Left","Right"]}});
     let amp = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Gain":{"op":"control","value":0.5},"Left":{"op":"mul","a":"L","b":"Gain"},"Right":{"op":"mul","a":"R","b":"Gain"}},"outputs":["Left","Right"]}});
     let t = token(d);
-    d.app.fl_edit(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["effects","echo"],"value":delay},
         {"path":["effects","amp"],"value":amp},
         {"path":["tracks","probe","effects"],"value":["echo","amp"]}
@@ -1510,7 +1508,7 @@ fn lab_automate() {
         }
     }
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"arrange","edits":[{"path":["effects","amp","graph","nodes","Gain","events"],"value":[{"frame":1536,"value":0.75,"ramp":1024},{"frame":3584,"value":0.125,"ramp":512}]}]}));
+    d.app.edit(json!({"op":"arrange","edits":[{"path":["effects","amp","graph","nodes","Gain","events"],"value":[{"frame":1536,"value":0.75,"ramp":1024},{"frame":3584,"value":0.125,"ramp":512}]}]}));
     settle(&mut d, &t);
     a.extend(d.pull(1024));
     lab_clock(&d, &e, 2048);
@@ -1848,7 +1846,7 @@ fn delay_dialog_closes_when_target_track_is_deleted() {
         "custom delay dialog should open"
     );
     let t = token(&d);
-    d.app.fl_edit(json!({"op":"delete_track","track":"snare"}));
+    d.app.edit(json!({"op":"delete_track","track":"snare"}));
     settle(&mut d, &t);
     d.frame(vec![]);
     assert!(
@@ -1866,11 +1864,10 @@ fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
     let mut d = open();
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
+        .edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app
-        .fl_edit(json!({"op":"send","track":"keys","to":"room"}));
+    d.app.edit(json!({"op":"send","track":"keys","to":"room"}));
     settle(&mut d, &t);
     click(&mut d, "mixer-keys");
 
@@ -1882,7 +1879,7 @@ fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
         let lock = lock_writer(&d);
         drag(&mut d, probe, delta);
         assert!(
-            d.app.pages.saves.active() && d.app.pages.saves.riding,
+            d.app.pages.saves.active() && d.app.pages.saves.mixer_only(),
             "{label}: ride save should be in flight under writer lock"
         );
         d.space();

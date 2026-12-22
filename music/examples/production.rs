@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use philoop_music::{compare_phrases, project, save_workspace};
+use philoop_music::{compare_phrases, copy_workspace, project};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -74,7 +74,7 @@ fn main() -> Result<()> {
             )?;
         }
         let copy = dir.join(format!("{name}.phlp"));
-        let snap = save_workspace(&db, &copy, false, false)?;
+        let snap = copy_workspace(&db, &copy)?;
         saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(
             &copy,

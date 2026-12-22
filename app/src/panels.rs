@@ -252,7 +252,7 @@ impl Studio {
                     .ok()
                     .filter(|m| *m != s.meter)
                 {
-                    self.page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
+                    self.edit(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
                 }
                 if let Some(d) = &s.pages {
                     ui.add_space(12.);
@@ -271,7 +271,7 @@ impl Studio {
                         );
                     });
                     if law != d.view.pan_law {
-                        self.page_write(json!({"op":"pan_law","pan_law":law}));
+                        self.edit(json!({"op":"pan_law","pan_law":law}));
                     }
                 }
             }

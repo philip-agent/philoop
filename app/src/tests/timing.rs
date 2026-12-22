@@ -315,16 +315,16 @@ fn deadline_matrix() {
                     assert!(start.elapsed() < duration + Duration::from_secs(10));
                     let t = Instant::now();
                     let pan = 0.48 + 0.36 * (count as f64 / 12.).sin();
-                    let path = ["tracks", "backing", "pan"];
+                    let parameter = crate::editor::Parameter::Pan("backing".into());
                     if drag && t.duration_since(start) < duration - Duration::from_millis(300) {
                         if !held {
                             d.grab();
                             held = true
                         }
-                        d.app.fl_ride(&path, pan);
+                        parameter.hold(&mut d.app, pan);
                         d.frame(vec![])
                     } else if held {
-                        d.app.fl_ride_commit(&path, pan);
+                        d.app.edit(Edit::Control(&parameter, pan));
                         d.button(HOLD, false);
                         held = false
                     } else {

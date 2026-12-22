@@ -569,7 +569,7 @@ fn trimmed_clip_starts_at_bar_one_and_edits_source_ticks() {
     let mut d = pages::open();
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"trim_clip","clip":"snare.6","offset":960,"length":2880}));
+        .edit(json!({"op":"trim_clip","clip":"snare.6","offset":960,"length":2880}));
     settle(&mut d, &t);
     show(&mut d, "snare.6");
     d.app.editor.bottom.height = Some(740.);
@@ -1095,7 +1095,7 @@ fn scope(control: &str, shared: bool) {
         json!({"op":"duplicate_clip","clip":"snare.1","id":"snare.8","tick":7*3840,"linked":shared}),
     ] {
         let t = token(&d);
-        d.app.fl_edit(op);
+        d.app.edit(op);
         settle(&mut d, &t);
     }
     show(&mut d, "snare.8");
@@ -1796,7 +1796,7 @@ fn stale_note_properties_and_score_tool_reset_after_trim_or_note_delete() {
     d.frame(vec![]);
     assert!(d.app.roll_has_note_prop());
     let t = token(&d);
-    d.app.fl_edit(json!({
+    d.app.edit(json!({
         "op": "trim_clip",
         "clip": "keys.1",
         "tick": 960,
@@ -1819,7 +1819,7 @@ fn stale_note_properties_and_score_tool_reset_after_trim_or_note_delete() {
     assert!(d.app.roll_has_score_tool());
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"notes","clip":"keys.1","remove":["key4"]}));
+        .edit(json!({"op":"notes","clip":"keys.1","remove":["key4"]}));
     settle(&mut d, &t);
     d.frame(vec![]);
     assert!(

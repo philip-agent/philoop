@@ -66,14 +66,13 @@ fn readonly_views_leave_no_unconfirmed_edits() {
     std::fs::write(&file, serde_json::to_vec(&bundle).unwrap()).unwrap();
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"add_track","kind":"instrument","id":"acid","pact_file":file}));
+        .edit(json!({"op":"add_track","kind":"instrument","id":"acid","pact_file":file}));
     settle(&mut d, &t);
     for kind in ["toggle", "select"] {
         let t = token(&d);
-        d.app
-            .fl_edit_later(json!({"op":"plugin_view","track":"acid","view":{
-                "id":kind,"title":"Drive","root":{"node":"control","kind":kind,"param":"tone/drive"}
-            }}));
+        d.app.edit(json!({"op":"plugin_view","track":"acid","view":{
+            "id":kind,"title":"Drive","root":{"node":"control","kind":kind,"param":"tone/drive"}
+        }}));
         settle(&mut d, &t);
         for _ in 0..4 {
             d.frame(vec![]);
@@ -171,10 +170,10 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     assert_eq!(score(&d)["instruments"]["acid-sub"]["op"], "pact");
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"add_clip","track":"acid-sub","tick":0}));
+        .edit(json!({"op":"add_clip","track":"acid-sub","tick":0}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app.fl_edit(json!({
+    d.app.edit(json!({
         "op": "notes", "clip":"acid-sub.1",
         "set": {
             "n1": {"tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
@@ -283,7 +282,7 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         .windows
         .is_visible(&Win::Instrument("acid-sub".into())));
     let t = token(&d);
-    d.app.fl_edit_later(json!({
+    d.app.edit(json!({
         "op": "plugin_view",
         "track": "acid-sub",
         "view": {
@@ -441,7 +440,7 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         .windows
         .is_visible(&Win::Effect("gain-drive".into())));
     let t = token(&d);
-    d.app.fl_edit_later(json!({
+    d.app.edit(json!({
         "op": "plugin_view",
         "effect": "gain-drive",
         "view": {
@@ -486,6 +485,47 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         super::mixer::undo(&mut d);
     }
     assert!(score(&d)["tracks"].get("acid-sub").is_none());
+}
+
+#[test]
+fn mixer_and_effect_mix_cancel_at_unwritten_unity() {
+    let mut d = super::pages::open();
+    d.app.editor.bottom.height = Some(525.);
+    d.app.show_pane(crate::editor::Pane::Mixer);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let path = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let t = token(&d);
+    d.files(Some(at(&d, "mixer-keys")), &[path], true);
+    settle(&mut d, &t);
+    let t = token(&d);
+    d.app
+        .edit(json!({"op":"arrange","edits":[{"path":["playlist","fx"]}]}));
+    settle(&mut d, &t);
+    click(&mut d, "mixer-keys");
+    let original = token(&d);
+    let history = d.app.pages.history(true);
+    let audio = d.render(16_000);
+    assert!(score(&d)["playlist"]["fx"].get("gain-drive").is_none());
+    for probe in ["mixer-slot-mix-2", "effect-mix-gain-drive"] {
+        if probe == "effect-mix-gain-drive" {
+            click(&mut d, "mixer-slot-2");
+            click(&mut d, "effect-gear-gain-drive");
+        }
+        let a = at(&d, probe);
+        d.motion(a);
+        d.button(a, true);
+        d.motion(a + vec2(0., 40.));
+        assert!(d.app.gesture.is_some(), "{probe}");
+        d.motion(a);
+        d.button(a, false);
+        super::pages::saved(&mut d);
+        assert!(d.app.gesture.is_none(), "{probe}");
+        assert_eq!(token(&d), original, "{probe}");
+        assert_eq!(d.app.pages.history(true), history, "{probe}");
+        assert!(score(&d)["playlist"]["fx"].get("gain-drive").is_none());
+        compare(&d.render(16_000), &audio);
+    }
 }
 
 #[test]
@@ -864,7 +904,7 @@ fn pact_song(source: &str, id: &str, beats: u64) -> Desktop {
         }}),
     ] {
         let t = token(&d);
-        d.app.fl_edit(op);
+        d.app.edit(op);
         settle(&mut d, &t);
     }
     assert_eq!(score(&d)["instruments"][id]["op"], "pact");
@@ -902,9 +942,8 @@ fn a_pact_instrument_hears_the_meter_project_settings_set() {
 fn a_pact_instrument_hears_a_tempo_change_as_rendered() {
     let mut d = pact_song(DOWNBEAT_SRC, "downbeat", 12);
     let t = token(&d);
-    d.app.page_write(
-        json!({"op":"arrange","edits":[{"path":["tempo"],"value":[[0, 100], [2, 140]]}]}),
-    );
+    d.app
+        .edit(json!({"op":"arrange","edits":[{"path":["tempo"],"value":[[0, 100], [2, 140]]}]}));
     settle(&mut d, &t);
     plays_as_rendered(&mut d, 100_000);
 }
@@ -926,7 +965,7 @@ fn recolouring_or_renaming_a_playing_track_reaches_its_pact_instrument() {
     {
         let t = token(&d);
         d.app
-            .fl_edit(json!({"op":"track","track":"lantern","name":name,"color":color}));
+            .edit(json!({"op":"track","track":"lantern","name":name,"color":color}));
         settle(&mut d, &t);
         d.caught_up();
         let now = heard(&mut d);

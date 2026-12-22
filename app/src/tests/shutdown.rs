@@ -80,7 +80,10 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         d.ride("backing", 0.125);
         d.ride("backing", 0.32);
         let resume = d.pause_control();
-        d.app.fl_ride_commit(&["tracks", "backing", "gain"], 0.32);
+        d.app.edit(Edit::Control(
+            &crate::editor::Parameter::Gain("backing".into()),
+            0.32,
+        ));
         assert!(
             d.close_and_release(HOLD),
             "window accepted Close before delivery"

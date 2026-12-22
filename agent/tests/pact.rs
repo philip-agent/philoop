@@ -449,7 +449,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
 
     let song_b = dir.path().join("ProducerB").join("collab.phlp");
     std::fs::create_dir_all(song_b.parent().unwrap())?;
-    philoop_music::save_workspace(&song_a, &song_b, false, false)?;
+    philoop_music::copy_workspace(&song_a, &song_b)?;
 
     let mut desk_b = Desk::default();
     let view_b: Value = desk_b.request(&json!({"op": "open", "path": song_b}), false)?;
@@ -619,7 +619,7 @@ fn readonly_sibling_survives_edit_undo_tool_and_reopen() -> Result<()> {
     assert_ne!(sound, brighter);
     let copy = dir.path().join("copy/song.phlp");
     std::fs::create_dir(copy.parent().unwrap())?;
-    philoop_music::save_workspace(&song, &copy, false, false)?;
+    philoop_music::copy_workspace(&song, &copy)?;
     let mut fresh = Desk::default();
     let open = fresh.request(&json!({"op":"open","path":copy}), false)?;
     check(&open);

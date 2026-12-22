@@ -23,6 +23,7 @@ mod windows;
 use authoring_bridge::{Bridge, Event, Song};
 use eframe::egui::*;
 use egui_phosphor::regular as ph;
+use pages::Edit;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,7 +125,7 @@ struct Studio {
     kept: Vec<String>,
     saving: bool,
     force_close: bool,
-    save_request: Option<(Option<Next>, bool)>,
+    save_request: Option<unsaved::SaveRequest>,
     after_save: Option<Next>,
     tail: philoop_music::length::Tail,
     settings: Option<PathBuf>,

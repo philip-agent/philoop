@@ -74,6 +74,58 @@ fn check_song(src: &Path, dest: &Path) -> Result<()> {
 }
 
 #[test]
+fn only_the_verified_song_can_be_saved_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = song(&dir.path().join("song"))?;
+    let left = dir.path().join("left.phlp");
+    let right = dir.path().join("right.phlp");
+    let mut first = SavedSong::open(&original, &left)?;
+    let mut second = SavedSong::open(&original, &right)?;
+    let edit = |path: &Path, gain: f64| -> Result<Value> {
+        let current = project(path, json!({"op":"inspect"}))?;
+        project(
+            path,
+            json!({"op":"edit","actor":"musician","expected":current["token"],
+            "edits":[{"path":["tracks","backing","gain"],"value":gain}]}),
+        )
+    };
+    let a = edit(&left, 0.5)?;
+    let b = edit(&right, 0.25)?;
+    assert_eq!(a["token"], b["token"]);
+    assert_ne!(a["digest"], b["digest"]);
+    assert_eq!(first.save(&left)?["digest"], a["digest"]);
+    let saved = fs::read(&original)?;
+    assert!(second.save(&right).is_err());
+    assert_eq!(fs::read(&original)?, saved);
+    assert_eq!(
+        project(&right, json!({"op":"inspect"}))?["digest"],
+        b["digest"]
+    );
+    let next = edit(&left, 0.75)?;
+    assert_eq!(first.save(&left)?["digest"], next["digest"]);
+    check_song(&left, &original)
+}
+
+#[test]
+fn replacing_the_destination_during_save_preserves_the_new_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = song(&dir.path().join("a"))?;
+    let dest = dir.path().join("Song.phlp");
+    let (_, mut saved) = save_as(&src, &dest)?;
+    let other = dest.clone();
+    AFTER_ASSETS.set(Some(Box::new(move || {
+        fs::write(other, b"another writer")?;
+        Ok(())
+    })));
+    assert!(saved.save(&src).is_err());
+    assert!(AFTER_ASSETS.take().is_none());
+    assert_eq!(fs::read(&dest)?, b"another writer");
+    assert!(saved.save(&src).is_err());
+    assert_eq!(fs::read(&dest)?, b"another writer");
+    Ok(())
+}
+
+#[test]
 fn save_as_rollback_cannot_remove_the_winners_sample() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let a = song(&dir.path().join("a"))?;
@@ -82,14 +134,14 @@ fn save_as_rollback_cannot_remove_the_winners_sample() -> Result<()> {
     let peer = dest.clone();
     AFTER_ASSETS.set(Some(Box::new(move || {
         assert!(peer.parent().unwrap().join(SAMPLE).exists());
-        let result = save_workspace(&b, &peer, false, true);
+        let result = save_as(&b, &peer);
         assert_eq!(result.is_ok(), peer.exists());
         if let Err(err) = result {
             assert!(err.to_string().contains("Try again"), "{err:#}");
         }
         Ok(())
     })));
-    let first = save_workspace(&a, &dest, false, true);
+    let first = save_as(&a, &dest);
     assert!(AFTER_ASSETS.take().is_none());
     check_song(&a, &dest)?;
     first?;
@@ -107,21 +159,21 @@ fn another_song_can_retry_after_rollback_and_reuse_committed_files() -> Result<(
     let peer = second.clone();
     let src = b.clone();
     AFTER_ASSETS.set(Some(Box::new(move || {
-        let err = save_workspace(&src, &peer, false, true).unwrap_err();
+        let err = save_as(&src, &peer).unwrap_err();
         assert!(err.to_string().contains("Try again"), "{err:#}");
         bail!("interrupted after staging")
     })));
-    let err = save_workspace(&a, &first, false, true).unwrap_err();
+    let err = save_as(&a, &first).unwrap_err();
     assert_eq!(err.to_string(), "interrupted after staging");
     assert_eq!(fs::read_dir(root)?.count(), 2);
-    save_workspace(&b, &second, false, true)?;
+    save_as(&b, &second)?;
     let saved = fs::read(&second)?;
     AFTER_ASSETS.set(Some(Box::new(|| bail!("failed after reuse"))));
-    assert!(save_workspace(&a, &first, false, true).is_err());
+    assert!(save_as(&a, &first).is_err());
     assert!(!first.exists());
     assert_eq!(fs::read(&second)?, saved);
     check_song(&b, &second)?;
-    save_workspace(&a, &first, false, true)?;
+    save_as(&a, &first)?;
     check_song(&a, &first)?;
     check_song(&b, &second)
 }
@@ -135,7 +187,7 @@ fn rollback_preserves_conflicting_and_replaced_inputs() -> Result<()> {
     let sample = root.join(SAMPLE);
     fs::create_dir(root.join("Samples"))?;
     fs::write(&sample, b"pre-existing")?;
-    assert!(save_workspace(&src, &dest, false, true).is_err());
+    assert!(save_as(&src, &dest).is_err());
     assert_eq!(fs::read(&sample)?, b"pre-existing");
     assert!(!root.join("Plugins").exists());
     fs::remove_file(&sample)?;
@@ -144,7 +196,7 @@ fn rollback_preserves_conflicting_and_replaced_inputs() -> Result<()> {
         fs::write(replacement, b"replacement")?;
         bail!("failed after replacement")
     })));
-    let err = save_workspace(&src, &dest, false, true).unwrap_err();
+    let err = save_as(&src, &dest).unwrap_err();
     assert!(format!("{err:#}").contains("failed after replacement"));
     assert_eq!(fs::read(sample)?, b"replacement");
     assert!(!root.join("Plugins").exists() && !dest.exists());
@@ -157,12 +209,7 @@ fn process_exit_after_staging_releases_the_folder() -> Result<()> {
     if let Some(root) = std::env::var_os(CHILD) {
         let root = PathBuf::from(root);
         AFTER_ASSETS.set(Some(Box::new(|| std::process::exit(73))));
-        save_workspace(
-            &root.join("a/source.phlp"),
-            &root.join("Lost.phlp"),
-            false,
-            true,
-        )?;
+        save_as(&root.join("a/source.phlp"), &root.join("Lost.phlp"))?;
         bail!("missed exit");
     }
     let dir = tempfile::tempdir()?;
@@ -183,7 +230,7 @@ fn process_exit_after_staging_releases_the_folder() -> Result<()> {
     assert!(!root.join("Lost.phlp").exists());
     assert!(root.join(SAMPLE).exists() && root.join(PLUGIN).exists());
     let dest = root.join("Winner.phlp");
-    save_workspace(&src, &dest, false, true)?;
+    save_as(&src, &dest)?;
     check_song(&src, &dest)
 }
 
@@ -196,10 +243,10 @@ fn existing_folder_markers_are_never_removed_or_truncated() -> Result<()> {
     let dest = root.join("Winner.phlp");
     let marker = root.join(".philoop-assets.saving");
     fs::write(&marker, b"unrelated")?;
-    assert!(save_workspace(&src, &dest, false, true).is_err());
+    assert!(save_as(&src, &dest).is_err());
     assert_eq!(fs::read(&marker)?, b"unrelated");
     fs::write(&marker, b"")?;
-    save_workspace(&src, &dest, false, true)?;
+    save_as(&src, &dest)?;
     assert_eq!(fs::read(marker)?, b"");
     check_song(&src, &dest)
 }
@@ -215,10 +262,10 @@ fn simultaneous_saves_to_distinct_names_share_the_same_assets() -> Result<()> {
     thread::scope(|scope| -> Result<()> {
         let peer = scope.spawn(|| {
             start.wait();
-            save_workspace(&b, &second, false, true)
+            save_as(&b, &second)
         });
         start.wait();
-        save_workspace(&a, &first, false, true)?;
+        save_as(&a, &first)?;
         peer.join().unwrap()?;
         Ok(())
     })?;
@@ -248,7 +295,7 @@ fn synchronized_save_as_keeps_the_winner_playable() -> Result<()> {
         let start = Barrier::new(2);
         let save = |path: &Path| {
             start.wait();
-            save_workspace(path, &dest, false, true)
+            save_as(path, &dest)
         };
         let (left, right) = thread::scope(|scope| {
             let other = scope.spawn(|| save(&b));

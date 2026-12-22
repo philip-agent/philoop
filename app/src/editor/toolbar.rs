@@ -1,6 +1,7 @@
 use super::*;
 use crate::controls::{MenuBar, Toggle};
 use egui_phosphor::regular as ph;
+use philoop_music::playlist::Kind;
 
 const MENUS: [&str; 6] = ["FILE", "EDIT", "ADD", "VIEW", "OPTIONS", "HELP"];
 
@@ -234,9 +235,7 @@ impl Studio {
             .map(|n| format!("Marker {n}"))
             .find(|n| !d.playlist.markers.contains_key(n))
             .unwrap();
-        self.fl_edit(
-            json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]}),
-        );
+        self.edit(Edit::Marker { name: &name, tick });
     }
 
     fn menu(&mut self, title: &str, ui: &mut Ui, s: &Song) {
@@ -306,7 +305,7 @@ impl Studio {
                 let Some(d) = pages else { return };
                 let instruments = ui.menu_button("Instrument track", |ui| {
                     if item(ui, &mut self.pages, "instrument-Sampler", "Sampler", "") {
-                        self.fl_edit_later(json!({"op":"add_track","kind":"instrument"}));
+                        self.edit(Edit::AddTrack(Kind::Instrument));
                     }
                     for (name, path) in self.editor.browser.pact_instruments() {
                         if item(
@@ -316,19 +315,17 @@ impl Studio {
                             &name,
                             "",
                         ) {
-                            self.fl_edit_later(
-                                json!({"op":"add_track","kind":"instrument","pact_file":path}),
-                            );
+                            self.load_track_instrument(None, Some(path));
                         }
                     }
                 });
                 self.pages
                     .probe("item-instrument-track", instruments.response.rect.center());
                 if item(ui, &mut self.pages, "audio-track", "Audio track", "") {
-                    self.fl_edit_later(json!({"op":"add_track","kind":"audio"}));
+                    self.edit(Edit::AddTrack(Kind::Audio));
                 }
                 if item(ui, &mut self.pages, "bus", "Bus", "") {
-                    self.fl_edit_later(json!({"op":"add_track","kind":"bus"}));
+                    self.edit(Edit::AddTrack(Kind::Bus));
                 }
                 if item(ui, &mut self.pages, "marker", "Marker", "") {
                     self.add_marker(d);

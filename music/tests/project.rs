@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
+use philoop_music::{copy_workspace, project, render, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
 use std::time::Instant;
 #[test]
@@ -19,10 +19,7 @@ fn two_writers_and_saved_copy() -> Result<()> {
     }
     assert_eq!(human.span(&json!("a"))?, [0, 1024]);
     let copy = d.path().join("copy.phlp");
-    assert_eq!(
-        save_workspace(&db, &copy, false, false)?["digest"],
-        next["digest"]
-    );
+    assert_eq!(copy_workspace(&db, &copy)?["digest"], next["digest"]);
     assert!(project(
         &db,
         json!({"op":"inspect","offset":-1,"expected":next["token"]})
@@ -358,7 +355,7 @@ fn session_and_saved_copy() -> Result<()> {
     let db = d.path().join("song.phlp");
     let v = project(&db, json!({"op":"create"}))?;
     let copy = d.path().join("copy.phlp");
-    let saved = save_workspace(&db, &copy, false, false)?;
+    let saved = copy_workspace(&db, &copy)?;
     assert_eq!(saved["digest"], v["digest"]);
     let mut s = Session::open_native(&db, "pianist", Stop::default())?;
     assert_eq!(s.status()["token"], v["token"]);
@@ -441,7 +438,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
             assert!(project(&copy,json!({"op":op,"out":out,"actor":"player","expected":later["token"],"since":first["token"],"name":"missing","edits":[{"path":["tracks","new","pan"],"value":0.8}]})).is_err(),"{sql} {op}");
             assert_eq!(snapshot()?, before);
         }
-        assert!(save_workspace(&copy, &out, false, false).is_err(), "{sql}");
+        assert!(copy_workspace(&copy, &out).is_err(), "{sql}");
         assert_eq!(snapshot()?, before);
     }
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -457,7 +454,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
         let file = dir.path().join(format!("copy.phlp{suffix}"));
         std::fs::write(&file, b"occupied")?;
         let count = std::fs::read_dir(dir.path())?.count();
-        assert!(save_workspace(&path, &out, false, false).is_err());
+        assert!(copy_workspace(&path, &out).is_err());
         assert_eq!(std::fs::read(&file)?, b"occupied");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), count);
         std::fs::remove_file(file)?;

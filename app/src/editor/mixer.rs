@@ -2,8 +2,8 @@ use super::*;
 use crate::controls::{self, Fader, Knob, Light, Meter, Toggle, GREEN, ORANGE, RED};
 use philoop::{FxSlotView, Strip, TrackView};
 use philoop_music::playlist::{
-    commit_slots_edits, numbered_name, resolve_slots, EqBand, Kind, Routes, DEFAULT_EQ_HZ,
-    DEFAULT_EQ_WIDTH, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ, FX_SLOTS, MAX_DELAY_SAMPLES, MAX_VOLUME,
+    commit_slots_edits, resolve_slots, EqBand, Kind, Routes, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ,
+    FX_SLOTS, MAX_DELAY_SAMPLES,
 };
 use std::f32::consts::FRAC_PI_2;
 
@@ -309,15 +309,7 @@ fn eq_slider(
     let on_it = on && response.is_pointer_button_down_on();
     let hovered = response.hovered();
     let span = (r.height() - 10.).max(1.) as f64;
-    let mut live = Live {
-        response,
-        value,
-        changed: false,
-        commit: false,
-        cancel: false,
-        menu: false,
-        hint: None,
-    };
+    let mut live = Live::still(response, value);
     live.menu = on && live.response.secondary_clicked();
     let mut hold = ctx.data(|d| d.get_temp::<EqHold>(id));
     if hold.is_none() && on_it && primary_pressed && !alt {
@@ -330,7 +322,8 @@ fn eq_slider(
         });
     }
     if let Some(mut h) = hold {
-        if (esc || !on) && !h.cancelled {
+        live.initial = h.start;
+        if (esc || !on || !ui.input(|i| i.focused)) && !h.cancelled {
             h.cancelled = true;
             h.now = h.start;
             live.cancel = true;
@@ -586,7 +579,7 @@ impl Studio {
             .filter(|id| *id != "backing")
             .collect();
         if !tracks.is_empty() {
-            self.fl_edit(json!({"op":"group_tracks","tracks":tracks}));
+            self.edit(json!({"op":"group_tracks","tracks":tracks}));
         }
     }
 
@@ -604,7 +597,7 @@ impl Studio {
         } else {
             vec![&t.id]
         };
-        self.fl_edit(json!({"op":"solo","tracks":tracks}));
+        self.edit(json!({"op":"solo","tracks":tracks}));
     }
 
     fn mixer_follow_folds(&mut self, d: &Pages) {
@@ -673,7 +666,7 @@ impl Studio {
             || ui.ctx().wants_keyboard_input()
             || self.editor.rename.target.is_some()
             || self.editor.save_plugin_prompt.is_some()
-            || !self.editor.type_value.path.is_empty()
+            || self.editor.type_value.is_some()
             || self.editor.mixer.delay_dialog.is_some()
         {
             return;
@@ -720,7 +713,7 @@ impl Studio {
                         None
                     };
                     if let Some(to) = to {
-                        self.fl_edit(json!({"op":"move_track","track":t.id,"to":to}));
+                        self.edit(json!({"op":"move_track","track":t.id,"to":to}));
                     }
                 }
                 continue;
@@ -797,7 +790,7 @@ impl Studio {
                         let sel = self.editor.track.clone();
                         let r = current.map_or(&d.view.master, |t| &t.strip);
                         if let Some(Some(fx)) = r.slots.get(n - 1) {
-                            self.fl_edit(json!({
+                            self.edit(json!({
                                 "op": "route_effect",
                                 "track": sel,
                                 "slot": n,
@@ -829,7 +822,7 @@ impl Studio {
         }
         let edits = commit_slots_edits(&key, &slots, &d.playlist.bypassed, &d.playlist.fx);
         if !edits.is_empty() {
-            self.fl_edit(json!({"op":"arrange","edits":edits}));
+            self.edit(json!({"op":"arrange","edits":edits}));
         }
     }
 
@@ -846,29 +839,9 @@ impl Studio {
         if changed {
             let edits = commit_slots_edits(&key, &slots, &d.playlist.bypassed, &d.playlist.fx);
             if !edits.is_empty() {
-                self.fl_edit(json!({"op":"arrange","edits":edits}));
+                self.edit(json!({"op":"arrange","edits":edits}));
             }
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn mixer_control_menu(
-        &mut self,
-        ui: &mut Ui,
-        path: &[&str],
-        label: &str,
-        from: f64,
-        mut live: Live,
-        default: f64,
-        min: f64,
-        max: f64,
-        percent: bool,
-    ) {
-        if live.commit && (live.value - from).abs() < 1e-9 {
-            live.commit = false;
-            live.cancel = true;
-        }
-        self.fl_control_menu(ui, path, label, &live, default, min, max, percent);
     }
 
     fn route_menu(&mut self, ui: &mut Ui, d: &Pages, t: &TrackView, route: Route) {
@@ -903,18 +876,21 @@ impl Studio {
         self.pages.probe("mixer-route-new", new.rect.center());
         if new.clicked() {
             if route == Route::Output {
-                self.fl_edit(json!({"op":"group_tracks","tracks":[t.id]}));
+                self.edit(json!({"op":"group_tracks","tracks":[t.id]}));
             } else {
-                let name = numbered_name(&d.score, "Bus");
-                let bus = d.playlist.track_id(&d.score, &name);
-                self.fl_edit_later(json!({"op":"add_track","kind":"bus","id":bus,"name":name}));
-                self.fl_edit_later(json!({"op":"send","track":t.id,"to":bus}));
+                self.edit(Edit::SendToNewBus(&t.id));
             }
         } else if let Some(to) = destination {
-            match route {
-                Route::Output => self.fl_edit(json!({"op":"track","track":t.id,"output":to})),
-                Route::Send => self.fl_edit(json!({"op":"send","track":t.id,"to":to})),
-            }
+            self.edit(match route {
+                Route::Output => Edit::Output {
+                    track: &t.id,
+                    to: &to,
+                },
+                Route::Send => Edit::Send {
+                    track: &t.id,
+                    to: &to,
+                },
+            });
         } else {
             return;
         }
@@ -1029,34 +1005,25 @@ impl Studio {
                         self.hint(format!("Send to {} · {}", send.name, db(send.gain as f32)));
                     }
                     let label = format!("Send to {}", send.name);
-                    let live = Knob::level(&label, send.gain, 0.0..=MAX_VOLUME, 1.)
-                        .format(|v| db(v as f32))
+                    let level = Parameter::Send(t.id.clone(), bus.clone());
+                    let live = level
+                        .knob(&label, send.gain)
                         .probe(&format!("mixer-send-{bus}"))
                         .show(ui, id.with("level"), knob);
-                    self.mixer_control_menu(
-                        ui,
-                        &["tracks", &t.id, "sends", bus],
-                        &label,
-                        send.gain,
-                        live,
-                        1.,
-                        0.,
-                        MAX_VOLUME,
-                        false,
-                    );
+                    level.show(self, ui, &label, live);
                     let toggle = Toggle::new("Pre", send.pre)
                         .probe(&format!("mixer-pre-{bus}"))
                         .show(ui, id.with("pre"), pre)
                         .on_hover_text("Send before the fader");
                     if toggle.clicked() {
-                        self.fl_edit(json!({"op":"send","track":t.id,"to":bus,"pre":!send.pre}));
+                        self.edit(json!({"op":"send","track":t.id,"to":bus,"pre":!send.pre}));
                     }
                     let cut = Toggle::new("×", false)
                         .probe(&format!("mixer-remove-{bus}"))
                         .show(ui, id.with("remove"), remove)
                         .on_hover_text("Remove send");
                     if cut.clicked() {
-                        self.fl_edit(json!({"op":"send","track":t.id,"to":bus,"remove":true}));
+                        self.edit(json!({"op":"send","track":t.id,"to":bus,"remove":true}));
                     }
                 }
             });
@@ -1183,7 +1150,7 @@ impl Studio {
                 if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
                     if let Some((to, _)) = slot_rects.iter().find(|(_, rect)| rect.contains(pos)) {
                         if *to != from {
-                            self.fl_edit(json!({
+                            self.edit(json!({
                                 "op": "move_effect",
                                 "track": key,
                                 "from": from + 1,
@@ -1296,21 +1263,13 @@ impl Studio {
         let mix_probe = format!("mixer-slot-mix-{n}");
         match slot {
             Some(fx) => {
-                let title = format!("Slot {n}: {} mix", fx.id);
-                let live =
-                    Knob::mix(&title, fx.mix)
-                        .probe(&mix_probe)
-                        .show(ui, id.with("mix"), mix_rect);
-                self.mixer_control_menu(
+                self.effect_mix_control(
                     ui,
-                    &["playlist", "fx", &fx.id, "mix"],
-                    &title,
-                    fx.mix,
-                    live,
-                    1.0,
-                    0.0,
-                    1.0,
-                    true,
+                    fx,
+                    &format!("Slot {n}: {} mix", fx.id),
+                    id.with("mix"),
+                    &mix_probe,
+                    mix_rect,
                 );
             }
             None => {
@@ -1334,7 +1293,7 @@ impl Studio {
             ));
         }
         if let (Some(fx), true) = (slot, lit.toggle) {
-            self.fl_edit(json!({
+            self.edit(json!({
                 "op": "route_effect",
                 "track": key,
                 "slot": n,
@@ -1360,7 +1319,7 @@ impl Studio {
                     (i + 1).min(FX_SLOTS - 1)
                 };
                 if to != i {
-                    self.fl_edit(json!({
+                    self.edit(json!({
                         "op": "move_effect",
                         "track": key,
                         "from": n,
@@ -1404,7 +1363,7 @@ impl Studio {
         }
         match act {
             Some(SlotAct::Add(kind)) => {
-                self.fl_edit_later(json!({
+                self.edit(json!({
                     "op": "add_effect",
                     "track": key,
                     "kind": kind,
@@ -1420,7 +1379,7 @@ impl Studio {
                 #[cfg(test)]
                 let picked = self.probes.wav_path.take();
                 if let Some(file) = picked {
-                    self.fl_edit_later(json!({
+                    self.edit(json!({
                         "op": "add_effect",
                         "track": key,
                         "pact_file": file,
@@ -1429,7 +1388,7 @@ impl Studio {
                 }
             }
             Some(SlotAct::Replace(kind)) => {
-                self.fl_edit_later(json!({
+                self.edit(json!({
                     "op": "replace_effect",
                     "track": key,
                     "slot": n,
@@ -1445,7 +1404,7 @@ impl Studio {
                 #[cfg(test)]
                 let picked = self.probes.wav_path.take();
                 if let Some(file) = picked {
-                    self.fl_edit_later(json!({
+                    self.edit(json!({
                         "op": "replace_effect",
                         "track": key,
                         "slot": n,
@@ -1475,7 +1434,7 @@ impl Studio {
                 }
             }
             Some(SlotAct::Up) if i > 0 => {
-                self.fl_edit(json!({
+                self.edit(json!({
                     "op": "move_effect",
                     "track": key,
                     "from": n,
@@ -1483,7 +1442,7 @@ impl Studio {
                 }));
             }
             Some(SlotAct::Down) if i + 1 < FX_SLOTS => {
-                self.fl_edit(json!({
+                self.edit(json!({
                     "op": "move_effect",
                     "track": key,
                     "from": n,
@@ -1491,7 +1450,7 @@ impl Studio {
                 }));
             }
             Some(SlotAct::Delete) if slot.is_some() => {
-                self.fl_edit(json!({
+                self.edit(json!({
                     "op": "remove_effect",
                     "track": key,
                     "slot": n
@@ -1520,7 +1479,6 @@ impl Studio {
                 pos2(bx, ctrl_rect.top()),
                 vec2(col_w - 2., ctrl_rect.height()),
             );
-            let idx_str = i.to_string();
             let b_name = EQ_BAND_NAMES[i];
 
             let slider_w = (band_r.width() * 0.30).clamp(14., 18.);
@@ -1539,17 +1497,7 @@ impl Studio {
             );
             self.pages.probe(&format!("mixer-eq-db-{i}"), cap_pos);
             live_bands[i].db = db_live.value;
-            self.mixer_control_menu(
-                ui,
-                &["tracks", key, "eq", &idx_str, "db"],
-                &db_label,
-                bands[i].db,
-                db_live,
-                0.0,
-                -EQ_MAX_DB,
-                EQ_MAX_DB,
-                false,
-            );
+            Parameter::Eq(key.into(), i, EqField::Db).show(self, ui, &db_label, db_live);
             p.label(
                 pos2(slider_r.center().x, band_r.bottom() - 5.),
                 Align2::CENTER_CENTER,
@@ -1569,21 +1517,13 @@ impl Studio {
             );
             let hz_label = format!("EQ {b_name} frequency");
             let hz_probe = format!("mixer-eq-hz-{i}");
-            let hz_live = Knob::eq_freq(&hz_label, bands[i].hz, DEFAULT_EQ_HZ[i])
+            let frequency = Parameter::Eq(key.into(), i, EqField::Hz);
+            let hz_live = frequency
+                .knob(&hz_label, bands[i].hz)
                 .probe(&hz_probe)
                 .show(ui, Id::new(("mixer-eq-hz", key, i)), hz_rect);
             live_bands[i].hz = hz_live.value;
-            self.mixer_control_menu(
-                ui,
-                &["tracks", key, "eq", &idx_str, "hz"],
-                &hz_label,
-                bands[i].hz,
-                hz_live,
-                DEFAULT_EQ_HZ[i],
-                EQ_MIN_HZ,
-                EQ_MAX_HZ,
-                false,
-            );
+            frequency.show(self, ui, &hz_label, hz_live);
 
             let bw_rect = Rect::from_center_size(
                 pos2(right_cx, band_r.top() + half_h * 1.5),
@@ -1591,22 +1531,14 @@ impl Studio {
             );
             let bw_label = format!("EQ {b_name} bandwidth");
             let bw_probe = format!("mixer-eq-width-{i}");
-            let bw_live = Knob::level(&bw_label, bands[i].width, 0.0..=1.0, DEFAULT_EQ_WIDTH)
+            let width = Parameter::Eq(key.into(), i, EqField::Width);
+            let bw_live = width
+                .knob(&bw_label, bands[i].width)
                 .arc_color(band_colors[i])
                 .probe(&bw_probe)
                 .show(ui, Id::new(("mixer-eq-width", key, i)), bw_rect);
             live_bands[i].width = bw_live.value;
-            self.mixer_control_menu(
-                ui,
-                &["tracks", key, "eq", &idx_str, "width"],
-                &bw_label,
-                bands[i].width,
-                bw_live,
-                DEFAULT_EQ_WIDTH,
-                0.0,
-                1.0,
-                true,
-            );
+            width.show(self, ui, &bw_label, bw_live);
         }
 
         let curve_id = Id::new(("mixer-eq-curve", key));
@@ -1655,18 +1587,18 @@ impl Studio {
             }
         }
         if let Some(mut h) = curve_hold {
-            let idx_str = h.band.to_string();
-            if (esc || !ui.is_enabled()) && !h.cancelled {
+            let parameter = Parameter::Eq(key.into(), h.band, EqField::Db);
+            if (esc || !ui.is_enabled() || !ctx.input(|i| i.focused)) && !h.cancelled {
                 h.cancelled = true;
                 h.now_db = h.start_db;
-                self.fl_ride_cancel();
+                self.cancel_preview();
             } else if let Some(pos) = ptr_pos.filter(|_| !h.cancelled) {
                 let norm = f64::from((plot.bottom() - pos.y) / plot.height().max(1.));
                 let db = ((norm * 2.0 - 1.0) * EQ_MAX_DB).clamp(-EQ_MAX_DB, EQ_MAX_DB);
                 if (db - h.now_db).abs() > 1e-4 {
                     h.now_db = db;
                     h.moved = true;
-                    self.fl_ride(&["tracks", key, "eq", &idx_str, "db"], db);
+                    parameter.hold(self, db);
                 }
             }
             live_bands[h.band].db = h.now_db;
@@ -1676,10 +1608,8 @@ impl Studio {
                 controls::eq_db_text(h.now_db)
             ));
             if !primary_down {
-                if h.moved && !h.cancelled && (h.now_db - h.start_db).abs() > 1e-6 {
-                    self.fl_ride_commit(&["tracks", key, "eq", &idx_str, "db"], h.now_db);
-                } else if h.moved && !h.cancelled {
-                    self.fl_ride_cancel();
+                if h.moved && !h.cancelled {
+                    parameter.finish(self, h.start_db, h.now_db);
                 }
                 curve_hold = None;
             } else {
@@ -1745,7 +1675,7 @@ impl Studio {
         curve_resp.context_menu(|ui| show_eq_menu(ui, &mut self.pages, &mut reset));
         eq_bg.context_menu(|ui| show_eq_menu(ui, &mut self.pages, &mut reset));
         if reset {
-            self.fl_edit(json!({"op":"track_eq","track":key,"reset":true}));
+            self.edit(json!({"op":"track_eq","track":key,"reset":true}));
         }
     }
 
@@ -2043,7 +1973,7 @@ impl Studio {
                 WHITE,
             );
             if fold.clicked() {
-                self.fl_edit(json!({"op":"track","track":key,"folded":!t.folded}));
+                self.edit(json!({"op":"track","track":key,"folded":!t.folded}));
             }
         }
         p.bold(
@@ -2081,7 +2011,7 @@ impl Studio {
                     self.hint(format!("Route {} to {label}", source.name));
                     if ui.input(|i| i.pointer.primary_released()) {
                         self.select_track(&source.id);
-                        self.fl_edit(json!({"op":"track","track":source.id,"output":key}));
+                        self.edit(json!({"op":"track","track":source.id,"output":key}));
                     }
                 }
             }
@@ -2162,7 +2092,7 @@ impl Studio {
             self.hint(format!("{label} - {state} · {action}"));
         }
         if lit.response.clicked() {
-            self.fl_edit(json!({"op":"track","track":key,"mute":!row.mute}));
+            self.edit(json!({"op":"track","track":key,"mute":!row.mute}));
         }
         if let Some(t) = t {
             let button = Rect::from_center_size(pos2(b.center().x + 9., cy), vec2(16., 16.));
@@ -2192,45 +2122,28 @@ impl Studio {
         };
 
         let pan_probe = format!("mixer-pan-{key}");
+        let pan = Parameter::Pan(key.into());
         let mut pan_live =
-            Knob::pan("Pan", row.pan)
+            pan.knob("Pan", row.pan)
                 .probe(&pan_probe)
                 .show(ui, id.with("pan"), pan_rect);
         if pressed(ui, &pan_live.response) {
             self.select_if_needed(key);
         }
         pan_live.hint = pan_live.hint.map(|h| format!("{label} - {h}"));
-        self.mixer_control_menu(
-            ui,
-            &["tracks", key, "pan"],
-            &format!("{label} Pan"),
-            row.pan,
-            pan_live,
-            0.0,
-            -1.0,
-            1.0,
-            true,
-        );
+        pan.show(self, ui, &format!("{label} Pan"), pan_live);
 
         let sep_probe = format!("mixer-sep-{key}");
-        let mut sep_live = Knob::stereo_sep("Stereo separation", row.stereo_sep)
+        let separation = Parameter::Separation(key.into());
+        let mut sep_live = separation
+            .knob("Stereo separation", row.stereo_sep)
             .probe(&sep_probe)
             .show(ui, id.with("sep"), sep_rect);
         if pressed(ui, &sep_live.response) {
             self.select_if_needed(key);
         }
         sep_live.hint = sep_live.hint.map(|h| format!("{label} - {h}"));
-        self.mixer_control_menu(
-            ui,
-            &["tracks", key, "stereo_sep"],
-            &format!("{label} Stereo separation"),
-            row.stereo_sep,
-            sep_live,
-            0.0,
-            -1.0,
-            1.0,
-            true,
-        );
+        separation.show(self, ui, &format!("{label} Stereo separation"), sep_live);
 
         let toggles_top = knobs_bottom + 3.;
         let toggles_h = if wide { 15. } else { 30. };
@@ -2259,17 +2172,7 @@ impl Studio {
             self.select_if_needed(key);
         }
         vol_live.hint = vol_live.hint.map(|h| format!("{label} - {h}"));
-        self.mixer_control_menu(
-            ui,
-            &["tracks", key, "gain"],
-            &format!("{label} Volume"),
-            row.gain,
-            vol_live,
-            1.0,
-            0.0,
-            MAX_VOLUME,
-            false,
-        );
+        Parameter::Gain(key.into()).show(self, ui, &format!("{label} Volume"), vol_live);
 
         if let Some(t) = t {
             self.route_button(
@@ -2339,12 +2242,12 @@ impl Studio {
                     }
                 }
             });
-            for (kind, label) in [("audio", "Audio track"), ("bus", "Bus")] {
+            for (kind, label) in [(Kind::Audio, "Audio track"), (Kind::Bus, "Bus")] {
                 let b = ui.button(label);
                 self.pages
-                    .probe(&format!("mixer-add-{kind}"), b.rect.center());
+                    .probe(&format!("mixer-add-{}", kind.name()), b.rect.center());
                 if b.clicked() {
-                    self.fl_edit_later(json!({"op":"add_track","kind":kind}));
+                    self.edit(Edit::AddTrack(kind));
                     ui.close_menu();
                 }
             }
@@ -2356,14 +2259,14 @@ impl Studio {
             self.pages
                 .probe("mixer-item-delete-track", delete.rect.center());
             if delete.clicked() {
-                self.fl_edit(json!({"op":"delete_track","track":t.id}));
+                self.edit(Edit::DeleteTrack(&t.id));
                 ui.close_menu();
             }
         }
         let reset = ui.button("Reset");
         self.pages.probe("mixer-item-reset", reset.rect.center());
         if reset.clicked() {
-            self.fl_edit(
+            self.edit(
                 json!({"op":"track","track":t.map_or("backing",|t|t.id.as_str()),"reset":true}),
             );
             ui.close_menu();
@@ -2373,7 +2276,7 @@ impl Studio {
             let sep = ui.checkbox(&mut enabled, "Separator");
             self.pages.probe("mixer-item-separator", sep.rect.center());
             if sep.changed() {
-                self.fl_edit(json!({"op":"track","track":t.id,"separator":enabled}));
+                self.edit(json!({"op":"track","track":t.id,"separator":enabled}));
                 ui.close_menu();
             }
         }
@@ -2465,7 +2368,7 @@ impl Studio {
             ));
         }
         if inv.clicked() {
-            self.fl_edit(json!({"op":"track","track":key,"invert_phase":!row.invert_phase}));
+            self.edit(json!({"op":"track","track":key,"invert_phase":!row.invert_phase}));
         }
 
         let swp = draw_mini(
@@ -2486,7 +2389,7 @@ impl Studio {
             ));
         }
         if swp.clicked() {
-            self.fl_edit(json!({"op":"track","track":key,"swap_stereo":!row.swap_stereo}));
+            self.edit(json!({"op":"track","track":key,"swap_stereo":!row.swap_stereo}));
         }
 
         let has_fx = row.slots.iter().any(Option::is_some);
@@ -2509,7 +2412,7 @@ impl Studio {
             ));
         }
         if fx_btn.clicked() {
-            self.fl_edit(json!({"op":"track","track":key,"fx_enabled":!row.fx_enabled}));
+            self.edit(json!({"op":"track","track":key,"fx_enabled":!row.fx_enabled}));
         }
 
         let delay_on = row.delay_samples > 0;
@@ -2572,7 +2475,7 @@ impl Studio {
             }
         });
         if let Some(samples) = set_delay {
-            self.fl_edit(json!({"op":"track","track":key,"delay_samples":samples}));
+            self.edit(json!({"op":"track","track":key,"delay_samples":samples}));
         }
         if open_custom {
             self.editor.mixer.delay_dialog =
@@ -2620,7 +2523,7 @@ impl Studio {
             open = false;
         }
         if let Some(samples) = commit {
-            self.fl_edit(json!({"op":"track","track":key,"delay_samples":samples}));
+            self.edit(json!({"op":"track","track":key,"delay_samples":samples}));
         } else if open {
             self.editor.mixer.delay_dialog = Some((key, text, focus));
         }

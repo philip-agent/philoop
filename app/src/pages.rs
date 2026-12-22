@@ -1,5 +1,123 @@
 use super::*;
+use philoop_music::playlist::{numbered_name, Kind};
+use std::path::Path;
 mod saves;
+
+pub(crate) enum Edit<'a> {
+    AddTrack(Kind),
+    LoadSample {
+        track: &'a str,
+        file: &'a Path,
+    },
+    Import {
+        path: &'a Path,
+        start: u64,
+        track: Option<&'a str>,
+    },
+    Send {
+        track: &'a str,
+        to: &'a str,
+    },
+    SendToNewBus(&'a str),
+    Output {
+        track: &'a str,
+        to: &'a str,
+    },
+    CloneTrack(&'a str),
+    DeleteTrack(&'a str),
+    Marker {
+        name: &'a str,
+        tick: u64,
+    },
+    Tempo(u64),
+    Control(&'a editor::Parameter, f64),
+    Command(Value),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EditKind {
+    Planned,
+    Control,
+    File,
+    History,
+}
+
+struct PendingEdit {
+    kind: EditKind,
+    command: Value,
+}
+
+impl PendingEdit {
+    fn new(command: Value) -> anyhow::Result<Self> {
+        let kind = match command["op"].as_str().unwrap_or_default() {
+            "undo" | "redo" => EditKind::History,
+            op if op == "import" || philoop::FILED.contains(&op) => EditKind::File,
+            op if philoop::PLANNED.contains(&op) => EditKind::Planned,
+            op => anyhow::bail!("Unknown Playlist edit {op}"),
+        };
+        Ok(Self { kind, command })
+    }
+
+    fn previewable(&self) -> bool {
+        matches!(self.kind, EditKind::Planned | EditKind::Control)
+    }
+}
+
+impl From<Value> for Edit<'_> {
+    fn from(cmd: Value) -> Self {
+        Self::Command(cmd)
+    }
+}
+
+impl Edit<'_> {
+    fn prepare(
+        self,
+        pages: &authoring_bridge::Pages,
+    ) -> anyhow::Result<(PendingEdit, Option<PendingEdit>)> {
+        let send = |track: &str, to: &str| json!({"op":"send","track":track,"to":to});
+        let cmd = match self {
+            Self::AddTrack(kind) => json!({"op":"add_track","kind":kind}),
+            Self::LoadSample { track, file } => {
+                json!({"op":"load_sample","track":track,"file":file})
+            }
+            Self::Import { path, start, track } => {
+                let mut cmd = json!({"op":"import","path":path,"start":start});
+                if let Some(track) = track {
+                    cmd["track"] = json!(track);
+                }
+                cmd
+            }
+            Self::Send { track, to } => send(track, to),
+            Self::SendToNewBus(track) => {
+                let name = numbered_name(&pages.score, "Bus");
+                let id = pages.playlist.track_id(&pages.score, &name);
+                let bus = json!({"op":"add_track","kind":Kind::Bus,"id":id,"name":name});
+                return Ok((
+                    PendingEdit::new(bus)?,
+                    Some(PendingEdit::new(send(track, &id))?),
+                ));
+            }
+            Self::Output { track, to } => json!({"op":"track","track":track,"output":to}),
+            Self::CloneTrack(track) => json!({"op":"clone_track","track":track}),
+            Self::DeleteTrack(track) => json!({"op":"delete_track","track":track}),
+            Self::Marker { name, tick } => {
+                json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]})
+            }
+            Self::Tempo(milli) => json!({"op":"tempo","bpm":philoop::tempo_value(milli)}),
+            Self::Control(parameter, value) => {
+                return Ok((
+                    PendingEdit {
+                        kind: EditKind::Control,
+                        command: parameter.edit(value),
+                    },
+                    None,
+                ));
+            }
+            Self::Command(cmd) => cmd,
+        };
+        Ok((PendingEdit::new(cmd)?, None))
+    }
+}
 
 #[derive(Default)]
 pub struct Editor {
@@ -56,19 +174,5 @@ impl Editor {
     pub(crate) fn probe(&mut self, _key: &str, _pos: Pos2) {
         #[cfg(test)]
         self.probes.insert(_key.into(), _pos);
-    }
-}
-
-impl Studio {
-    pub(super) fn page_write(&mut self, cmd: Value) {
-        if self
-            .pages
-            .pressed
-            .is_some_and(|epoch| epoch != self.pages.gesture_epoch)
-        {
-            self.status = "Edit cancelled. Try again on the current version.".into();
-            return;
-        }
-        self.queue_page(cmd);
     }
 }

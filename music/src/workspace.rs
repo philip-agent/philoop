@@ -531,66 +531,84 @@ pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
-/// relative files referenced by the snapshot into `dest`'s folder.
-///
-/// Uses SQLite `VACUUM INTO` so an active reader/session on `src` stays open.
-/// When `overwrite` is false, refuses an occupied destination. When true,
-/// atomically replaces `dest`.
-pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) -> Result<Value> {
-    save_snapshot(src, dest, overwrite, shared, None).map(|(view, _)| view)
+#[derive(Clone, Debug)]
+pub struct SavedSong {
+    path: PathBuf,
+    stamp: String,
 }
 
-/// A desktop overwrite compares the complete database observed at Open or
-/// the previous Save. A score digest alone cannot identify divergent history.
-pub fn save_snapshot(
-    src: &Path,
-    dest: &Path,
-    overwrite: bool,
-    shared: bool,
-    observed: Option<&str>,
-) -> Result<(Value, String)> {
+impl SavedSong {
+    pub fn open(song: &Path, working: &Path) -> Result<Self> {
+        let path = song.canonicalize()?;
+        let stamp = philoop_engine::batch::sha(&path)?;
+        copy_workspace(&path, working)?;
+        ensure!(
+            stamp == philoop_engine::batch::sha(&path)?,
+            "Song changed while opening. Try again."
+        );
+        Ok(Self { path, stamp })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn save(&mut self, working: &Path) -> Result<Value> {
+        let (view, stamp) = write_snapshot(working, Destination::Existing(self))?;
+        self.stamp = stamp;
+        Ok(view)
+    }
+}
+
+pub fn save_as(src: &Path, dest: &Path) -> Result<(Value, SavedSong)> {
+    graph::editable(dest)?;
+    let path = root(dest)?.join(dest.file_name().context("Missing song filename")?);
+    let (view, stamp) = write_snapshot(src, Destination::New(&path))?;
+    Ok((view, SavedSong { path, stamp }))
+}
+
+pub fn copy_workspace(src: &Path, dest: &Path) -> Result<Value> {
+    write_snapshot(src, Destination::WorkingCopy(dest)).map(|(view, _)| view)
+}
+
+enum Destination<'a> {
+    WorkingCopy(&'a Path),
+    New(&'a Path),
+    Existing(&'a SavedSong),
+}
+
+fn write_snapshot(src: &Path, target: Destination<'_>) -> Result<(Value, String)> {
+    let dest = match target {
+        Destination::WorkingCopy(p) | Destination::New(p) => p,
+        Destination::Existing(song) => song.path(),
+    };
+    let shared = !matches!(target, Destination::WorkingCopy(_));
     let src = src.canonicalize()?;
     graph::editable(dest)?;
     let src_dir = root(&src)?;
     let dest_dir = root(dest)?;
-    let check_destination = || -> Result<()> {
-        if let Some(expected) = observed {
-            ensure!(
-                philoop_engine::batch::sha(dest).is_ok_and(|digest| digest == expected),
-                "The saved song changed. Your working copy is intact. Use Save As."
-            );
-        }
+    let check_target = || -> Result<()> {
+        let Destination::Existing(song) = target else {
+            return vacant_workspace(dest);
+        };
+        no_sidecars(dest)?;
+        ensure!(
+            dest.symlink_metadata().is_ok_and(|m| m.is_file())
+                && philoop_engine::batch::sha(dest).is_ok_and(|digest| digest == song.stamp),
+            "The saved song changed. Your working copy is intact. Use Save As."
+        );
+        ensure!(
+            dest.canonicalize()? != src,
+            "Destination must differ from the active working copy"
+        );
         Ok(())
     };
-    check_destination()?;
-    let _reservation = if overwrite {
+    check_target()?;
+    let _reservation = if matches!(target, Destination::Existing(_)) {
         Some(reserve(dest)?)
     } else {
         None
     };
-    let check_target = || -> Result<()> {
-        if !overwrite {
-            return vacant_workspace(dest);
-        }
-        no_sidecars(dest)?;
-        match std::fs::symlink_metadata(dest) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-            Ok(meta) => {
-                ensure!(
-                    meta.is_file() && !meta.file_type().is_symlink(),
-                    "Destination must be a regular workspace file"
-                );
-                ensure!(
-                    dest.canonicalize()? != src,
-                    "Destination must differ from the active working copy"
-                );
-            }
-        }
-        Ok(())
-    };
-    check_target()?;
 
     let stage_dir = tempfile::tempdir()?;
     let snap = stage_dir.path().join("snapshot.phlp");
@@ -616,7 +634,6 @@ pub fn save_snapshot(
                 assets = Some(asset_lock::acquire(&dest_dir)?);
                 ensure!(root(dest)? == dest_dir, "Song folder changed. Try again.");
                 check_target()?;
-                check_destination()?;
             }
             if src_dir != dest_dir {
                 for (name, digest_val) in pins {
@@ -695,12 +712,10 @@ pub fn save_snapshot(
         staged.as_file().sync_all()?;
         let verified = read(staged.path(), 0)?.0;
         let stamp = philoop_engine::batch::sha(staged.path())?;
-        if overwrite {
-            no_sidecars(dest)?;
-            check_destination()?;
+        check_target()?;
+        if matches!(target, Destination::Existing(_)) {
             staged.persist(dest)?;
         } else {
-            vacant_workspace(dest)?;
             staged.persist_noclobber(dest)?;
         }
         Ok((verified, stamp))

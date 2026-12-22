@@ -1524,14 +1524,22 @@ impl Studio {
                 }
                 let selected = &self.editor.track;
                 match action {
-                    Use::NewSampler => self
-                        .fl_edit_later(json!({"op":"add_track","kind":"instrument","file":path})),
+                    Use::NewSampler => {
+                        self.edit(json!({"op":"add_track","kind":Kind::Instrument,"file":path}));
+                    }
                     Use::Selected => self.load_track_sample(d, &selected.clone(), path),
                     Use::Load if d.playlist.samplers.contains_key(selected) => {
-                        self.fl_edit_later(json!({"op":"load_sample","track":selected,"file":path}))
+                        self.edit(Edit::LoadSample {
+                            track: &selected.clone(),
+                            file: &path,
+                        });
                     }
                     _ => {
-                        self.fl_edit_later(json!({"op":"import","path":path,"start":self.position}))
+                        self.edit(Edit::Import {
+                            path: &path,
+                            start: self.position,
+                            track: None,
+                        });
                     }
                 }
             }
@@ -1565,16 +1573,15 @@ impl Studio {
         if let Some(path) = bundle {
             cmd["pact_file"] = json!(path);
         }
-        self.fl_edit_later(cmd);
+        self.edit(cmd);
     }
 
     pub(super) fn load_track_sample(&mut self, d: &Pages, track: &str, path: PathBuf) {
-        let op = if d.playlist.samplers.contains_key(track) {
-            "load_sample"
+        if d.playlist.samplers.contains_key(track) {
+            self.edit(Edit::LoadSample { track, file: &path });
         } else {
-            "instrument"
-        };
-        self.fl_edit_later(json!({"op":op,"track":track,"file":path}));
+            self.edit(json!({"op":"instrument","track":track,"file":path}));
+        }
     }
 
     pub(super) fn load_track_effect(
@@ -1606,7 +1613,7 @@ impl Studio {
             Item::PactEffect(path) => cmd["pact_file"] = json!(path),
             _ => return,
         }
-        self.fl_edit_later(cmd);
+        self.edit(cmd);
     }
 
     fn preview_sample(&mut self, path: &Path) {

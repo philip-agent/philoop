@@ -168,7 +168,10 @@ impl Studio {
             #[cfg(test)]
             let picked = self.probes.wav_path.take();
             if let Some(file) = picked {
-                self.fl_edit_later(json!({"op":"load_sample","track":id,"file":file}));
+                self.edit(Edit::LoadSample {
+                    track: id,
+                    file: &file,
+                });
             }
         }
         ui.add_space(5.);
@@ -202,28 +205,28 @@ impl Studio {
             self.pages
                 .probe(&format!("sampler-reverse-{id}"), r_resp.rect.center());
             if r_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"reverse":reverse}));
+                self.edit(json!({"op":"sampler","track":id,"reverse":reverse}));
             }
             let mut normalize = sampler.normalize;
             let n_resp = ui.checkbox(&mut normalize, "Normalize");
             self.pages
                 .probe(&format!("sampler-normalize-{id}"), n_resp.rect.center());
             if n_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"normalize":normalize}));
+                self.edit(json!({"op":"sampler","track":id,"normalize":normalize}));
             }
             let mut swap = sampler.swap_stereo;
             let s_resp = ui.checkbox(&mut swap, "Swap stereo");
             self.pages
                 .probe(&format!("sampler-swap-{id}"), s_resp.rect.center());
             if s_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"swap_stereo":swap}));
+                self.edit(json!({"op":"sampler","track":id,"swap_stereo":swap}));
             }
             let mut invert = sampler.invert_phase;
             let i_resp = ui.checkbox(&mut invert, "Reverse polarity");
             self.pages
                 .probe(&format!("sampler-invert-{id}"), i_resp.rect.center());
             if i_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"invert_phase":invert}));
+                self.edit(json!({"op":"sampler","track":id,"invert_phase":invert}));
             }
         });
         ui.add_space(6.);
@@ -285,7 +288,7 @@ impl Studio {
                     cmd["length"] = json!(max_l);
                 }
             }
-            self.fl_edit_later(cmd);
+            self.edit(cmd);
         }
 
         let len_rect = Rect::from_center_size(pos2(cx(1), y), vec2(22., 22.));
@@ -308,11 +311,11 @@ impl Studio {
         }
         let preview_len = (len_live.value.round() as u64).clamp(1, avail_len);
         if len_live.menu && sampler.length.is_some() {
-            self.fl_edit_later(json!({"op":"sampler","track":id,"length":null}));
+            self.edit(json!({"op":"sampler","track":id,"length":null}));
         } else if len_live.commit && avail_len > 1 {
             let next_opt = (preview_len < avail_len).then_some(preview_len);
             if next_opt != sampler.length {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"length":next_opt}));
+                self.edit(json!({"op":"sampler","track":id,"length":next_opt}));
             }
         }
 
@@ -333,7 +336,7 @@ impl Studio {
                 .round()
                 .clamp(-4800.0, 4800.0) as i32;
             if cents != sampler.pitch_cents {
-                self.fl_edit_later(json!({"op":"sampler","track":id,"pitch_cents":cents}));
+                self.edit(json!({"op":"sampler","track":id,"pitch_cents":cents}));
             }
         }
 
@@ -354,7 +357,7 @@ impl Studio {
                 if sampler.pitch_cents.abs() > limit {
                     cmd["pitch_cents"] = json!(sampler.pitch_cents.clamp(-limit, limit));
                 }
-                self.fl_edit_later(cmd);
+                self.edit(cmd);
             }
         }
 
@@ -542,7 +545,7 @@ impl Studio {
             let n = cut_live.value.round() as u8;
             let next = (n > 0).then_some(n);
             if next != c.cut_self {
-                self.fl_edit(json!({"op":"track","track":id,"cut_self":next}));
+                self.edit(json!({"op":"track","track":id,"cut_self":next}));
             }
         }
         x = cut_r.right() + 8.;
@@ -579,7 +582,7 @@ impl Studio {
             let n = by_live.value.round() as u8;
             let next = (n > 0).then_some(n);
             if next != c.cut_by {
-                self.fl_edit(json!({"op":"track","track":id,"cut_by":next}));
+                self.edit(json!({"op":"track","track":id,"cut_by":next}));
             }
         }
         x = by_r.right() + 8.;
@@ -610,7 +613,7 @@ impl Studio {
         }
         if btn.clicked() {
             if cut_itself_on {
-                self.fl_edit(json!({"op":"track","track":id,"cut_self":null,"cut_by":null}));
+                self.edit(json!({"op":"track","track":id,"cut_self":null,"cut_by":null}));
             } else {
                 let Some(g) = (1u8..=255).find(|&g| {
                     d.view
@@ -621,7 +624,7 @@ impl Studio {
                     self.status = "All cut groups are in use.".into();
                     return;
                 };
-                self.fl_edit(json!({"op":"track","track":id,"cut_self":g,"cut_by":g}));
+                self.edit(json!({"op":"track","track":id,"cut_self":g,"cut_by":g}));
             }
         }
 
@@ -643,7 +646,7 @@ impl Studio {
             self.hint(h);
         }
         if swing_live.commit && (swing_live.value - c.swing_mix).abs() > 1e-9 {
-            self.fl_edit(json!({"op":"track","track":id,"swing_mix":swing_live.value}));
+            self.edit(json!({"op":"track","track":id,"swing_mix":swing_live.value}));
         }
     }
 
@@ -718,7 +721,7 @@ impl Studio {
                 } else {
                     settings.pins.remove(key);
                 }
-                self.fl_edit(json!({"op":"arrange","edits":[
+                self.edit(json!({"op":"arrange","edits":[
                     {"path":["playlist","panels",id],"value":settings}
                 ]}));
             }
@@ -755,7 +758,7 @@ impl Studio {
                 } else {
                     json!({"path":["instruments",id,"params"],"value":{(key):new}})
                 };
-                self.fl_edit(json!({"op":"arrange","edits":[edit]}));
+                self.edit(json!({"op":"arrange","edits":[edit]}));
             }
         });
     }

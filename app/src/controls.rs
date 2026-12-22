@@ -41,6 +41,7 @@ type Parse<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 #[derive(Clone, Debug)]
 pub struct Live {
     pub response: Response,
+    pub initial: f64,
     pub value: f64,
     pub changed: bool,
     pub commit: bool,
@@ -50,9 +51,10 @@ pub struct Live {
 }
 
 impl Live {
-    fn still(response: Response, value: f64) -> Self {
+    pub(crate) fn still(response: Response, value: f64) -> Self {
         Self {
             response,
+            initial: value,
             value,
             changed: false,
             commit: false,
@@ -347,6 +349,7 @@ fn drive(
     }
     let mut just_ended_drag = false;
     if let Some(mut h) = hold {
+        live.initial = h.start;
         if (esc || !on || !focused) && !h.cancelled {
             h.cancelled = true;
             h.now = h.start;

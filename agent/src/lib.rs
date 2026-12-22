@@ -313,11 +313,51 @@ pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
 }
 
 #[derive(Default)]
+enum SaveTarget {
+    #[default]
+    Untitled,
+    Recovered(PathBuf),
+    Verified(music::SavedSong),
+}
+
+impl SaveTarget {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Untitled => None,
+            Self::Recovered(path) => Some(path),
+            Self::Verified(song) => Some(song.path()),
+        }
+    }
+
+    fn recover(&self, original: Option<&str>, backup: &Path) -> Self {
+        let Some(path) = original.map(Path::new) else {
+            return Self::Untitled;
+        };
+        match self {
+            Self::Verified(song) if song.path() == path && path != backup => {
+                Self::Verified(song.clone())
+            }
+            _ => Self::Recovered(path.to_owned()),
+        }
+    }
+
+    fn save(&mut self, working: &Path, requested: &Path) -> Result<Value> {
+        ensure!(
+            self.path() == Some(requested),
+            "Use Save As for another song"
+        );
+        let Self::Verified(song) = self else {
+            bail!("Use Save As for a new song");
+        };
+        untitled::save(working, song)
+    }
+}
+
+#[derive(Default)]
 pub struct Desk {
     monitor: Option<monitor::Monitor>,
     path: Option<PathBuf>,
-    saved: Option<PathBuf>,
-    saved_stamp: Option<String>,
+    saved: SaveTarget,
     listener: Option<listen::Listener>,
     working: Option<untitled::Working>,
 }
@@ -335,13 +375,13 @@ impl Desk {
     /// The folders a new sound's name must be free in: the song's own, then
     /// the saved song's, which other songs may share.
     fn folders<'a>(&'a self, song: &'a Path) -> Vec<&'a Path> {
-        let saved = self.saved.as_deref().and_then(Path::parent);
+        let saved = self.saved.path().and_then(Path::parent);
         std::iter::once(song).chain(saved).collect()
     }
     fn open(
         &mut self,
         path: PathBuf,
-        saved_path: Option<PathBuf>,
+        saved: SaveTarget,
         title: Option<String>,
         cmd: &Value,
         desktop: bool,
@@ -361,8 +401,8 @@ impl Desk {
             if let Some(title) = title {
                 song["title"] = json!(title);
             }
-            if let Some(saved) = &saved_path {
-                song["saved_path"] = json!(saved);
+            if let Some(path) = saved.path() {
+                song["saved_path"] = json!(path);
             }
             if let Some(history) = history {
                 song["history"] = json!(history);
@@ -373,8 +413,7 @@ impl Desk {
         };
         self.retire_monitor(&mut response);
         self.path = Some(path);
-        self.saved = saved_path;
-        self.saved_stamp = None;
+        self.saved = saved;
         self.listener = None;
         Ok(response)
     }
@@ -419,7 +458,13 @@ impl Desk {
                     let mut work = untitled::Working::create(&work_root)?;
                     let ws = untitled::workspace(work.dir());
                     template::create(&ws, cmd)?;
-                    let reply = self.open(ws, None, Some(untitled::NAME.into()), cmd, true)?;
+                    let reply = self.open(
+                        ws,
+                        SaveTarget::Untitled,
+                        Some(untitled::NAME.into()),
+                        cmd,
+                        true,
+                    )?;
                     let _ = work.describe(untitled::NAME, reply["song"]["digest"].as_str(), None);
                     self.working = Some(work);
                     return Ok(reply);
@@ -445,42 +490,28 @@ impl Desk {
                         .to_string_lossy()
                         .into_owned();
                     let ws = work.dir().join(file_name);
-                    let stamp = hash(&path)?;
-                    music::save_workspace(&path, &ws, false, false)?;
-                    ensure!(
-                        stamp == hash(&path)?,
-                        "Song changed while opening. Try again."
-                    );
+                    let opened = music::SavedSong::open(&path, &ws)?;
                     let revert = cmd.get("revert").filter(|_| op == "open");
                     let recovering = revert.is_some() || untitled::is_backup(&path);
                     let (title, saved) = match revert {
                         Some(song) => (
                             field(song, "title")?.to_owned(),
-                            song["saved_path"].as_str().map(PathBuf::from),
+                            self.saved.recover(song["saved_path"].as_str(), &path),
                         ),
-                        None if recovering => (title, None),
-                        None => (title, Some(path.clone())),
-                    };
-                    let file = saved.clone();
-                    let observed = if recovering {
-                        self.saved_stamp.clone().filter(|_| {
-                            saved.is_some() && saved == self.saved && saved.as_ref() != Some(&path)
-                        })
-                    } else {
-                        Some(stamp)
+                        None if recovering => (title, SaveTarget::Untitled),
+                        None => (title, SaveTarget::Verified(opened)),
                     };
                     let mut reply = self.open(ws, saved, Some(title.clone()), cmd, true)?;
-                    self.saved_stamp = observed;
                     let digest = reply["song"]["digest"].as_str();
                     let digest = digest.filter(|_| !recovering);
-                    let _ = work.describe(&title, digest, file.as_deref());
+                    let _ = work.describe(&title, digest, self.saved.path());
                     if recovering {
                         reply["reverted"] = json!(true);
                     }
                     self.working = Some(work);
                     return Ok(reply);
                 }
-                return self.open(path, None, None, cmd, false);
+                return self.open(path, SaveTarget::Untitled, None, cmd, false);
             }
             "save_song" if desktop => {
                 let overwrite = cmd["overwrite"] == true;
@@ -500,30 +531,20 @@ impl Desk {
                     untitled::make_folder(requested)
                 };
                 let saved = target().and_then(|dest| {
-                    let observed = if overwrite {
-                        ensure!(
-                            self.saved.as_ref() == Some(&dest),
-                            "Use Save As for another song"
-                        );
-                        Some(
-                            self.saved_stamp
-                                .as_deref()
-                                .context("Use Save As for a new song")?,
-                        )
+                    let view = if overwrite {
+                        let working = self.path.as_deref().context("Open a workspace first.")?;
+                        self.saved.save(working, &dest)?
                     } else {
-                        None
+                        let (view, song) = untitled::save_as(self.path()?, &dest)?;
+                        self.saved = SaveTarget::Verified(song);
+                        view
                     };
-                    Ok((
-                        untitled::save_observed(self.path()?, &dest, overwrite, observed)?,
-                        dest,
-                    ))
+                    Ok((view, dest))
                 });
                 if let (Err(_), Some(folder)) = (&saved, &made) {
                     let _ = fs::remove_dir(folder);
                 }
-                let ((saved, stamp), dest) = saved?;
-                self.saved_stamp = Some(stamp);
-                self.saved = Some(dest.clone());
+                let (saved, dest) = saved?;
                 let title = dest
                     .file_stem()
                     .context("Missing song name")?
@@ -598,7 +619,7 @@ impl Desk {
                 let expected = cmd.get("token").map(|_| field(cmd, "token")).transpose()?;
                 let view = snapshot(path, expected)?;
                 let root = path.parent().context("Missing folder")?;
-                let songs: Vec<_> = std::iter::once(path).chain(self.saved.as_deref()).collect();
+                let songs: Vec<_> = std::iter::once(path).chain(self.saved.path()).collect();
                 return pact::save_op(root, &view, cmd, &songs);
             }
             "refresh" => {

@@ -416,7 +416,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     )?;
     assert_eq!(longer["frames"], 30 * BAR);
     let copy = dir.path().join("copy.phlp");
-    let copied = philoop_music::save_workspace(&short, &copy, false, false)?;
+    let copied = philoop_music::copy_workspace(&short, &copy)?;
     for (db, v) in [(&short, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(edit(db, v, cut.clone())?["frames"], 5 * BAR, "{name}");
@@ -447,7 +447,7 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     )?;
     assert_eq!(longer["frames"], 21 * BAR);
     let copy = dir.path().join("copy.phlp");
-    let copied = philoop_music::save_workspace(&db, &copy, false, false)?;
+    let copied = philoop_music::copy_workspace(&db, &copy)?;
     for (db, v) in [(&db, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(v["frames"], 21 * BAR, "{name}");
@@ -504,10 +504,7 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
     ] {
         rejected(project(&db, request).unwrap_err());
     }
-    rejected(
-        philoop_music::save_workspace(&db, &dir.path().join("copy.phlp"), false, false)
-            .unwrap_err(),
-    );
+    rejected(philoop_music::copy_workspace(&db, &dir.path().join("copy.phlp")).unwrap_err());
     rejected(
         Session::open_native(&db, "musician", Stop::default())
             .err()

@@ -32,7 +32,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
     for fail in [false, true] {
         let mut d = Desktop::open("0", Output::Manual);
         for name in ["B.phlp", "C.phlp"] {
-            philoop::untitled::save(&d.workspace(), &d.dir.path().join(name), false).unwrap();
+            philoop::untitled::save_as(&d.workspace(), &d.dir.path().join(name)).unwrap();
         }
         d.app
             .send(json!({"op":"open","path":d.dir.path().join("C.phlp")}));
@@ -141,7 +141,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     fixtures::verify_double(&d.workspace(), d.dir.path()).unwrap();
     d.app.set_range(None);
     d.app
-        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id]}]}));
+        .edit(json!({"op":"arrange","edits":[{"path":["clips",id]}]}));
     d.saved();
     assert!(d.inspect(move |s| s.object("clips", &id)).is_null());
     d.space();
@@ -153,7 +153,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
 fn missing_erase_hit_never_partially_removes_a_clip() {
     let mut d = Desktop::open("basic", Output::Manual);
     let before = d.status()["token"].clone();
-    d.app.fl_edit(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["playlist","patterns","keys.1","events","absent"]},
         {"path":["clips","moving"]}
     ]}));
@@ -257,7 +257,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     assert_eq!(original[..1024], after[..1024]);
     assert_ne!(original[1400..3000], after[1400..3000]);
     d.app
-        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id,"span"],"frames":[211,500]}]}));
+        .edit(json!({"op":"arrange","edits":[{"path":["clips",id,"span"],"frames":[211,500]}]}));
     d.saved();
     let viewed = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(viewed["token"], mixed["token"]);

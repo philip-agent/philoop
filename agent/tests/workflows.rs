@@ -94,7 +94,7 @@ fn save_workspace_is_independent_and_preserves_pins() -> Result<()> {
     )?;
     let dest = tempfile::tempdir()?;
     let alt_path = dest.path().join("alternate.phlp");
-    philoop_agent::untitled::save(&original, &alt_path, false)?;
+    philoop_agent::untitled::save_as(&original, &alt_path)?;
     let alt = d.request(&json!({"op":"open","path":alt_path}), false)?;
     assert_eq!(alt["score"], b["score"]);
     assert_eq!(alt["files"], v["files"]);
@@ -349,7 +349,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let copy_dir = tempfile::tempdir()?;
     fs::write(copy_dir.path().join("sibling.txt"), b"")?;
     let copy = copy_dir.path().join("copy.phlp");
-    philoop_agent::untitled::save(&root.join("song.phlp"), &copy, false)?;
+    philoop_agent::untitled::save_as(&root.join("song.phlp"), &copy)?;
     for (folder, path) in [(root, root.join("song.phlp")), (copy_dir.path(), copy)] {
         let current = philoop_agent::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
@@ -482,7 +482,7 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         let copy = dest.path().join("new.phlp");
         let sidecar = dest.path().join(format!("new.phlp{suffix}"));
         fs::write(&sidecar, b"retain")?;
-        assert!(philoop_agent::untitled::save(d.path()?, &copy, false).is_err());
+        assert!(philoop_agent::untitled::save_as(d.path()?, &copy).is_err());
         assert_eq!(fs::read(&sidecar)?, b"retain");
         assert!(!copy.exists());
         fs::remove_file(file)?;

@@ -218,7 +218,7 @@ fn a_new_meter_keeps_playback_running() {
     compare(&d.pull(4800), &reference[..4800]);
     let t = token(&d);
     d.app
-        .page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":[6,8]}]}));
+        .edit(json!({"op":"arrange","edits":[{"path":["meter"],"value":[6,8]}]}));
     settle(&mut d, &t);
     assert!(d.app.playing);
     assert_eq!(d.status()["playing"], true);
@@ -244,7 +244,7 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     .unwrap();
     let t = token(&d);
     d.app
-        .page_write(json!({"op":"import","path":wav,"start":beat(json!(120), 8)}));
+        .edit(json!({"op":"import","path":wav,"start":beat(json!(120), 8)}));
     settle(&mut d, &t);
     let before = score();
     let clip = before["clips"]
@@ -452,7 +452,7 @@ fn marker_leaves_running_loop_unchanged() {
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
     compare(&d.pull(1024), &fresh[..1024]);
-    d.app.page_write(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["playlist","markers","Last"],"value":28 * 960}
     ]}));
     settle(&mut d, &before);

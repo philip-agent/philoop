@@ -1,10 +1,12 @@
 use super::*;
 #[cfg(not(test))]
 use philoop::untitled;
+#[cfg(not(test))]
 use std::path::Path;
 
-fn same_path(saved: &Path, dest: &Path) -> bool {
-    dest.canonicalize().is_ok_and(|path| path == saved)
+pub(super) enum SaveRequest {
+    Save(Option<Next>),
+    SaveAs(Option<Next>),
 }
 
 impl Studio {
@@ -90,20 +92,20 @@ impl Studio {
     /// Save the open song. Keys arrive while egui holds its input, so the
     /// save (and any file dialog) waits for the end of the frame.
     pub(crate) fn save_song(&mut self, then: Option<Next>) {
-        self.save_request = Some((then, false));
+        self.save_request = Some(SaveRequest::Save(then));
     }
 
     pub(crate) fn save_song_as(&mut self, then: Option<Next>) {
-        self.save_request = Some((then, true));
+        self.save_request = Some(SaveRequest::SaveAs(then));
     }
 
     pub(crate) fn save_requested(&mut self) {
-        if let Some((then, force_prompt)) = self.save_request.take() {
-            self.save_now(then, force_prompt);
+        if let Some(request) = self.save_request.take() {
+            self.save_now(request);
         }
     }
 
-    fn pick_save_path(&mut self, song: &Song, copy: bool) -> Option<PathBuf> {
+    fn pick_save_path(&mut self, song: &Song) -> Option<PathBuf> {
         let first = self.saved_path.is_none();
         #[cfg(not(test))]
         let picked = {
@@ -119,17 +121,17 @@ impl Studio {
                 None => rfd::FileDialog::new(),
             };
             dialog = dialog
-                .set_title(if copy { "Save song as" } else { "Save song" })
+                .set_title(if first { "Save song" } else { "Save song as" })
                 .add_filter("Philoop song", &[philoop::EXTENSION])
-                .set_file_name(if copy {
-                    format!("{} copy.{}", song.title, philoop::EXTENSION)
-                } else {
+                .set_file_name(if first {
                     format!("{}.{}", untitled::NAME, philoop::EXTENSION)
+                } else {
+                    format!("{} copy.{}", song.title, philoop::EXTENSION)
                 });
             dialog.save_file()
         };
         #[cfg(test)]
-        let (_, _, picked) = (song, copy, self.probes.save_path.take());
+        let (_, picked) = (song, self.probes.save_path.take());
         let mut path = picked?;
         if !philoop::is_song_path(&path) {
             path.as_mut_os_string()
@@ -142,7 +144,7 @@ impl Studio {
         })
     }
 
-    fn save_now(&mut self, then: Option<Next>, force_prompt: bool) {
+    fn save_now(&mut self, request: SaveRequest) {
         let Some(song) = self.song.clone() else {
             return;
         };
@@ -162,24 +164,14 @@ impl Studio {
             );
             return;
         }
-        let (path, overwrite) = if !force_prompt {
-            if let Some(dest) = self.saved_path.clone() {
-                (dest, true)
-            } else {
-                let Some(dest) = self.pick_save_path(&song, false) else {
+        let (path, overwrite, then) = match (request, &self.saved_path) {
+            (SaveRequest::Save(then), Some(path)) => (path.clone(), true, then),
+            (SaveRequest::Save(then) | SaveRequest::SaveAs(then), _) => {
+                let Some(dest) = self.pick_save_path(&song) else {
                     return;
                 };
-                (dest, false)
+                (dest, false, then)
             }
-        } else {
-            let Some(dest) = self.pick_save_path(&song, self.saved_path.is_some()) else {
-                return;
-            };
-            let overwrite = self
-                .saved_path
-                .as_ref()
-                .is_some_and(|saved| same_path(saved, &dest));
-            (dest, overwrite)
         };
         self.saving = true;
         self.after_save = then;

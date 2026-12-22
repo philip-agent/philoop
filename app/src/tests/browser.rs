@@ -464,7 +464,7 @@ fn pact_and_sampler_drops_replace_only_the_instrument_and_respect_track_kind() {
     assert_eq!(original, d.reference());
 
     for kind in ["bus", "audio"] {
-        d.app.fl_edit_later(json!({"op":"add_track","kind":kind}));
+        d.app.edit(json!({"op":"add_track","kind":kind}));
         saved(&mut d);
         let t = super::pages::token(&d);
         let lane = d.app.playlist_spot(8, 1200.);
@@ -674,8 +674,7 @@ fn the_current_project_lists_tracks_and_changes() {
         .is_visible(&Win::Instrument("pad".into())));
     assert!(shows(&mut d, "Edits to this song will appear here."));
     let t = super::pages::token(&d);
-    d.app
-        .fl_edit(json!({"op":"track","track":"pad","gain":0.5}));
+    d.app.edit(json!({"op":"track","track":"pad","gain":0.5}));
     super::pages::settle(&mut d, &t);
     assert!(shows(&mut d, "Local edit"));
     click(&mut d, "browser-item-Tracks");

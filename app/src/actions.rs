@@ -193,7 +193,7 @@ impl Studio {
                 }
                 if self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
                     if self.pages.can_reverse(op == "undo") {
-                        self.queue_page(cmd);
+                        self.edit(cmd);
                     }
                     return;
                 }

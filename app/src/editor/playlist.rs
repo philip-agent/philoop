@@ -3042,11 +3042,7 @@ impl Studio {
         };
         match philoop::ArrangementEdit::plan(&d.score, &d.clock, &op) {
             Ok(plan) if plan.edits.is_empty() => false,
-            Ok(_) => {
-                let before = self.pages.saves.count();
-                self.fl_edit(op);
-                self.pages.saves.count() > before
-            }
+            Ok(_) => self.edit(op),
             Err(e) => {
                 self.status = format!("{e:#}");
                 false
@@ -4150,7 +4146,7 @@ impl Studio {
                     });
                 }
                 if fold.clicked() {
-                    self.fl_edit(json!({"op":"track","track":id,"folded":!t.folded}));
+                    self.edit(json!({"op":"track","track":id,"folded":!t.folded}));
                 }
                 if t.folded {
                     let noun = if t.members == 1 { "track" } else { "tracks" };
@@ -4261,7 +4257,7 @@ impl Studio {
                     ));
                 }
                 if lit.response.clicked() {
-                    self.fl_edit(json!({"op":"track","track":id,"mute":!t.strip.mute}));
+                    self.edit(json!({"op":"track","track":id,"mute":!t.strip.mute}));
                 } else if lit.response.secondary_clicked() {
                     self.playlist_solo(d, id, false);
                 }
@@ -4445,7 +4441,7 @@ impl Studio {
         } else {
             vec![id]
         };
-        self.fl_edit(json!({"op":"solo","tracks":tracks}));
+        self.edit(json!({"op":"solo","tracks":tracks}));
     }
 
     fn playlist_group_tracks(&mut self, d: &Pages) {
@@ -4492,12 +4488,14 @@ impl Studio {
         ui.menu_button("Instrument track", |ui| {
             self.playlist_instrument_menu(ui, None)
         });
-        for (kind, label) in [("audio", "Audio track"), ("bus", "Bus")] {
+        for (kind, label) in [(Kind::Audio, "Audio track"), (Kind::Bus, "Bus")] {
             let button = ui.button(label);
-            self.pages
-                .probe(&format!("track-menu-add-{kind}"), button.rect.center());
+            self.pages.probe(
+                &format!("track-menu-add-{}", kind.name()),
+                button.rect.center(),
+            );
             if button.clicked() {
-                self.fl_edit_later(json!({"op":"add_track","kind":kind}));
+                self.edit(Edit::AddTrack(kind));
                 ui.close_menu();
             }
         }
@@ -4538,7 +4536,7 @@ impl Studio {
                     .probe(&format!("track-menu-output-{to}"), item.rect.center());
                 if item.clicked() {
                     if t.output != to {
-                        self.fl_edit(json!({"op":"track","track":id,"output":to}));
+                        self.edit(Edit::Output { track: id, to });
                     }
                     ui.close_menu();
                 }
@@ -4576,8 +4574,12 @@ impl Studio {
                 .probe(&format!("track-menu-{key}"), b.rect.center());
             if b.clicked() {
                 match key {
-                    "clone" => self.fl_edit(json!({"op":"clone_track","track":id})),
-                    "delete" => self.fl_edit(json!({"op":"delete_track","track":id})),
+                    "clone" => {
+                        self.edit(Edit::CloneTrack(id));
+                    }
+                    "delete" => {
+                        self.edit(Edit::DeleteTrack(id));
+                    }
                     _ => self.playlist_move_track(d, t, key == "down"),
                 }
                 ui.close_menu();
@@ -4711,7 +4713,7 @@ impl Studio {
             if r.drag_stopped() {
                 if let Some(Drag::Marker { name, tick, .. }) = self.editor.playlist.drag.take() {
                     if tick != m.tick {
-                        self.fl_edit(json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]}));
+                        self.edit(Edit::Marker { name: &name, tick });
                     }
                 }
             }
@@ -4740,9 +4742,7 @@ impl Studio {
                 })
             }
             Some((name, false, _)) => {
-                self.fl_edit(
-                    json!({"op":"arrange","edits":[{"path":["playlist","markers",name]}]}),
-                );
+                self.edit(json!({"op":"arrange","edits":[{"path":["playlist","markers",name]}]}));
             }
             None => {}
         }
@@ -4941,9 +4941,7 @@ impl Studio {
             .map(|n| format!("Marker {n}"))
             .find(|n| !d.playlist.markers.contains_key(n))
             .unwrap();
-        self.fl_edit(
-            json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]}),
-        );
+        self.edit(Edit::Marker { name: &name, tick });
     }
 
     fn playlist_scrollbars(&mut self, ui: &mut Ui, s: &Song, d: &Pages, v: &View) {
@@ -5313,7 +5311,7 @@ impl Studio {
                 self.playlist_move_track(d, t, pressed(Key::ArrowDown, alt_only));
             }
             if pressed(Key::B, cmd_shift) {
-                self.fl_edit(json!({"op":"clone_track","track":t.id}));
+                self.edit(Edit::CloneTrack(&t.id));
             }
         }
     }
@@ -5355,14 +5353,14 @@ impl Studio {
                             self.status = format!("A marker is already named {text}.");
                             return;
                         }
-                        self.fl_edit(json!({"op":"arrange","edits":[
+                        self.edit(json!({"op":"arrange","edits":[
                             {"path":["playlist","markers",old]},
                             {"path":["playlist","markers",text],"value":tick}
                         ]}));
                     }
                     Named::Clip(id) => {
                         if !text.is_empty() && text != clip_name(d, &id) {
-                            self.fl_edit(json!({"op":"clip","clip":id,"name":text}));
+                            self.edit(json!({"op":"clip","clip":id,"name":text}));
                         }
                     }
                 }
@@ -5419,11 +5417,11 @@ impl Studio {
                     let unit = self.playlist_unit(s, &v, self.ctx.input(|i| i.modifiers.alt));
                     frame_of(d, floor(v.tick(at.x), unit))
                 };
-                let mut cmd = json!({"op":"import","path":path,"start":start});
-                if let Some(t) = track {
-                    cmd["track"] = json!(t.id);
-                }
-                self.fl_edit_later(cmd);
+                self.edit(Edit::Import {
+                    path: &path,
+                    start,
+                    track: track.map(|t| t.id.as_str()),
+                });
             }
             fx @ (Load::Effect(_) | Load::PactEffect(_)) => {
                 if let Some(t) = track.filter(|_| header) {

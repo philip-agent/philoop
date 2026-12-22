@@ -35,7 +35,7 @@ fn renewed(d: &mut Desktop, old: &Path) {
 
 fn edit_bpm(d: &mut Desktop, bpm: u32) {
     let t = token(d);
-    d.app.page_write(json!({"op":"tempo","bpm":bpm}));
+    d.app.edit(json!({"op":"tempo","bpm":bpm}));
     pages::settle(d, &t);
 }
 
@@ -217,7 +217,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
             {"tick":0,"duration":240,"pitch":60,"velocity":110}}}),
     ] {
         let t = token(&d);
-        d.app.page_write(cmd);
+        d.app.edit(cmd);
         pages::settle(&mut d, &t);
     }
     assert!(d.app.dirty());
@@ -287,6 +287,17 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     );
 
     edit_bpm(&mut d, 110);
+    let original = std::fs::read(&groove).unwrap();
+    d.app.probes.save_path = Some(groove.clone());
+    d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+    let error = d.wait_for_error();
+    assert!(error.contains("Save song failed"), "{error}");
+    d.app.dialog = Dialog::None;
+    d.wait(|a| !a.saving && !a.bridge.unsettled());
+    assert_eq!(std::fs::read(&groove).unwrap(), original);
+    assert_eq!(d.app.saved_path.as_ref(), Some(&groove));
+    assert!(d.app.dirty());
+
     let remix = dest_dir.join("Remix.phlp");
     d.app.probes.save_path = Some(remix.clone());
     d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
@@ -324,7 +335,7 @@ fn leave_crash(home: &Path, title: &str, saved: Option<&Path>, bpm: u32) {
     let mut desk = philoop::Desk::default();
     let opened = match saved {
         Some(saved) => {
-            philoop::untitled::save(saved, &song, false).unwrap();
+            philoop::untitled::save_as(saved, &song).unwrap();
             desk.request(&json!({"op":"open","path":song}), false)
         }
         None => desk.request(&json!({"op":"new","path":song}), false),

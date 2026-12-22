@@ -187,9 +187,9 @@ fn save_workspace_copies_assets_and_survives_original_removal() -> Result<()> {
     let v = media(&db)?;
     let destination = tempfile::tempdir()?;
     let copy = destination.path().join("saved.phlp");
-    let saved = save_workspace(&db, &copy, false, false)?;
+    let saved = copy_workspace(&db, &copy)?;
     assert_eq!(saved["digest"], v["digest"]);
-    assert!(save_workspace(&db, &copy, false, false).is_err());
+    assert!(copy_workspace(&db, &copy).is_err());
     let expected_audio = render(
         &db,
         v["token"].as_str().unwrap(),
@@ -275,7 +275,7 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
     }
     let backup = tempfile::tempdir()?;
     let copy = backup.path().join("copy.phlp");
-    let copied = save_workspace(&db, &copy, false, false)?;
+    let copied = copy_workspace(&db, &copy)?;
     fs::write(d.path().join("take.wav"), "changed")?;
     assert!(project(&db, json!({"op":"inspect"})).is_err());
     assert_eq!(
@@ -558,12 +558,12 @@ fn reject_conflicting_destination_asset_and_existing_workspace() -> Result<()> {
     let dest = tempfile::tempdir()?;
     fs::write(dest.path().join("take.wav"), b"different")?;
     let copy = dest.path().join("copy.phlp");
-    assert!(save_workspace(&db, &copy, false, false).is_err());
+    assert!(copy_workspace(&db, &copy).is_err());
     assert!(!copy.exists());
     assert_eq!(fs::read(dest.path().join("take.wav"))?, b"different");
     let occupied = root.join("other.phlp");
     fs::write(&occupied, "untouched")?;
-    assert!(save_workspace(&db, &occupied, false, false).is_err());
+    assert!(copy_workspace(&db, &occupied).is_err());
     assert_eq!(fs::read_to_string(occupied)?, "untouched");
     Ok(())
 }

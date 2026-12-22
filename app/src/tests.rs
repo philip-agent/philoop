@@ -204,11 +204,14 @@ impl Desktop {
         self.button(HOLD, true);
     }
     fn ride(&mut self, track: &str, gain: f64) {
-        self.app.fl_ride(&["tracks", track, "gain"], gain);
+        crate::editor::Parameter::Gain(track.into()).hold(&mut self.app, gain);
         self.frame(vec![]);
     }
     fn let_go(&mut self, track: &str, gain: f64) {
-        self.app.fl_ride_commit(&["tracks", track, "gain"], gain);
+        self.app.edit(Edit::Control(
+            &crate::editor::Parameter::Gain(track.into()),
+            gain,
+        ));
         self.button(HOLD, false);
     }
     fn peer(&mut self, track: &str, gain: &str) {
@@ -352,7 +355,7 @@ fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits
     assert_eq!(opening[37], [-0.21875; 2]);
     assert_eq!(opening[52], [0.25; 2]);
     assert_eq!(opening[68], opening[36]);
-    d.app.fl_edit(json!({"op":"arrange","edits":[
+    d.app.edit(json!({"op":"arrange","edits":[
         {"path":["clips","Bass Breakdown","span"],"frames":[4800,28800]}
     ]}));
     d.saved();
@@ -613,7 +616,7 @@ fn tail_survives_unrelated_level_and_erase_undo_keeps_waveform() {
     d.saved();
     d.space();
     d.app
-        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips","moving"]}]}));
+        .edit(json!({"op":"arrange","edits":[{"path":["clips","moving"]}]}));
     d.saved();
     let tape = |d: &Desktop| d.app.song.as_ref().unwrap().tracks[1].clips.len();
     assert_eq!(tape(&d), 0);
@@ -643,14 +646,14 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     d.app
-        .fl_edit_later(json!({"op":"add_track","kind":"instrument","file":kick}));
+        .edit(json!({"op":"add_track","kind":"instrument","file":kick}));
     d.saved();
     for cmd in [
         json!({"op":"add_clip","track":"kick","tick":11 * 3840}),
         json!({"op":"notes","clip":"kick.1","set":{"one":
             {"tick":0,"duration":240,"pitch":60,"velocity":110}}}),
     ] {
-        d.app.fl_edit(cmd);
+        d.app.edit(cmd);
         d.saved();
     }
     d.wait(|a| a.song.as_ref().unwrap().frames > 96000 && !a.reloading);
@@ -697,7 +700,7 @@ fn structural_authoring_reconciles_then_play_and_stop_buttons_share_the_session(
     d.button(pt, false);
     assert!(!d.app.playing);
     d.app
-        .fl_edit_later(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
+        .edit(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
     d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 5 && !a.reloading);
     assert!(!d.app.song.as_ref().unwrap().tracks[4].clips[0]
         .wave
