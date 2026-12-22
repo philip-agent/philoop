@@ -20,8 +20,8 @@ pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
     advance_history, apply_edits, difference, edit_history, inspect_history, mix_graph, project,
-    project_edits, project_with_registry, render, retained_inputs, save_snapshot, save_workspace,
-    track_channels, vacant_workspace, write_stem, Playback,
+    project_edits, project_with_registry, render, reserve_import, retained_inputs, save_snapshot,
+    save_workspace, track_channels, vacant_workspace, write_stem, Playback,
 };
 mod audio;
 mod evidence;

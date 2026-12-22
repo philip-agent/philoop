@@ -917,6 +917,9 @@ fn finish_import(
     let Some(copy) = copy else {
         return commit();
     };
+    // Private temporary copies need no lock. Reserve before exposing even
+    // the directory and keep it through the fresh pin check and rollback.
+    let _assets = music::reserve_import(path)?;
     let dst = path.parent().context("Missing song folder")?.join(name);
     let folder = dst.parent().context("Missing folder")?;
     let made = !folder.exists();
@@ -924,6 +927,9 @@ fn finish_import(
     if let Err(e) = copy.persist_noclobber(&dst) {
         if made {
             let _ = fs::remove_dir(folder);
+        }
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            bail!("Another sound took this name. Try again.");
         }
         return Err(e.into());
     }

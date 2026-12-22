@@ -516,6 +516,17 @@ pub fn retained_inputs(path: &Path) -> Result<Vec<String>> {
     Ok(object(&evidence::pins(&tx)?)?.keys().cloned().collect())
 }
 
+/// Hold this guard from the first visible import through publication or
+/// rollback. Save As can adopt identical files, even for a different song.
+/// While holding it, only *try* the song reservation (see reserve below):
+/// an overwrite may already own that reservation and be waiting here.
+pub fn reserve_import(path: &Path) -> Result<std::fs::File> {
+    let dir = root(path)?;
+    let guard = asset_lock::acquire(&dir)?;
+    ensure!(root(path)? == dir, "Song folder changed. Try again.");
+    Ok(guard)
+}
+
 /// Serialize SQLite writers with replacement of the database at this name.
 /// Lock a stable sibling, never the inode that is about to be replaced.
 /// Leave it in place: unlinking after unlock can split Unix waiters across
