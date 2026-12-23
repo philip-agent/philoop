@@ -1,12 +1,3 @@
-# Run one build or test command line in a Windows job of its own.
-# Every process the command starts stays in the job, Git Bash children too,
-# and all of them end when the command finishes, this script is stopped or the
-# process that started it exits. cmd runs the line, and its output and errors
-# arrive as one stream in the PowerShell pipeline. With -Bash, that bash runs
-# the line instead and writes straight to this script's output, as tools/run.sh
-# needs. -Watch lists more process IDs whose exit also ends the run. Stop a run
-# by stopping the task that started it, never by process name: every worktree
-# runs the same cargo, rustc and test programs.
 [CmdletBinding()]
 param([Parameter(Mandatory, Position = 0)][string] $Line, [string] $Bash, [string] $Watch)
 $ErrorActionPreference = 'Stop'
@@ -21,8 +12,6 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-// One run. Its state is its own, so a run cancelled in a long-lived session
-// can't touch the next one.
 public sealed class PhiloopRunType {
     [StructLayout(LayoutKind.Sequential)]
     struct BasicLimits {
@@ -125,7 +114,6 @@ public sealed class PhiloopRunType {
         return GetProcessTimes(process, out creation, out exit, out kernel, out user) ? creation : long.MaxValue;
     }
 
-    // Started moments ago, as for an agent's command.
     static bool Young(IntPtr process) { return DateTime.UtcNow.ToFileTimeUtc() - Created(process) < 30L * 10000000; }
 
     static readonly string[] Wrappers = { "bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "env.exe", "timeout.exe", "nice.exe" };
@@ -153,15 +141,6 @@ public sealed class PhiloopRunType {
         return new InvalidOperationException(Gone);
     }
 
-    // The processes whose exit ends the run: this one's parent, their parents
-    // for as long as those are shells or wrappers like timeout, and the IDs
-    // tools/run.sh passes for Git Bash's own parents. Stopping a task can end
-    // only its outermost shell and leave the ones inside running. A process
-    // that started moments ago, as an agent's command does, refuses to start
-    // the line once its parent has exited, the one above that when Git Bash
-    // runs the line and passed no shells to watch, or the one above a Windows
-    // shell that also started moments ago. An older one, such as an
-    // interactive window whose launcher has since closed, never does.
     static List<IntPtr> Callers(int[] watch, bool bash) {
         var callers = new List<IntPtr>();
         var ids = new HashSet<int>();
@@ -207,8 +186,6 @@ public sealed class PhiloopRunType {
         return handle;
     }
 
-    // With capture, the command's output and errors arrive in Lines.
-    // Otherwise the command writes straight to this process's own output.
     public static PhiloopRunType Start(string commandLine, string directory, bool capture, int[] watch) {
         var run = new PhiloopRunType();
         List<IntPtr> callers = Callers(watch, !capture);
@@ -261,7 +238,6 @@ public sealed class PhiloopRunType {
             if (ResumeThread(child.hThread) == uint.MaxValue) throw Failure("ResumeThread");
             CloseHandle(child.hThread);
         } catch {
-            // Leave nothing open behind a failed start in a long-lived session.
             if (child.hProcess != IntPtr.Zero) {
                 TerminateProcess(child.hProcess, 1);
                 CloseHandle(child.hThread);
@@ -304,11 +280,8 @@ public sealed class PhiloopRunType {
         return run;
     }
 
-    // Whether the run has ended, waiting at most this long.
     public bool Ended(int milliseconds) { return done.WaitOne(milliseconds); }
 
-    // The command's exit code, once it and everything it left running are
-    // gone. Then nothing of the run stays open in a long-lived session.
     public int Finish() {
         if (!finished) {
             done.WaitOne();
@@ -338,16 +311,12 @@ public sealed class PhiloopRunType {
     }
 }
 '@
-# Name the type after its source, so a session that loaded an older version
-# of this script loads this one beside it.
 $Hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Source))
 $Name = 'PhiloopRun' + ([BitConverter]::ToString($Hash, 0, 6) -replace '-')
 if (!($Name -as [type])) { Add-Type -TypeDefinition $Source.Replace('PhiloopRunType', $Name) }
 $Type = $Name -as [type]
 $Directory = (Get-Location -PSProvider FileSystem).ProviderPath
 $Ids = [int[]]@($Watch -split '[ ,]+' | Where-Object { $_ })
-# tools/run.sh turns off Git Bash's path conversion to hand the line over
-# untouched. Give the line the caller's own settings back.
 foreach ($Setting in 'MSYS2_ARG_CONV_EXCL', 'MSYS_NO_PATHCONV') { $Type::Restore($Setting) }
 if ($Bash) {
     # Quote for the Windows command line: backslashes double only before a quote.
@@ -360,12 +329,9 @@ if ($Bash) {
 $Shell = if ($env:ComSpec) { $env:ComSpec } else { Join-Path ([Environment]::SystemDirectory) 'cmd.exe' }
 $Run = $Type::Start("`"$Shell`" /d /s /c `"$Line`"", $Directory, $true, $Ids)
 try {
-    # Take lines in short steps, so stopping the pipeline stops even a quiet
-    # command at once.
     $Text = $null
     while (!$Run.Lines.IsCompleted) { if ($Run.Lines.TryTake([ref] $Text, 100)) { $Text } }
 } finally {
-    # Wait for the run to end even when the pipeline stopped early.
     $Run.Stop()
     $Code = $Run.Finish()
 }

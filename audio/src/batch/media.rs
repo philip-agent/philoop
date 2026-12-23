@@ -147,8 +147,6 @@ pub fn read_wav(
     })
 }
 
-// The explicit file API atomically replaces an existing WAV. Keep its exact RIFF
-// header (including the float fact chunk) for archived v1 project inputs.
 pub fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
     let channels = u16::try_from(num(&request["channels"]))?;
     let frames = u32::try_from(num(&request["frames"]))?;
@@ -220,7 +218,6 @@ pub fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
 mod midi {
     use super::*;
 
-    // Slice a chunk only after checking its declared length against the file.
     fn take<'a>(data: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
         data.split_off(..size)
             .context("truncated MIDI file or track")
@@ -269,7 +266,7 @@ mod midi {
         let mut tick = 0u64;
         let mut status = 0;
         while !data.is_empty() {
-            // A 32-bit track size bounds the sum of all 28-bit delta times.
+            // EXTERNAL: A 32-bit track size bounds the sum of all 28-bit delta times.
             tick += u64::from(number(&mut data)?);
             let first = byte(&mut data)?;
             if first >= 0xf0 {
@@ -355,8 +352,6 @@ mod midi {
                 }
             }
         }
-        // Stable sort preserves track and message order at ties. Round only
-        // absolute frame positions, after integrating every tempo change.
         timeline.sort_by_key(|event| event.0);
         let mut elapsed = 0u128;
         let mut last = 0;
@@ -541,7 +536,6 @@ mod tests {
         let file = smf(
             480,
             &[
-                // 120 to 60 BPM at tick 480.
                 &[0x83, 0x60, 0xff, 0x51, 3, 0x0f, 0x42, 0x40],
                 &[
                     0, 0xc1, 4, 0, 5, 0, 0x91, 60, 100, 0x83, 0x60, 60, 0, 0x83, 0x60, 0xd1, 50,

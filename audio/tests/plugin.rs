@@ -1,5 +1,3 @@
-//! Pure-Rust CLAP and VST3 plugin hosting, Batch rendering, and crash-safe
-//! out-of-process catalog scanning tests.
 mod common;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -51,7 +49,6 @@ fn clap_instrument_notes_params_and_catalog() -> Result<()> {
         ensure!(status.success(), "failed to build {}", out.display());
     }
 
-    // 1. Out-of-process crash-safe catalog scan skips broken binary and caches results.
     let worker = Path::new(env!("CARGO_BIN_EXE_philoop-output"));
     let cache = root.join("catalog.json");
     let mut catalog = PluginCatalog::load(&cache)?;
@@ -81,14 +78,12 @@ fn clap_instrument_notes_params_and_catalog() -> Result<()> {
         .context("missing gain in catalog")?;
     assert_eq!(gain_entry.category, PluginCategory::Effect);
 
-    // Second scan hits the cache with zero re-probes.
     let mut reloaded = PluginCatalog::load(&cache)?;
     let second =
         reloaded.scan_with_worker(std::slice::from_ref(&plugins_dir), worker, 15.0, Some(1024))?;
     assert_eq!(second.cached, 3);
     assert_eq!(second.probed, 0);
 
-    // 2. Probe checks formatted display string and 0-input instrument layout.
     let info = philoop_engine::plugin::probe(&synth, 0)?.to_probe_json();
     assert_eq!(info["format"], "clap");
     assert_eq!(info["category"], "instrument");
@@ -96,7 +91,6 @@ fn clap_instrument_notes_params_and_catalog() -> Result<()> {
     assert_eq!(info["outputs"], 2);
     assert_eq!(info["params"]["1"]["display"], "50%");
 
-    // 3. Batch render of a 0-input CLAP instrument with MIDI note events.
     let project = json!({
         "format": "philoop.graph/1",
         "rate": 48000,
@@ -132,7 +126,6 @@ fn clap_instrument_notes_params_and_catalog() -> Result<()> {
     assert!(audio.row(0)[20..500].iter().any(|&s| s.abs() > 0.4));
     assert!(audio.row(0)[512..].iter().all(|&s| s == 0.0));
 
-    // 4. Direct PluginInstance API: format/parse text and state round-trip.
     let mut inst = philoop_engine::plugin::open(&synth, 0)?;
     assert_eq!(inst.format_param(1, 0.75).as_deref(), Some("75%"));
     assert_eq!(inst.parse_param(1, "40%"), Some(0.4));

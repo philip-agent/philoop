@@ -1,7 +1,6 @@
-//! Exercise the real importer in a separate process with its DB commit blocked.
 use anyhow::Result;
 use philoop_agent::{hash, listen, Desk};
-use philoop_music::{project, save_workspace, Output, Registry, Session, Stop};
+use philoop_music::{project, save_as, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -103,7 +102,7 @@ fn overlap(plugin: bool) -> Result<()> {
         std::thread::sleep(Duration::from_millis(5));
     }
     let staged = hash(&provisional);
-    let saving = save_workspace(&b, &peer, false, true);
+    let saving = save_as(&b, &peer);
     assert!(child.wait()?.success());
     let reply = output.next().unwrap()?;
     db.execute_batch("ROLLBACK")?;
@@ -123,7 +122,7 @@ fn overlap(plugin: bool) -> Result<()> {
         desk.request(&json!({"op":"inspect"}), false)?["token"],
         v["token"]
     );
-    save_workspace(&b, &peer, false, true)?;
+    save_as(&b, &peer)?;
     let bytes = fs::read(&peer)?;
     desk.request(&action(&v), false)?;
     assert_eq!(bytes, fs::read(&peer)?);

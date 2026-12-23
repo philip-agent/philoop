@@ -1,4 +1,3 @@
-//! One trusted local caller per invocation. No TCP server and no audio device.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {
@@ -10,8 +9,11 @@ fn main() -> anyhow::Result<()> {
             return philoop_agent::mcp::serve(io::stdin().lock(), io::stdout().lock());
         }
         if folder == "--help" || folder == "-h" {
-            println!("Use --mcp for a trusted local MCP client with full JSON-lines access. Use op describe for editing commands and playlist:false for direct timeline access.");
-            println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path, optional bpm; the song grows with its content) or open (path to an approved .phlp). Verify token and digest.\nUse inspect, edit, section, import, listen, export or handoff.\nFor checked changes see docs/agent-api.md.");
+            println!("Send one JSON object per line on stdin. Keep the process open between requests.\nUse --mcp for the trusted local philoop tool over stdio.");
+            println!(
+                r#"Send {{"op":"describe"}} for the full guide or {{"op":"describe","operation":"listen"}} for one command."#
+            );
+            println!("Use new or open with an approved .phlp path. Inspect the token and digest before editing. Use playlist:false with new for a plain score.");
             return Ok(());
         }
         anyhow::ensure!(folder == "--listen", "Use JSON lines on stdin");

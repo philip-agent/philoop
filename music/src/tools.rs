@@ -1,4 +1,3 @@
-//! Device-free operations share the same JSON protocol as workspaces.
 use crate::{alignment::*, listening::*, midi::*, takes::*};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};

@@ -1,5 +1,6 @@
 //! Persistent stereo execution for resolved events. No project or device is
-//! required for manual rendering. See docs/session.md for the admission contract.
+//! required for manual rendering. [`Session::submit`] validates edits on the
+//! scheduling thread. Preparing streamed audio can block that thread.
 use anyhow::{ensure, Context, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
@@ -164,6 +165,8 @@ pub enum Edit {
         value: f32,
         ramp: u32,
     },
+    /// Remove the insert and its history. To keep tails use [`Patch::bypass`]
+    /// with [`Edit::Patch`] and the previous slot.
     Bypass {
         id: u64,
     },
@@ -296,7 +299,6 @@ impl Event {
         let left = self.stop - frame - 1;
         let sample = self.sound.sample(age, self.offset)?;
         if self.resampled {
-            // Match Batch linear gain knots and quantize once after gain.
             return Some(std::array::from_fn(|i| {
                 let gain = self.level[i] as f64;
                 let level = if age < self.fade_in.saturating_sub(1) {
@@ -314,7 +316,6 @@ impl Event {
                 (sample[i] * level) as f32
             }));
         }
-        // Preserve the existing f32 path for voices and unit-rate media.
         let scale = if age < self.fade_in {
             age as f32 / (self.fade_in - 1) as f32
         } else if left < self.fade_out {
@@ -330,20 +331,16 @@ impl Event {
 #[derive(Default)]
 struct Route {
     visits: Arc<[[u64; 2]]>,
-    /// The end of a song played as one long visit. Repeat starts over here.
     wrap: Option<u64>,
     solo: Option<Arc<Event>>,
     pins: media::Leases,
-    /// After the last visit, let tails ring out with nothing new starting.
     ring: bool,
-    /// Releases of the latest passes, still finishing after Repeat.
     carry: [Option<Carry>; CARRIES],
 }
 
 /// Earlier passes that still ring. More than this many cut the oldest.
 const CARRIES: usize = 4;
 
-/// How a start meets the mix.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     /// Effects start fresh and instruments strike the notes that sound
@@ -355,8 +352,6 @@ enum Entry {
     Keep,
 }
 
-/// Where `position` falls on `visits`: in the visit that holds it, or at
-/// the same point of the first one, as a range wraps a click after it.
 fn place(position: u64, visits: &[[u64; 2]]) -> (usize, u64) {
     if let Some(visit) = visits
         .iter()
@@ -375,8 +370,6 @@ fn place(position: u64, visits: &[[u64; 2]]) -> (usize, u64) {
     )
 }
 
-/// The rest of a pass that ended at `end`, now playing its frame `at`.
-/// A loop started over at `restart`.
 #[derive(Clone, Copy)]
 struct Carry {
     at: u64,
@@ -409,9 +402,9 @@ enum Command {
     Wrap(u64, u64),
 }
 
-// New stream leases live on the writer. Replaced leases accompany the
-// command until retirement, so even a stalled writer cannot release pages
-// from under the renderer. A rejected preparation returns as a no-op.
+// SAFETY: New stream leases live on the writer. Replaced leases accompany the
+//   command until retirement, so even a stalled writer cannot release pages
+//   from under the renderer. A rejected preparation returns as a no-op.
 struct Preparation {
     _previous: media::Leases,
     canceled: Arc<AtomicBool>,
@@ -419,7 +412,6 @@ struct Preparation {
 
 struct Engine {
     horizon: Arc<horizon::Horizon>,
-    /// Frames over which a held note fades at the end of a pass.
     declick: u64,
     stop: Stop,
     buses: Vec<Bus>,
@@ -446,9 +438,9 @@ impl Engine {
             s.playing = false;
             s.epoch = epoch;
         }
-        // Snapshot the queue once. Every consumed envelope returns through
-        // the reverse ring with all displaced ownership, even stale starts.
-        // Inserts that follow the transport hear any change to it after.
+        // SAFETY: Snapshot the queue once. Every consumed envelope returns through
+        //   the reverse ring with all displaced ownership, even stale starts.
+        //   Inserts that follow the transport hear any change to it after.
         let told = count > 0;
         for _ in 0..count {
             let mut cmd = self.pending.pop().expect("published command");
@@ -466,13 +458,9 @@ impl Engine {
                     {
                         std::mem::swap(&mut self.timeline, timeline);
                         if let Some(buses) = layout.as_mut() {
-                            // A whole new graph. The running one travels
-                            // back with its effects, and the passes that
-                            // rang through it end.
                             std::mem::swap(&mut self.buses, buses);
                             self.route.carry = Default::default();
                         }
-                        // Read every old slot before installing any new one.
                         for change in changes.iter_mut() {
                             change.carry(&mut self.buses);
                         }
@@ -480,9 +468,6 @@ impl Engine {
                             change.apply(&mut self.buses);
                         }
                         if layout.is_some() && s.playing {
-                            // The song plays on from here, as after a jump:
-                            // the new instruments strike the notes sounding
-                            // here and the effects follow their automation.
                             for bus in &mut self.buses {
                                 if s.ended_at.is_some() {
                                     bus.ring_out();
@@ -507,15 +492,11 @@ impl Engine {
                     ..
                 } => {
                     self.started = *serial;
-                    // Like FL Studio with plugins left running, a jump
-                    // keeps a playing mix going, as the loop point does.
                     let keep = *entry == Entry::Keep;
                     let running = matches!(entry, Entry::Jump | Entry::Keep)
                         && s.playing
                         && self.played_epoch == Some(epoch)
                         && self.route.solo.is_none();
-                    // A new route for a playing song only. Stopped, it waits
-                    // for Play.
                     if epoch == *e && !s.failed && (running || !keep) {
                         if let Some(leases) = activate {
                             for pins in leases.values() {
@@ -525,12 +506,10 @@ impl Engine {
                         if keep {
                             (*visit, *frame) = place(s.position, &route.visits);
                         }
-                        // Kept where it was, the song only changes its route.
                         let moved = !keep || *frame != s.position;
                         self.played_epoch = Some(epoch);
                         std::mem::swap(&mut self.route, route);
                         if running {
-                            // Earlier passes ring on, and so does this one.
                             std::mem::swap(&mut self.route.carry, &mut route.carry);
                             if moved && s.ended_at.is_none() {
                                 carry(&mut self.route.carry, s.position, Some(*frame));
@@ -557,8 +536,6 @@ impl Engine {
                                 }
                             }
                         } else {
-                            // Like a DAW, Play starts at once wherever it
-                            // is, with the mix as it stands.
                             for bus in &mut self.buses {
                                 bus.settle_level();
                                 bus.restart(*frame);
@@ -577,14 +554,13 @@ impl Engine {
                     }
                 }
             }
-            // The only other endpoint frees slots.
+            // SAFETY: The only other endpoint frees slots.
             self.retired.push(cmd).unwrap_or_else(|_| unreachable!());
         }
         if told {
             self.tell_transport();
         }
     }
-    /// What Repeat plays now: the range it repeats, or the song to its end.
     fn playhead(&self) -> Playhead {
         let s = &self.state;
         let looping = if s.repeat {
@@ -597,7 +573,6 @@ impl Engine {
         };
         Playhead { looping }
     }
-    /// Tell every insert what the transport plays. No allocation.
     fn tell_transport(&mut self) {
         let playhead = self.playhead();
         for bus in &mut self.buses {
@@ -616,8 +591,6 @@ impl Engine {
         self.claim();
         self.project(frames);
     }
-    /// Take the commands waiting for the next block without rendering it,
-    /// so a start can begin before the queued audio has played.
     #[cfg(feature = "devices")]
     fn accept(&mut self) {
         self.boundary(0);
@@ -629,9 +602,6 @@ impl Engine {
             let pos = self.state.position;
             let (end, _) = self.state.turn(&self.route.visits, self.route.wrap);
             let span = (end - pos).min(out.len() as u64);
-            // A block is at most one page long. Every later entry into an
-            // interval or visit is already pinned through the rest of this
-            // block. Only the streams sounding at its start may need more.
             let mut ready = true;
             let mut check = |event: &Event| ready &= event.device_ready(pos, span, burst);
             if let Some(solo) = &self.route.solo {
@@ -640,8 +610,6 @@ impl Engine {
                 self.timeline.active(pos, &mut check);
             }
             if !ready {
-                // Keep this boundary writable. A seek, edit or Stop may
-                // supersede the outstanding demand on the next pass.
                 self.project(0);
                 return false;
             }
@@ -658,7 +626,6 @@ impl Engine {
         let remaining = (remaining as u64).min(turn - self.state.position) as usize;
         let carry = (&mut self.route.carry[..], self.declick);
         match self.state.ended_at {
-            // Nothing new starts after the end. Effects hold its last frame.
             Some(end) => Self::mix(
                 &self.timeline,
                 &mut self.buses,
@@ -748,8 +715,6 @@ impl Engine {
                 }
                 self.tell_transport();
             }
-            // Like FL Studio, Repeat keeps echoes, reverb and releases
-            // ringing into the next pass instead of starting them over.
             Jump::Loop(end) => {
                 carry(&mut self.route.carry, end, Some(self.state.position));
                 for bus in &mut self.buses {
@@ -805,8 +770,6 @@ fn finite(x: Stereo) -> bool {
     x.into_iter().all(f32::is_finite)
 }
 
-/// Let the pass that ended at `end` ring on. Use a free slot, or cut the
-/// pass that has rung longest.
 fn carry(slots: &mut [Option<Carry>; CARRIES], end: u64, restart: Option<u64>) {
     if let Some(slot) = slots
         .iter_mut()
@@ -832,7 +795,6 @@ pub struct Session {
     timeline: Timeline,
     events: BTreeMap<u64, Arc<Event>>,
     buses: BTreeMap<u64, usize>,
-    /// Metered bus IDs and their render-side index.
     metered: BTreeMap<u64, usize>,
     controls: BTreeMap<u64, BTreeMap<String, usize>>,
     media: Bank,
@@ -985,8 +947,8 @@ impl Session {
     }
 
     fn ready(&mut self) -> Result<()> {
-        // Count envelopes in both directions, including the one currently
-        // being applied. Every accepted command reserves a return slot.
+        // SAFETY: Count envelopes in both directions, including the one currently
+        //   being applied. Every accepted command reserves a return slot.
         while self.retired.pop().is_ok() {
             self.outstanding -= 1;
         }
@@ -1006,7 +968,9 @@ impl Session {
         self.horizon.publish();
         Ok(())
     }
-    /// Atomic acceptance. No mutation to the running graph on error.
+    /// Queue one atomic edit against the last accepted revision (initially zero).
+    /// `revision` must exceed `base`. Rejection leaves the base unchanged.
+    /// [`Status::revision`] reports the latest edit applied at an output boundary.
     pub fn submit(&mut self, base: u64, revision: u64, edits: Vec<Edit>) -> Result<()> {
         self.revise(base, revision, edits, false)
     }
@@ -1015,20 +979,16 @@ impl Session {
     /// hit. The output, its clock and the transport carry on, so a song
     /// plays on from where it is, as after a jump. Instruments strike the
     /// notes that sound there and effects start fresh. The running graph
-    /// travels back to the writer whole. Atomic like `submit`.
+    /// travels back to the writer whole. A replacement can keep the same revision.
     pub fn replace(&mut self, base: u64, revision: u64, edits: Vec<Edit>) -> Result<()> {
         self.revise(base, revision, edits, true)
     }
     fn revise(&mut self, base: u64, revision: u64, edits: Vec<Edit>, fresh: bool) -> Result<()> {
         self.ready()?;
-        // A new graph for the same song, such as its pattern, can keep the
-        // revision.
         ensure!(
             base == self.revision && (revision > base || fresh && revision == base),
             "stale or non-increasing revision"
         );
-        // A fresh graph knows no earlier bus, control or hit, and lets go
-        // of every hit the running one plays.
         let (none, nothing) = (BTreeMap::new(), BTreeMap::new());
         let (known, knobs) = if fresh {
             (&none, &nothing)
@@ -1176,8 +1136,6 @@ impl Session {
             preparation,
             layout: fresh.then(|| Vec::with_capacity(MAX_BUSES)),
         };
-        // The renderer sees only published commands. If a block starts
-        // during I/O, refresh just the changed heads at the new frontier.
         if let (Some(streams), Some(canceled)) = (streams, canceled) {
             let mut pending = Some(command);
             let mut queued = false;
@@ -1186,7 +1144,6 @@ impl Session {
                 let pins =
                     self.media
                         .prepare(&streams, &delta, &self.visits, frame, self.burst())?;
-                // A failed first preparation costs no submission slot.
                 if let Some(cmd) = pending.take() {
                     self.enqueue(cmd)?;
                     queued = true;
@@ -1374,7 +1331,6 @@ impl Session {
             !visits.is_empty() && visits.iter().all(|[a, b]| a < b),
             "invalid route or start"
         );
-        // Pin streamed pages where the renderer will be.
         let (_, at) = self.horizon.read(self.serial, self.requested_frame)?;
         let (visit, frame) = place(at, &visits);
         self.play_route(

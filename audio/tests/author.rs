@@ -1,4 +1,3 @@
-//! Portable replacements for authoring callbacks and reference signals.
 use anyhow::Result;
 use philoop_engine::batch::{
     self,

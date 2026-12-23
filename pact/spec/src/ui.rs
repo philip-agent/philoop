@@ -661,7 +661,6 @@ mod tests {
         let parsed: FaceplateSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, fp);
 
-        // Legacy `style` field inside `FaceplateSpec` is strictly rejected (use bundle `theme`).
         let mut legacy: Value = serde_json::from_str(&json).unwrap();
         legacy["style"] = serde_json::json!({"accent": "#ff6b2b"});
         assert!(serde_json::from_value::<FaceplateSpec>(legacy).is_err());

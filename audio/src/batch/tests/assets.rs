@@ -101,7 +101,6 @@ fn a_hundred_revisions_share_assets_but_leave_the_source_independent() -> Result
         bytes += file?.path().join("data").metadata()?.len();
     }
     assert_eq!(bytes, size as u64);
-    // Mutate a disposable snapshot to observe hard links on every platform.
     fs::write(paths[0].join("asset.dat"), b"test")?;
     assert_eq!(f.root.path().join("asset.dat").metadata()?.len(), 65536);
     if info["fallback_bytes"] == 0 {

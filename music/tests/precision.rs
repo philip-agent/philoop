@@ -5,7 +5,6 @@ use std::path::Path;
 
 const EARLY: &str = "0.000187499999999999999";
 
-/// A clip of constant 0.5 on track l, from a synthetic take in `dir`.
 fn song(dir: &Path) -> Result<Value> {
     let take = dir.join("half.wav");
     let spec = hound::WavSpec {

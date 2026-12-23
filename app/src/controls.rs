@@ -1,50 +1,29 @@
-//! FL Studio's controls in Philoop's colors: knobs, lights, faders,
-//! number displays, peak meters, the main menu and toggles. Each
-//! draws in a rect under an id from the caller and reports what the
-//! musician did. A dragged value previews live, makes one edit when the
-//! button comes up, and Esc puts back its start, as Philoop's gestures do.
-//! None takes keyboard focus but a number display being typed into.
 use crate::style::*;
 use eframe::egui::epaint::{tessellator::path::rounded_rectangle, CornerRadiusF32};
 use eframe::egui::*;
 use std::f32::consts::{PI, TAU};
 use std::ops::RangeInclusive;
 
-/// FL Studio's green, of lit lights and the selected fader.
 pub const GREEN: Color32 = rgb(0xa8e44a);
-/// FL Studio's orange for active toolbar options.
 pub const ORANGE: Color32 = rgb(0xffc376);
-/// A meter over 0 dB.
 pub const RED: Color32 = rgb(0xff4b3e);
-/// A knob's value arc.
 pub const ARC: Color32 = GREEN;
 
-/// Points of drag across a knob's range.
 const TRAVEL: f64 = 200.;
-/// Ctrl moves a drag or a wheel notch this share as far.
 const FINE: f64 = 0.1;
-/// A wheel notch turns a control as far as this many points of drag.
 const NOTCH: f64 = 4.;
-/// Points of drag for each step of a number display.
 const PER_STEP: f64 = 4.;
-/// A knob turns this far each side of twelve o'clock, in radians.
 pub const SWEEP: f32 = 0.75 * PI;
-/// Where 0 dB sits on a fader, as a share of its travel.
 pub const UNITY: f64 = 0.8;
-/// A meter's floor and top, in dB.
 pub const FLOOR: f32 = -60.;
 pub const TOP: f32 = 6.;
-/// A meter's peak holds this many seconds, then falls this many dB a
-/// second.
 const HOLD: f64 = 1.;
 const FALL: f32 = 20.;
 
-/// A level in percent, as "78%".
 pub fn percent_text(v: f64) -> String {
     format!("{:.0}%", v * 100.)
 }
 
-/// A pan, as "30% left", "centered" or "100% right".
 pub fn pan_text(v: f64) -> String {
     let n = (v * 100.).round();
     if n == 0. {
@@ -56,36 +35,26 @@ pub fn pan_text(v: f64) -> String {
     }
 }
 
-/// The text for a value, and the value for typed text.
 type Format<'a> = Box<dyn Fn(f64) -> String + 'a>;
 type Parse<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 
-/// What a dragged control did this frame. Preview `value` while it
-/// `changed`, send it as one edit on `commit`, and drop the preview on
-/// `cancel`.
 #[derive(Clone, Debug)]
 pub struct Live {
     pub response: Response,
-    /// The value to show: the held value during a gesture, else the
-    /// caller's.
+    pub initial: f64,
     pub value: f64,
     pub changed: bool,
-    /// A gesture that moved the value ended. A reset, a wheel notch, a
-    /// click on an arrow or a typed value is a whole gesture.
     pub commit: bool,
-    /// Esc ended the gesture, and `value` is its start again.
     pub cancel: bool,
-    /// A right click, for the caller's menu.
     pub menu: bool,
-    /// The name and value for the hint bar while the pointer is on the
-    /// control or holds it, as "Volume 78%".
     pub hint: Option<String>,
 }
 
 impl Live {
-    fn still(response: Response, value: f64) -> Self {
+    pub(crate) fn still(response: Response, value: f64) -> Self {
         Self {
             response,
+            initial: value,
             value,
             changed: false,
             commit: false,
@@ -94,7 +63,6 @@ impl Live {
             hint: None,
         }
     }
-    /// Moves the value as a gesture of its own.
     fn set(&mut self, value: f64) {
         if value != self.value {
             self.value = value;
@@ -104,10 +72,6 @@ impl Live {
     }
 }
 
-/// Screen-pixel cursor tracker for FL Studio's unconstrained hidden-cursor drag.
-/// Waits for 2px of drag motion before warping (preserving single/double clicks),
-/// warps to the safe center of the window/monitor whenever the hidden cursor
-/// approaches an edge, and records `origin` to restore on release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScreenDrag {
     origin: [i32; 2],
@@ -125,9 +89,6 @@ impl ScreenDrag {
         }
     }
 
-    /// Advances from physical cursor `pos` inside `safe` bounds (`[min_xy, max_xy]`),
-    /// with optional raw `raw_dy` fallback when the cursor is already pinned against
-    /// a monitor edge. Returns `(up_px, warp_target)`.
     #[cfg(any(all(windows, not(test)), test))]
     fn step(&mut self, pos: [i32; 2], safe: [[i32; 2]; 2], raw_dy: i32) -> (i32, Option<[i32; 2]>) {
         let mut up = self.last[1].saturating_sub(pos[1]);
@@ -308,9 +269,6 @@ fn release_cursor_lock(ctx: &Context) {
     ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
 }
 
-/// Finalizes any active hidden-cursor knob or number drag for the current
-/// viewport: keeps `CursorIcon::None` over later widgets while held, and
-/// restores the cursor if the dragged control vanished or focus was lost.
 pub fn finish_frame(ctx: &Context) {
     let key = lock_key(ctx);
     let Some(lock) = ctx.data(|d| d.get_temp::<CursorLock>(key)) else {
@@ -325,31 +283,19 @@ pub fn finish_frame(ctx: &Context) {
     }
 }
 
-/// A press on a dragged control, kept in egui's memory until release.
 #[derive(Clone, Copy, Debug)]
 struct Hold {
     start: f64,
     now: f64,
-    /// Travel short of a whole step, for controls that step.
     carry: f64,
-    /// The pointer's height last frame.
     y: f32,
     moved: bool,
     cancelled: bool,
 }
 
-/// Wheel travel short of a whole step.
 #[derive(Clone, Copy, Debug, Default)]
 struct Wheel(f64);
 
-/// Runs Philoop's gesture on a dragged control: a press holds it, moving
-/// up or down turns it, the release commits and Esc cancels. When
-/// `lock_cursor` is true (knobs and draggable number displays), hides the
-/// cursor and allows unconstrained vertical drag past window and screen
-/// edges, restoring the cursor on release, as FL Studio does. `turn` moves
-/// a value by points of upward travel, finer with Ctrl, and keeps travel
-/// short of a step in its carry. `reset` is where Alt+click, a middle
-/// click or a double click puts the value.
 #[allow(clippy::too_many_arguments)]
 fn drive(
     ui: &Ui,
@@ -403,7 +349,7 @@ fn drive(
     }
     let mut just_ended_drag = false;
     if let Some(mut h) = hold {
-        // Esc cancels, and so does a dialog that disables the control or focus loss.
+        live.initial = h.start;
         if (esc || !on || !focused) && !h.cancelled {
             h.cancelled = true;
             h.now = h.start;
@@ -503,7 +449,6 @@ fn drive(
         }
     }
     if on && hovered {
-        // The wheel turns the control, not what scrolls around it.
         ctx.input_mut(|i| {
             i.raw_scroll_delta = Vec2::ZERO;
             i.smooth_scroll_delta = Vec2::ZERO;
@@ -519,7 +464,6 @@ fn drive(
     live
 }
 
-/// FL Studio's stereo separation display: "50% separated", "original", "50% merged".
 pub fn sep_text(v: f64) -> String {
     let n = (v * 100.).round();
     if n == 0. {
@@ -531,7 +475,6 @@ pub fn sep_text(v: f64) -> String {
     }
 }
 
-/// FL Studio's EQ gain display: "+3.5 dB".
 pub fn eq_db_text(v: f64) -> String {
     if v.abs() < 0.05 {
         "0.0 dB".into()
@@ -540,7 +483,6 @@ pub fn eq_db_text(v: f64) -> String {
     }
 }
 
-/// FL Studio's EQ frequency display: "90 Hz" or "1.50 kHz".
 pub fn eq_hz_text(v: f64) -> String {
     if v >= 1000. {
         format!("{:.2} kHz", v / 1000.)
@@ -552,13 +494,9 @@ pub fn eq_hz_text(v: f64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KnobCurve {
     Linear,
-    /// Logarithmic frequency across `EQ_MIN_HZ..=EQ_MAX_HZ`.
     LogHz,
 }
 
-/// The Mixer's pan knob. Drag up or down, with Ctrl to go finer, or turn the wheel over
-/// it. Alt+click, a middle click or a double click resets it. Its arc
-/// shows the value from the bottom left or, for a pan, from the top.
 pub struct Knob<'a> {
     name: &'a str,
     value: f64,
@@ -574,7 +512,6 @@ pub struct Knob<'a> {
 }
 
 impl<'a> Knob<'a> {
-    /// A level shown in percent, as "Volume 78%".
     pub fn level(name: &'a str, value: f64, range: RangeInclusive<f64>, default: f64) -> Self {
         Self {
             name,
@@ -590,7 +527,6 @@ impl<'a> Knob<'a> {
             probe: None,
         }
     }
-    /// A pan from -1, hard left, to 1, hard right, reset to the center.
     pub fn pan(name: &'a str, value: f64) -> Self {
         Self {
             center: true,
@@ -598,7 +534,6 @@ impl<'a> Knob<'a> {
             ..Self::level(name, value, -1.0..=1.0, 0.)
         }
     }
-    /// FL Studio's stereo separation knob: blue left (separated) / purple right (merged).
     pub fn stereo_sep(name: &'a str, value: f64) -> Self {
         Self {
             center: true,
@@ -608,11 +543,9 @@ impl<'a> Knob<'a> {
             ..Self::level(name, value, -1.0..=1.0, 0.)
         }
     }
-    /// FX slot dry/wet mix knob (`0..=100%`, default 100%).
     pub fn mix(name: &'a str, value: f64) -> Self {
         Self::level(name, value, 0.0..=1.0, 1.0)
     }
-    /// Logarithmic EQ frequency knob (`10 Hz..=20 kHz`).
     pub fn eq_freq(name: &'a str, hz: f64, default_hz: f64) -> Self {
         Self {
             name,
@@ -628,23 +561,19 @@ impl<'a> Knob<'a> {
             probe: None,
         }
     }
-    /// Override the arc color.
     pub fn arc_color(mut self, color: Color32) -> Self {
         self.arc_pos = color;
         self.arc_neg = color;
         self
     }
-    /// How the hint bar shows the value.
     pub fn format(mut self, format: impl Fn(f64) -> String + 'a) -> Self {
         self.format = Box::new(format);
         self
     }
-    /// A disabled knob is dimmed and takes no input.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
-    /// Names the knob for tests, which find it with `probe`.
     pub fn probe(mut self, key: &'a str) -> Self {
         self.probe = Some(key);
         self
@@ -656,7 +585,6 @@ impl<'a> Knob<'a> {
             KnobCurve::LogHz => philoop_music::mixer::EqBand::norm_from_hz(v),
         }
     }
-    /// The value arc's ends, in radians clockwise from twelve o'clock.
     pub fn arc(&self) -> [f32; 2] {
         self.arc_at(self.value)
     }
@@ -706,7 +634,6 @@ impl<'a> Knob<'a> {
         let c = r.center();
         let ring = r.width().min(r.height()) / 2. - 1.;
         let body = ring - 2.;
-        // The sweep the value can fill, then the value.
         p.add(arc(c, ring, -SWEEP, SWEEP, fade(rgb(0x111214), enabled)));
         if (b - a).abs() > 0.005 {
             let color = if self.center && b < a {
@@ -742,14 +669,12 @@ impl<'a> Knob<'a> {
     }
 }
 
-/// The mute light toggles on a click and solos on a right click.
 pub struct Light<'a> {
     on: bool,
     enabled: bool,
     probe: Option<&'a str>,
 }
 
-/// What a click on a light asked for.
 #[derive(Clone, Debug)]
 pub struct Lit {
     pub response: Response,
@@ -765,7 +690,6 @@ impl<'a> Light<'a> {
             probe: None,
         }
     }
-    /// A disabled light is dimmed and takes no clicks.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -820,23 +744,16 @@ impl<'a> Light<'a> {
     }
 }
 
-/// Where `gain` sits on an FL Studio mixer fader, from 0 (silent) to 1
-/// (+5.6 dB), with 0.0 dB at `UNITY` (`0.8`).
 pub fn fader_position(gain: f64) -> f64 {
     philoop_music::mixer::fl_volume_norm(gain) / philoop_music::mixer::MAX_VOLUME_NORM
 }
 
-/// The linear gain at a place on an FL Studio mixer fader.
 pub fn fader_gain(position: f64) -> f64 {
     philoop_music::mixer::fl_volume_gain(
         position.clamp(0., 1.) * philoop_music::mixer::MAX_VOLUME_NORM,
     )
 }
 
-/// FL Studio's mixer fader: a cap on a groove marked at 0 dB, green while
-/// its track is selected. The cap follows a drag up or down, finer with
-/// Ctrl, and steps with the wheel. Alt+click, a middle click or a double
-/// click resets it. Its value is a linear gain.
 pub struct Fader<'a> {
     name: &'a str,
     gain: f64,
@@ -847,7 +764,6 @@ pub struct Fader<'a> {
 }
 
 impl<'a> Fader<'a> {
-    /// A mixer track's volume, reset to 0 dB.
     pub fn volume(gain: f64) -> Self {
         Self {
             name: "Volume",
@@ -862,17 +778,14 @@ impl<'a> Fader<'a> {
         self.selected = selected;
         self
     }
-    /// A disabled fader is dimmed and takes no input.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
-    /// Names the fader's cap for tests.
     pub fn probe(mut self, key: &'a str) -> Self {
         self.probe = Some(key);
         self
     }
-    /// The cap for `gain` on a fader drawn in `r`.
     pub fn cap(r: Rect, gain: f64) -> Rect {
         let w = r.width().min(18.);
         let size = vec2(w, (w * 1.6).round());
@@ -914,7 +827,6 @@ impl<'a> Fader<'a> {
             fade(rgb(0x0e0f11), enabled),
         );
         if self.selected {
-            // FL Studio lights the groove under a selected track's cap.
             p.block(
                 Rect::from_x_y_ranges(x - 1.0..=x + 1., cap.center().y..=bottom + 1.),
                 1,
@@ -970,18 +882,12 @@ impl<'a> Fader<'a> {
     }
 }
 
-/// A value being typed into a number display, and the text it started
-/// from.
 #[derive(Clone, Debug)]
 struct Typing {
     text: String,
     from: String,
 }
 
-/// A number display for tempo and other values. Drag up or down, with
-/// Ctrl for fine steps, turn the wheel, or click its arrows to step once.
-/// A double click types a value: Enter keeps it and Esc cancels. A right
-/// click asks the caller for a menu.
 pub struct Number<'a> {
     name: &'a str,
     value: f64,
@@ -995,7 +901,6 @@ pub struct Number<'a> {
 }
 
 impl<'a> Number<'a> {
-    /// Whole steps, shown as whole numbers.
     pub fn new(name: &'a str, value: f64, range: RangeInclusive<f64>) -> Self {
         Self {
             name,
@@ -1009,28 +914,22 @@ impl<'a> Number<'a> {
             probe: None,
         }
     }
-    /// How far a step goes.
     pub fn step(mut self, step: f64) -> Self {
         self.step = step;
         self
     }
-    /// How far a step goes with Ctrl, and what typed values round to.
     pub fn fine(mut self, fine: f64) -> Self {
         self.fine = fine;
         self
     }
-    /// The text for a value.
     pub fn format(mut self, format: impl Fn(f64) -> String + 'a) -> Self {
         self.format = Box::new(format);
         self
     }
-    /// The value for typed text. By default, a plain number.
     pub fn parse(mut self, parse: impl Fn(&str) -> Option<f64> + 'a) -> Self {
         self.parse = Box::new(parse);
         self
     }
-    /// FL Studio's light display, its fraction in smaller digits, as its
-    /// tempo.
     pub fn lcd(mut self) -> Self {
         self.lcd = true;
         self
@@ -1039,8 +938,6 @@ impl<'a> Number<'a> {
         self.probe = Some(key);
         self
     }
-    /// The arrows that step up and down, at the right of a display wide
-    /// enough for them.
     pub fn arrows(r: Rect) -> Option<[Rect; 2]> {
         (r.width() >= 30.).then(|| {
             let x = r.right() - 11.;
@@ -1169,8 +1066,6 @@ impl<'a> Number<'a> {
         }
         live
     }
-    /// The text field that takes the display's place while a value is
-    /// typed.
     fn typed(self, ui: &mut Ui, id: Id, r: Rect, mut typing: Typing) -> Live {
         let ctx = ui.ctx().clone();
         let (bg, _, ink) = self.colors();
@@ -1225,7 +1120,6 @@ impl<'a> Number<'a> {
     }
 }
 
-/// `v` on the grid of `unit`. A unit such as 0.001 rounds to its decimals.
 fn snap(v: f64, unit: f64) -> f64 {
     if unit <= 0. {
         return v;
@@ -1238,7 +1132,6 @@ fn snap(v: f64, unit: f64) -> f64 {
     }
 }
 
-/// A linear gain in dB on a meter, from `FLOOR` to `TOP`.
 pub fn meter_db(gain: f32) -> f32 {
     if gain > 0. {
         (20. * gain.log10()).clamp(FLOOR, TOP)
@@ -1247,14 +1140,10 @@ pub fn meter_db(gain: f32) -> f32 {
     }
 }
 
-/// How far up a meter a linear gain reaches: 0 at `FLOOR`, 1 at `TOP`,
-/// evenly in dB.
 pub fn meter_fraction(gain: f32) -> f32 {
     (meter_db(gain) - FLOOR) / (TOP - FLOOR)
 }
 
-/// A meter's peak tick. It holds `HOLD` seconds, then falls `FALL` dB a
-/// second until a level reaches it again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peak {
     db: f32,
@@ -1271,12 +1160,10 @@ impl Default for Peak {
 }
 
 impl Peak {
-    /// The tick at `now`, in seconds.
     pub fn at(&self, now: f64) -> f32 {
         let late = (now - self.since - HOLD).max(0.) as f32;
         (self.db - FALL * late).max(FLOOR)
     }
-    /// The tick once a level of `db` arrives at `now`.
     pub fn update(&mut self, db: f32, now: f64) -> f32 {
         let tick = self.at(now);
         if db >= tick {
@@ -1288,7 +1175,6 @@ impl Peak {
     }
 }
 
-/// The bar's color at a level: green, then yellow toward 0 dB, red over.
 fn tint(db: f32) -> Color32 {
     const STOPS: [(f32, Color32); 4] = [
         (FLOOR, rgb(0x2a8a3a)),
@@ -1308,16 +1194,11 @@ fn tint(db: f32) -> Color32 {
     RED
 }
 
-/// FL Studio's peak meter: a thin bar for each side, filling green, then
-/// yellow toward 0 dB and red over, evenly in dB from `FLOOR` to `TOP`,
-/// with a tick at each recent peak.
 pub struct Meter<'a> {
     levels: [f32; 2],
     probe: Option<&'a str>,
 }
 
-/// A meter as drawn: its peaks in dB and, while the pointer is on it, the
-/// level there for the hint bar, as FL Studio shows.
 #[derive(Clone, Debug)]
 pub struct Reading {
     pub response: Response,
@@ -1326,7 +1207,6 @@ pub struct Reading {
 }
 
 impl<'a> Meter<'a> {
-    /// Left and right levels as linear gains.
     pub fn new(levels: [f32; 2]) -> Self {
         Self {
             levels,
@@ -1362,7 +1242,6 @@ impl<'a> Meter<'a> {
             );
             let level = meter_db(self.levels[k]);
             if level > FLOOR {
-                // A quad from each color stop under the level to the next.
                 let mut dbs: Vec<f32> = [FLOOR, -18., -6., 0., 0.001]
                     .into_iter()
                     .filter(|&db| db < level)
@@ -1401,10 +1280,6 @@ impl<'a> Meter<'a> {
     }
 }
 
-/// FL Studio's main menu, FILE EDIT ADD …, as text across the toolbar. A
-/// click opens a title's menu, filled by `add`. While one is open the
-/// pointer opens the others. Esc, a click outside or on its title closes
-/// it.
 pub struct MenuBar<'a> {
     titles: &'a [&'a str],
     probe: Option<&'a str>,
@@ -1417,13 +1292,10 @@ impl<'a> MenuBar<'a> {
             probe: None,
         }
     }
-    /// Names each title for tests, as "menu-FILE".
     pub fn probe(mut self, key: &'a str) -> Self {
         self.probe = Some(key);
         self
     }
-    /// Draws the titles from the left of `r` and returns the one whose
-    /// menu is open.
     pub fn show(
         self,
         ui: &mut Ui,
@@ -1450,8 +1322,8 @@ impl<'a> MenuBar<'a> {
                     mark(ui, Some(&format!("{key}-{title}")), cell.center());
                 }
             }
-            // FL Studio's menus have short rows. Egui returns a menu's
-            // contents only as it closes, so ask the bar which is open.
+            // EXTERNAL: FL Studio's menus have short rows. Egui returns a menu's
+            //   contents only as it closes, so ask the bar which is open.
             bar.bar_menu(&response, |ui| {
                 let s = ui.spacing_mut();
                 s.interact_size.y = 22.;
@@ -1482,8 +1354,6 @@ impl<'a> MenuBar<'a> {
     }
 }
 
-/// A toolbar option with an icon, lit orange while on, as in FL Studio. A
-/// click on the response toggles it.
 pub struct Toggle<'a> {
     glyph: &'a str,
     on: bool,
@@ -1526,8 +1396,6 @@ impl<'a> Toggle<'a> {
     }
 }
 
-/// Clicks and drags, never keyboard focus, or nothing for a disabled
-/// control.
 fn sense(enabled: bool) -> Sense {
     if enabled {
         Sense::CLICK | Sense::DRAG
@@ -1536,7 +1404,6 @@ fn sense(enabled: bool) -> Sense {
     }
 }
 
-/// A color dimmed toward the panel, for a disabled control.
 fn fade(color: Color32, enabled: bool) -> Color32 {
     if enabled {
         color
@@ -1545,8 +1412,6 @@ fn fade(color: Color32, enabled: bool) -> Color32 {
     }
 }
 
-/// A stroke 2 points wide along a circle from angle `a` to `b`, in radians
-/// clockwise from twelve o'clock.
 fn arc(c: Pos2, radius: f32, a: f32, b: f32, color: Color32) -> Shape {
     let n = ((b - a).abs() / 0.12).ceil().max(1.) as usize;
     let points = (0..=n)
@@ -1573,7 +1438,6 @@ fn rounded(r: Rect, radius: f32) -> Vec<Pos2> {
     path
 }
 
-/// Fills a convex outline from a vertex inside it, coloring each vertex.
 fn fan(
     p: &Painter,
     (mid, inner): (Pos2, Color32),
@@ -1592,7 +1456,6 @@ fn fan(
     p.add(mesh);
 }
 
-/// Fills a convex outline with a blend from `top` to `bottom`.
 fn shade(p: &Painter, outline: &[Pos2], top: Color32, bottom: Color32) {
     let (y0, y1) = outline
         .iter()
@@ -1605,12 +1468,10 @@ fn shade(p: &Painter, outline: &[Pos2], top: Color32, bottom: Color32) {
 #[cfg(test)]
 const PROBES: &str = "controls::probes";
 
-/// Each probed control's center, as last drawn.
 #[cfg(test)]
 #[derive(Clone, Default)]
 struct Probes(std::collections::HashMap<String, Pos2>);
 
-/// Records where tests find a control. Outside tests it does nothing.
 fn mark(_ui: &Ui, _key: Option<&str>, _at: Pos2) {
     #[cfg(test)]
     if let Some(key) = _key {
@@ -1622,14 +1483,12 @@ fn mark(_ui: &Ui, _key: Option<&str>, _at: Pos2) {
     }
 }
 
-/// Where the control probed as `key` was last drawn.
 #[cfg(test)]
 pub fn probe(ctx: &Context, key: &str) -> Option<Pos2> {
     ctx.data(|d| d.get_temp::<Probes>(Id::new(PROBES)))
         .and_then(|p| p.0.get(key).copied())
 }
 
-/// Clears recorded control probes so a test can verify a control stopped drawing.
 #[cfg(test)]
 pub fn clear_probes(ctx: &Context) {
     ctx.data_mut(|d| {

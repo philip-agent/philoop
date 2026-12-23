@@ -1,19 +1,22 @@
-//! Explicit Save / Save as… and unsaved-change prompts, like FL Studio.
-//! Every open desktop song edits an isolated working copy so the saved song
-//! on disk stays untouched until the musician saves.
 use super::*;
 #[cfg(not(test))]
 use philoop::untitled;
 use std::path::Path;
 
-// Save As may deliberately reuse a vacant former name. Only an existing
-// destination can be a request to replace the verified original.
-fn same_path(saved: &Path, dest: &Path) -> bool {
-    dest.canonicalize().is_ok_and(|path| path == saved)
+pub(super) enum SaveRequest {
+    Save(Option<Next>),
+    SaveAs(Option<Next>),
+}
+
+pub(super) struct SongSave(Value);
+
+impl SongSave {
+    pub(super) fn into_value(self) -> Value {
+        self.0
+    }
 }
 
 impl Studio {
-    /// Whether the open song has changes that have not been saved to disk.
     pub fn dirty(&self) -> bool {
         let Some(song) = &self.song else {
             return false;
@@ -21,8 +24,6 @@ impl Studio {
         self.pages.saves.active() || self.saved_digest.as_deref() != Some(song.digest.as_str())
     }
 
-    /// Like FL Studio's New: a new untitled song at once. Any song with
-    /// unsaved changes asks to be saved first.
     pub fn new_song(&mut self) {
         if self.dirty() {
             self.dialog = Dialog::Unsaved(Next::New);
@@ -31,9 +32,8 @@ impl Studio {
         self.create_untitled();
     }
 
-    /// Open a new untitled song in an isolated working folder.
     fn create_untitled(&mut self) {
-        if self.playing {
+        if self.playing() {
             self.stop();
         }
         if self.switch_blocked() {
@@ -45,11 +45,8 @@ impl Studio {
         self.dispatch(json!({"op":"new","playlist":true,"untitled":true}));
     }
 
-    /// Like FL Studio's FILE › Revert to last backup: the open song's newest
-    /// backup takes its place, keeping its title and file, with its changes
-    /// unsaved. Unsaved changes of the open song ask to be saved first.
     pub(crate) fn revert(&mut self, backup: PathBuf) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
@@ -61,8 +58,6 @@ impl Studio {
         self.send(json!({"op":"open","path":backup,"revert":song}));
     }
 
-    /// Before another song replaces a song with unsaved changes, ask whether
-    /// to save it. Returns whether the request waits for that answer.
     pub(crate) fn ask_to_save(&mut self, cmd: &Value) -> bool {
         if !matches!(cmd["op"].as_str(), Some("new" | "open")) {
             return false;
@@ -74,7 +69,6 @@ impl Studio {
         false
     }
 
-    /// The answer to "Save changes to <title>?". Cancel leaves everything.
     pub(crate) fn answer(&mut self, next: Next, save: bool) {
         if save {
             return self.save_song(Some(next));
@@ -90,7 +84,6 @@ impl Studio {
         }
     }
 
-    /// Go on with what waited for Save to finish.
     pub(crate) fn proceed(&mut self, next: Next) {
         match next {
             Next::Close => {
@@ -106,25 +99,20 @@ impl Studio {
     /// Save the open song. Keys arrive while egui holds its input, so the
     /// save (and any file dialog) waits for the end of the frame.
     pub(crate) fn save_song(&mut self, then: Option<Next>) {
-        self.save_request = Some((then, false));
+        self.save_request = Some(SaveRequest::Save(then));
     }
 
-    /// Save a standalone copy under a new name, as FILE › Save as….
     pub(crate) fn save_song_as(&mut self, then: Option<Next>) {
-        self.save_request = Some((then, true));
+        self.save_request = Some(SaveRequest::SaveAs(then));
     }
 
-    /// Run any Save or Save as… requested in this frame.
     pub(crate) fn save_requested(&mut self) {
-        if let Some((then, force_prompt)) = self.save_request.take() {
-            self.save_now(then, force_prompt);
+        if let Some(request) = self.save_request.take() {
+            self.save_now(request);
         }
     }
 
-    /// Like FL Studio, a song's first save starts in the Projects folder and
-    /// gives the song a folder of its own. Later saves as a copy start in
-    /// the song's folder and go where the musician chooses.
-    fn pick_save_path(&mut self, song: &Song, copy: bool) -> Option<PathBuf> {
+    fn pick_save_path(&mut self, song: &Song) -> Option<PathBuf> {
         let first = self.saved_path.is_none();
         #[cfg(not(test))]
         let picked = {
@@ -140,17 +128,17 @@ impl Studio {
                 None => rfd::FileDialog::new(),
             };
             dialog = dialog
-                .set_title(if copy { "Save song as" } else { "Save song" })
+                .set_title(if first { "Save song" } else { "Save song as" })
                 .add_filter("Philoop song", &[philoop::EXTENSION])
-                .set_file_name(if copy {
-                    format!("{} copy.{}", song.title, philoop::EXTENSION)
-                } else {
+                .set_file_name(if first {
                     format!("{}.{}", untitled::NAME, philoop::EXTENSION)
+                } else {
+                    format!("{} copy.{}", song.title, philoop::EXTENSION)
                 });
             dialog.save_file()
         };
         #[cfg(test)]
-        let (_, _, picked) = (song, copy, self.probes.save_path.take());
+        let (_, picked) = (song, self.probes.save_path.take());
         let mut path = picked?;
         if !philoop::is_song_path(&path) {
             path.as_mut_os_string()
@@ -163,7 +151,7 @@ impl Studio {
         })
     }
 
-    fn save_now(&mut self, then: Option<Next>, force_prompt: bool) {
+    fn save_now(&mut self, request: SaveRequest) {
         let Some(song) = self.song.clone() else {
             return;
         };
@@ -183,37 +171,42 @@ impl Studio {
             );
             return;
         }
-        let (path, overwrite) = if !force_prompt {
-            if let Some(dest) = self.saved_path.clone() {
-                (dest, true)
-            } else {
-                let Some(dest) = self.pick_save_path(&song, false) else {
+        let (path, overwrite, then) = match (request, &self.saved_path) {
+            (SaveRequest::Save(then), Some(path)) => (path.clone(), true, then),
+            (SaveRequest::Save(then) | SaveRequest::SaveAs(then), _) => {
+                let Some(dest) = self.pick_save_path(&song) else {
                     return;
                 };
-                (dest, false)
+                (dest, false, then)
             }
-        } else {
-            let Some(dest) = self.pick_save_path(&song, self.saved_path.is_some()) else {
-                return;
-            };
-            let overwrite = self
-                .saved_path
-                .as_ref()
-                .is_some_and(|saved| same_path(saved, &dest));
-            (dest, overwrite)
         };
         self.saving = true;
         self.after_save = then;
         self.status = "Saving song…".into();
-        self.dispatch(json!({
+        if let Err(e) = self.submit_save(&song, &path, overwrite) {
+            self.saving = false;
+            self.after_save = None;
+            self.status = "Save song failed".into();
+            self.dialog = Dialog::Error(e.to_string());
+        }
+    }
+
+    fn submit_save(&mut self, song: &Song, path: &Path, overwrite: bool) -> std::io::Result<()> {
+        self.bridge.save(SongSave(json!({
             "op": "save_song",
             "path": path,
             "overwrite": overwrite,
             "digest": song.digest,
-        }));
+            "token": song.token,
+        })))
     }
 
-    /// Close the playback session and delete the current working copy.
+    #[cfg(test)]
+    pub(super) fn queue_save_as_for_test(&mut self, path: &Path) {
+        self.submit_save(&self.song.clone().unwrap(), path, false)
+            .unwrap();
+    }
+
     pub(crate) fn cleanup_working(&mut self) {
         self.stop_transport();
         if let Some(control) = self.control.take() {

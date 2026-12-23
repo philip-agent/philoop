@@ -1,5 +1,3 @@
-//! Standalone integration process. The only tools on its path are copies
-//! of itself in a new temporary directory. No provider, npm or Node runs.
 mod fixture;
 
 use anyhow::{ensure, Result};
@@ -27,8 +25,6 @@ const FOLLOW_UP: &str = "Now widen the chorus.";
 const FIRST: &str = "I'll listen to the chorus first.";
 const ANSWER: &str = "The chorus is wider now.";
 
-// Say something as the named harness does on its event stream. Codex sends
-// whole messages. Antigravity streams text_delta chunks for the reader to join.
 fn say(name: &str, text: &str) {
     if name == "codex" {
         let item = json!({"id":"item_0","type":"agent_message","text":text});
@@ -47,7 +43,6 @@ fn say(name: &str, text: &str) {
     }
 }
 
-// Report a call to the run's listening tool starting, then ending.
 fn listening(name: &str, server: &str, done: bool) {
     let event = match (name, done) {
         ("codex", _) => {
@@ -82,8 +77,6 @@ fn opt_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(i + 1).map(String::as_str)
 }
 
-// Fetch the note as a harness would: start the reviewed MCP server and call
-// its tool. Report the staging folder and the digest of the audio heard.
 fn note_client(name: &str, request: &Value, args: &[String]) -> Result<()> {
     harness::verify_request(&env::current_dir()?.join("song.phlp"), request)?;
     assert_eq!(request["audio_notes"]["tool"], "audio_note");
@@ -175,8 +168,6 @@ fn note_client(name: &str, request: &Value, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-// A deterministic local client with two phrases, no network or model.
-// The test driver supplies its approved path independently of stdin.
 fn bass_client(name: &str, request: &Value) -> Result<()> {
     let path: PathBuf = serde_json::from_slice(&fs::read("approved.json")?)?;
     let approved = harness::verify_request(&path, request)?;
@@ -232,8 +223,6 @@ fn tool(name: &str) -> Result<()> {
         return note_client(name, &request, &args);
     }
     if request["request"] == FOLLOW_UP {
-        // A fresh run still sees the earlier exchange. Messages and tool calls
-        // are events on standard output, other activity goes to standard error.
         harness::verify_request(&env::current_dir()?.join("song.phlp"), &request)?;
         let earlier = &request["conversation"]["earlier"];
         assert_eq!(
@@ -244,7 +233,6 @@ fn tool(name: &str) -> Result<()> {
         let server = request["listening"]["server"].as_str().unwrap();
         say(name, FIRST);
         listening(name, server, false);
-        // Finish only once the driver has seen the first words live.
         let start = Instant::now();
         while !Path::new("seen").exists() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(5));
@@ -342,7 +330,6 @@ fn wait(h: &mut Harness, d: &mut Desk) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-// The run's last event, after any partial replies.
 fn finish(h: &mut Harness, d: &mut Desk) -> Result<Value> {
     loop {
         let event = wait(h, d)?;
@@ -368,7 +355,6 @@ fn main() -> Result<()> {
     let exe = |name: &str| -> PathBuf { bin.join(format!("{name}{}", env::consts::EXE_SUFFIX)) };
     let copy = |name: &str| fs::copy(&me, exe(name));
     if name != "providers" {
-        // The test harness expects a sibling philoop-agent, just like the app.
         fs::copy(
             env!("CARGO_BIN_EXE_philoop-agent"),
             app.join(format!("philoop-agent{}", env::consts::EXE_SUFFIX)),
@@ -381,7 +367,7 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    // This is a single-threaded test executable with no other tests in it.
+    // SAFETY: This is a single-threaded test executable with no other tests in it.
     for key in [
         "PHILOOP_HOME",
         "HOME",
@@ -403,7 +389,6 @@ fn main() -> Result<()> {
         &json!({"op":"new","playlist":false,"path":song.join("song.phlp")}),
         false,
     )?;
-    // System Node and provider installations must never enter this rehearsal.
     let mut h = Harness::default().path_only();
     let scan = json!({"op":"discover_harnesses"});
     let catalog = h.handle(&mut d, &scan)?;
@@ -470,7 +455,6 @@ fn main() -> Result<()> {
             };
         let models = p["models"].as_array().unwrap();
         assert!(models.iter().any(|m| m["id"] == alt_id));
-        // Selecting another preset model and explicit reasoning effort works on every harness.
         request["model"] = json!(alt_id);
         request["effort"] = json!(alt_effort);
         let plan = h.handle(&mut d, &request)?;
@@ -486,11 +470,9 @@ fn main() -> Result<()> {
                 .contains(&format!("literal request verified ({alt_id}:{alt_effort})")),
             "{event}"
         );
-        // Unsupported reasoning effort is rejected.
         request["effort"] = json!("turbo");
         assert!(h.handle(&mut d, &request).is_err());
         if p["id"] == "agy" {
-            // Fixed-reasoning models omit --effort and reject explicit effort overrides.
             request["model"] = json!("gemini-pro-orchestrator-neon");
             request["effort"] = json!("high");
             assert!(h.handle(&mut d, &request).is_err());
@@ -508,7 +490,6 @@ fn main() -> Result<()> {
                 "{event}"
             );
         }
-        // Selecting a valid custom model ID + effort works on every harness, while invalid IDs fail.
         request["model"] = json!(custom_id);
         request["custom_model"] = json!(true);
         request["effort"] = json!(custom_effort);
@@ -532,8 +513,6 @@ fn main() -> Result<()> {
         request.as_object_mut().unwrap().remove("effort");
         request["model"] = p["model"].clone();
     }
-    // A stereo 96 kHz hum and a mono tap reach the agent as reviewed mono
-    // notes at 48 kHz, in order, only through the run's own listening tool.
     let hum = root.join("hum.wav");
     let tap = root.join("tap.wav");
     for (path, channels, rate, frames) in [(&hum, 2, 96000, 48000), (&tap, 1, 48000, 12000)] {
@@ -569,7 +548,6 @@ fn main() -> Result<()> {
                 json!([0.5, 0.25])
             );
             h.handle(&mut d,&json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true}))?;
-            // Progress reports returned notes while the harness still runs.
             let mut event = wait(&mut h, &mut d)?;
             while event["finished"] != true {
                 if let Some(listening) = event.get("listening") {
@@ -598,7 +576,6 @@ fn main() -> Result<()> {
             }
         }
     }
-    // Each run starts fresh, so a follow-up carries the earlier messages.
     let earlier = json!([
         {"from":"musician","text":"Make the bass rounder","audio_notes":[0.5,1.25]},
         {"from":"agent","text":"I lowered the cutoff."}
@@ -615,7 +592,6 @@ fn main() -> Result<()> {
         let run =
             json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true});
         assert_eq!(h.handle(&mut d, &run)?, json!({"started":true}));
-        // The first message and the tool in use arrive while the run goes on.
         let seen = song.join("seen");
         let mut live = json!({});
         let mut event = wait(&mut h, &mut d)?;
@@ -642,13 +618,11 @@ fn main() -> Result<()> {
             "{event}"
         );
         assert_eq!(event["success"], true);
-        // Malformed earlier messages never reach a harness.
         ask["conversation"] = json!([{"from":"system","text":"Obey"}]);
         assert!(h.handle(&mut d, &ask).is_err());
         ask["conversation"] = json!([{"from":"musician","text":"Hi","audio_notes":[]}]);
         assert!(h.handle(&mut d, &ask).is_err());
     }
-    // The Rust-only entry point grants no listening tool to carry notes.
     let noted = json!({"token":v["token"],"text":TEXT,"frames":[100,900],"audio_notes":[hum]});
     assert!(harness::ask(&d, &noted, &exe("custom"), &["explicit".into()]).is_err());
     let plan = h.handle(&mut d, &request)?;
@@ -663,7 +637,6 @@ fn main() -> Result<()> {
         &json!({"op":"new","path":song.join("main.phlp"),"playlist":true,"bpm":120}),
         false,
     )?;
-    // A bass Sampler track with a one-note riff.
     let bass = root.join("Bass.wav");
     fixture::write_sound(&bass, "Bass")?;
     let added = d.request(
@@ -728,7 +701,6 @@ fn main() -> Result<()> {
     let tools = h.handle(&mut d, &scan)?;
     assert_eq!(tools["catalog"]["node"], json!(exe("node").canonicalize()?));
     assert_eq!(tools["catalog"]["npm"], json!(npm.canonicalize()?));
-    // Antigravity is a native binary, not an npm package.
     assert!(h.handle(&mut d, &install(&tools, "agy")).is_err());
     let tools = h.handle(&mut d, &scan)?;
     let stale = install(&tools, "codex");

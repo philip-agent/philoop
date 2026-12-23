@@ -1,4 +1,3 @@
-//! Pair timed channel messages while retaining the original MIDI track.
 use crate::{arrange::rows, score::Score};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -148,8 +147,8 @@ pub fn export_midi(path: &Path, rate: u32, events: &[Value]) -> Result<Value> {
                 .insert("track".into(), json!(0));
         }
     }
-    // SMF has no note_id. Check the projected tagged notes after losing
-    // their IDs so a successful round trip cannot silently merge unisons.
+    // EXTERNAL: SMF has no note_id. Check the projected tagged notes after losing
+    //   their IDs so a successful round trip cannot silently merge unisons.
     if events.iter().any(|e| e.get("note_id").is_some()) {
         let mut projected = events.clone();
         for e in &mut projected {

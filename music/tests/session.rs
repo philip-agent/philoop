@@ -37,9 +37,6 @@ impl Processor for Kernel {
     }
 }
 
-/// A caller-supplied test instrument for an instrument track. Each note
-/// holds its velocity as a level and rings on for a twentieth of a second
-/// after it.
 struct Synth;
 impl Processor for Synth {
     fn voice(
@@ -59,7 +56,6 @@ impl Processor for Synth {
     }
 }
 
-/// A mono 48 kHz WAV and its pin.
 fn wav(dir: &Path, name: &str, samples: impl IntoIterator<Item = f32>) -> Result<String> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -174,7 +170,6 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     struct Quarter;
     impl Processor for Quarter {
         fn insert(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
-            // Playback can run past the end of the song, up to the horizon.
             assert_eq!(
                 (rate, frames),
                 (48000, philoop_music::length::horizon(48000))
@@ -215,7 +210,7 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
     s.command(json!({"op":"audition","gesture":"move","version":1,
         "edits":[{"path":["notes","1","span"],"value":[700,850]}]}))?;
     let next = s.pull(800)?;
-    assert_eq!(next[200 - 128], [0., 0.25]); // first hit's delay still advances
+    assert_eq!(next[200 - 128], [0., 0.25]);
     assert_eq!(next[512 - 128], [0., 0.]);
     assert_eq!(next[700 - 128], [0.5, 0.5]);
     s.command(json!({"op":"cancel","version":2}))?;
@@ -224,19 +219,13 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
     Ok(())
 }
 
-/// While the song plays, a seek with `jump` moves it at once with nothing
-/// to prepare, and the mix rings on as at the loop point. Stopped, a jump
-/// starts cold.
 #[test]
 fn a_jump_moves_the_playing_song_at_once_and_its_echoes_ring_on() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fixture(dir.path(), 4)?;
     let mut s = open(dir.path(), Output::Manual)?;
-    // A note every 512 frames for 128, its echo on the right 200 later.
     s.command(json!({"op":"play","epoch":0}))?;
     assert_eq!(s.pull(128)?, vec![[0.5; 2]; 128]);
-    // Moved between the notes at 1024 and 1536, it plays the first note's
-    // echo, not the third's as a fresh render would there.
     s.command(json!({"op":"seek","frame":1300,"epoch":0,"jump":true}))?;
     let moved = s.pull(300)?;
     assert_eq!(moved[..72], [[0.; 2]; 72]);
@@ -244,7 +233,6 @@ fn a_jump_moves_the_playing_song_at_once_and_its_echoes_ring_on() -> Result<()> 
     assert_eq!(moved[200..236], [[0.; 2]; 36]);
     assert_eq!(moved[236..], [[0.5; 2]; 64]);
     assert_eq!(s.status()["frame"], 1600);
-    // Stopped, the effects start fresh.
     s.command(json!({"op":"stop"}))?;
     let epoch = s.status()["epoch"].clone();
     s.command(json!({"op":"seek","frame":1300,"epoch":epoch,"jump":true}))?;
@@ -282,8 +270,6 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     Ok(())
 }
 
-/// A Piano roll plays the key or note you click through its clip's track.
-/// Before any effects, it matches the note in a render.
 #[test]
 fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     use philoop_music::playlist::Note;
@@ -304,15 +290,11 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
         "{:x}",
         Sha256::digest(std::fs::read(root.join("kick.wav"))?)
     );
-    // The piano is a caller-supplied instrument, as a host registers one.
     std::fs::write(root.join("piano.rs"), "caller-supplied test piano")?;
     let piano = philoop_engine::batch::sha(&root.join("piano.rs"))?;
     let mut registry = Registry::default();
     registry.register(&piano, Arc::new(Synth));
     let path = root.join("w.phlp");
-    // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
-    // second through Keys and the Group bus, and the kick lands an octave
-    // up on the second bar.
     let view = philoop_music::project(
         &path,
         json!({"op":"create","files":{"kick.wav":kick,"piano.rs":piano},"score":{
@@ -362,16 +344,11 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
         ..Default::default()
     };
     assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
-    // A sink is enough. Only the note's instrument or sample loads.
     s.prepare_audition(128, Output::Manual)?;
-    // The piano: a quarter second and its release, at the faders of Keys,
-    // the Group bus it outputs to and Master.
     assert!(s.audition_note(0, "keys", &riff, &registry)?);
     assert!(!s.prepared());
     same(&s.pull(14400)?, &song[..14400]);
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
-    // The Sampler plays its sample an octave up, in half the time, as loud
-    // as the note's velocity.
     let kick = Note {
         tick: 3840,
         duration: 240,
@@ -382,36 +359,28 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     assert!(s.audition_note(0, "kick", &kick, &registry)?);
     same(&s.pull(2400)?, &song[96000..98400]);
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
-    // A Sampler without a sample stays silent, like FL's empty Sampler.
     assert!(!s.audition_note(0, "empty", &kick, &registry)?);
-    // Only instrument tracks play notes.
     for track in ["gone", "loop", "group", "backing"] {
         assert!(
             s.audition_note(0, track, &kick, &registry).is_err(),
             "{track}"
         );
     }
-    // A song prepared for playback plays the same note.
     s.prepare(128, Output::Manual, registry.clone())?;
     assert!(s.audition_note(0, "keys", &riff, &registry)?);
     same(&s.pull(14400)?, &song[..14400]);
-    // A fresh Session hears the same Sampler note via prepare_audition alone.
     let mut fresh = Session::open_native(&path, "program", Stop::default())?;
     assert_eq!(fresh.status()["token"], token);
     fresh.prepare_audition(128, Output::Manual)?;
     assert!(fresh.audition_note(0, "kick", &kick, &Registry::default())?);
     let heard = fresh.pull(2400)?;
     same(&heard, &song[96000..98400]);
-    // After Stop, an old click no longer sounds.
     s.stop_handle().stop();
     assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
     assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
     Ok(())
 }
 
-/// Like FL Studio, a song plays on through any change. One the running
-/// graph cannot take, such as a new track, builds the graph again in place:
-/// no Stop, and the song keeps its place and plays the change.
 #[test]
 fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result<()> {
     use std::time::Duration;
@@ -432,7 +401,6 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play","epoch":0}))?;
     s.pull(4800)?;
-    // A peer moves the tone to a new track at half gain.
     let edited = philoop_music::project(
         &path,
         json!({"op":"edit","actor":"peer","expected":song["token"],"edits":[
@@ -449,8 +417,6 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
         std::thread::sleep(Duration::from_millis(5));
         s.poll();
     }
-    // It plays on from frame 4800 through the new track, as a fresh render
-    // of the edited song does there.
     let status = s.status();
     assert_eq!(
         (&status["playing"], &status["epoch"]),
@@ -470,7 +436,6 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
     Ok(())
 }
 
-/// A one-bar song with a hit in the Hit track's clip.
 fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
     let files = json!({"hit.wav":wav(dir, "hit.wav", vec![0.5; 4800])?});
     let path = dir.join("song.phlp");
@@ -491,30 +456,23 @@ fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
-/// Like a DAW, playback keeps its output open: from a preview to the song,
-/// and after the song stops, when its mix stays loaded, Play starts on the
-/// same output. Its clock never starts over.
 #[test]
 fn playback_keeps_its_output_open_between_plays() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = beat(dir.path())?;
     let mut s = Session::open_native(&path, "editor", Stop::default())?;
     let clock = |s: &Session| s.status()["output"].as_u64().unwrap();
-    // A preview opens the output.
     s.prepare_audition(128, Output::Manual)?;
     s.audition_voice(0, Arc::new(Tone(0.125)), 128)?;
     s.pull(256)?;
-    // The song plays on it.
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play","epoch":0}))?;
     let song = s.pull(4800)?;
     assert!(song.iter().any(|x| x[0] > 0.1));
     assert_eq!(clock(&s), 256 + 4800);
-    // Stopped, the song stays loaded on the open output.
     s.command(json!({"op":"stop"}))?;
     assert!(s.prepared());
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
-    // Played again, it starts at once.
     let epoch = s.status()["epoch"].clone();
     s.command(json!({"op":"play","epoch":epoch}))?;
     assert_eq!(s.pull(4800)?, song);
@@ -709,7 +667,6 @@ fn audition_note_swaps_stereo_channels_on_a_sampler_like_playback() -> Result<()
     same(&s.pull(3200)?, &song[..3200], "stereo audition_only");
     assert!(s.audition_note(0, "mono", &m_note, &Registry::default())?);
     same(&s.pull(4800)?, &song[96000..100800], "mono audition_only");
-    // Also matches when prepared for full playback.
     s.prepare(128, Output::Manual, Registry::default())?;
     assert!(s.audition_note(0, "stereo", &s_note, &Registry::default())?);
     same(&s.pull(3200)?, &song[..3200], "stereo prepared");

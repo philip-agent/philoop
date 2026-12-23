@@ -1,9 +1,7 @@
-//! Tokenizer for OpenPlug audio DSP source files.
 use crate::diag::{Diagnostic, SourceMap, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
-    // Keywords
     Plugin,
     Param,
     Telemetry,
@@ -21,13 +19,11 @@ pub enum TokenKind {
     True,
     False,
 
-    // Identifiers & Literals
     Ident(String),
     Int(i64),
     Float(f64),
     Str(String),
 
-    // Delimiters
     LBrace,
     RBrace,
     LParen,
@@ -35,7 +31,6 @@ pub enum TokenKind {
     LBracket,
     RBracket,
 
-    // Punctuation
     Comma,
     Semi,
     Colon,
@@ -43,7 +38,6 @@ pub enum TokenKind {
     DotDot,
     Arrow,
 
-    // Operators
     Eq,
     PlusEq,
     MinusEq,
@@ -82,12 +76,10 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
 
     while i < len {
         let b = bytes[i];
-        // Whitespace
         if b.is_ascii_whitespace() {
             i += 1;
             continue;
         }
-        // Line comment
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             i += 2;
             while i < len && bytes[i] != b'\n' {
@@ -95,7 +87,6 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
             }
             continue;
         }
-        // Block comment
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             let start = i;
             i += 2;
@@ -122,7 +113,6 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
             continue;
         }
 
-        // String literal
         if b == b'"' {
             let start = i;
             i += 1;
@@ -181,7 +171,6 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
             continue;
         }
 
-        // Numbers (int or float; keep `0..10` as Int, DotDot, Int!)
         if b.is_ascii_digit() {
             let start = i;
             while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
@@ -246,7 +235,6 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
             continue;
         }
 
-        // Identifiers & Keywords
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
@@ -279,7 +267,6 @@ pub fn tokenize(source: &str, map: &SourceMap<'_>) -> Result<Vec<Token>, Vec<Dia
             continue;
         }
 
-        // Two-character & single-character operators/punctuation
         let start = i;
         let next = bytes.get(i + 1).copied();
         let (kind, adv) = match (b, next) {

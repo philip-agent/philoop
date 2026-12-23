@@ -1,4 +1,3 @@
-//! Work from applied output time. A requested route alone is not evidence.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, path::Path};
@@ -86,8 +85,6 @@ pub fn passes(
         } else if gaps != json!([]) {
             reasons.push("capture_gap");
         }
-        // A packet the input device dropped leaves no gap in the take. Each
-        // later frame lands earlier than the backing it was played against.
         match report["input_xruns"].as_u64() {
             None => reasons.push("unknown_xruns"),
             Some(0) => {}

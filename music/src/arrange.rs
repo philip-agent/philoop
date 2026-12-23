@@ -1,4 +1,3 @@
-//! Compile the editable score to the v1 graph, including unreachable alternatives.
 use crate::{score::Score, time::Clock};
 use anyhow::{ensure, Context, Result};
 use philoop_engine::batch::project;
@@ -63,8 +62,6 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
 }
 pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     validate(graph)?;
-    // The song's frames follow the score. The original project keeps its own
-    // length beside the backing, so a checkout or branch can shrink back to it.
     let (_, backing_frames) = crate::length::backing(graph)?;
     let floor = crate::length::floor(graph)?;
     let mut graph = graph.clone();
@@ -139,7 +136,6 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     for id in score.track_ids() {
         sources.entry(id).or_insert(json!({}));
     }
-    // A Sampler's hits sum on its stereo stage before its track.
     let mut voices: BTreeMap<&str, Value> = BTreeMap::new();
     for (id, v) in rows(raw, "clips")? {
         score.validate("clips", id)?;
@@ -167,8 +163,6 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         nodes[&key] = json!({"op":"sample","files":{"audio":clip.file},
         "params":{"start":a,"offset":clip.offset,"speed":v.get("speed").unwrap_or(&json!(1))},
         "automation":{"gain":{"mode":if left+right>0 {"linear"}else{"step"},"points":points}}});
-        // The mix bank hashes the generated pre-fader graph. Keep the
-        // public clip output stereo, including when a pad uses mono media.
         if clip.balance != [1.; 2] {
             let sample = format!("score/sample/{id}");
             let stereo = format!("score/stereo/{id}");
@@ -185,7 +179,6 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
                 nodes["score/silence"] = silence();
             }
         }
-        // A muted audio clip stays in the song, unrouted.
         if score.muted_clips.contains(id) {
             continue;
         }
@@ -211,7 +204,6 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     Ok(graph)
 }
 
-/// A stereo gain stage: each side times its level.
 fn gain_stage(input: &str, levels: [Value; 2]) -> Value {
     let mut patch = json!({});
     for (i, (side, value)) in ["left", "right"].iter().zip(levels).enumerate() {
@@ -224,7 +216,6 @@ fn gain_stage(input: &str, levels: [Value; 2]) -> Value {
     json!({"op":"patch","inputs":{"input":input},"graph":{"nodes":patch,"outputs":["left","right"]}})
 }
 
-/// A dry/wet stereo blend stage matching `Bus::tick`'s `f32` arithmetic.
 fn wet_blend(dry: &str, wet: &str, mix: f32) -> Value {
     let d = 1.0f32 - mix;
     json!({
@@ -250,10 +241,6 @@ fn wet_blend(dry: &str, wet: &str, mix: f32) -> Value {
     })
 }
 
-/// The stage after an instrument track's instrument: `score/voices/<id>`
-/// sums its notes or Sampler hits in stereo. A Sampler then swaps sides
-/// (`score/swap/<id>`) and inverts polarity (`score/polarity/<id>`) when it
-/// says so. Returns the stage's output.
 fn voice_stage(score: &Score, id: &str, mut inputs: Value, nodes: &mut Value) -> String {
     inputs["silence"] = json!("score/silence");
     let voices = format!("score/voices/{id}");
@@ -275,13 +262,6 @@ fn voice_stage(score: &Score, id: &str, mut inputs: Value, nodes: &mut Value) ->
     source
 }
 
-/// Every track sums its own sources, runs its effects, its strip DSP to its
-/// stem (`score/stem/<id>`) and its fader (`score/track/<id>`). With every
-/// track on Master and no sends, their pairwise sum joins Master's own
-/// sources. Otherwise each track's output and post-fader sends tap its
-/// fader and its pre-fader sends tap its stem, into the source of each
-/// target, compiled after all its sources. Master's effects and fader make
-/// `score/mix`.
 fn compile_tracks(
     score: &Score,
     mut sources: BTreeMap<&str, Value>,
@@ -307,7 +287,6 @@ fn compile_tracks(
                 "unknown track field"
             );
         }
-        // A plain score lists the instruments each track plays.
         for inst in names(t, "instruments")? {
             ensure!(
                 raw["instruments"].get(inst).is_some() && assigned.insert(inst.to_owned()),
@@ -316,7 +295,6 @@ fn compile_tracks(
             let key = format!("score/instrument/{inst}");
             ports[&key] = json!(key);
         }
-        // An instrument track plays its own instrument or Sampler.
         let mut stereo_source = false;
         if playlist && id != "backing" {
             if let Some(spec) = raw["instruments"].get(id) {
@@ -400,11 +378,6 @@ fn compile_tracks(
         Ok((stem, output))
     };
     if playlist && crate::mixer::routed(raw) {
-        // Sources first, so each target holds everything routed into it.
-        // The engine sums a target's inputs from the highest bus down: the
-        // latest track in route order first, its fader's output (port 0)
-        // before the send bus it taps (port 1). The batch mix sums its ports
-        // in name order, the same.
         let order = crate::mixer::Routes::read(raw).order()?;
         let mut extra: BTreeMap<String, Value> = BTreeMap::new();
         for (topo, id) in order.iter().enumerate().rev() {
@@ -427,8 +400,6 @@ fn compile_tracks(
             feed(&crate::mixer::track_output(raw, id), 0, &out);
             let taps = crate::mixer::pre_sends(raw, id);
             for (dst, base) in crate::mixer::track_sends(raw, id) {
-                // A pre-fader send taps the stem, silent with the track,
-                // mute and solo alike. A post-fader one taps the fader.
                 let pre = taps.contains(&dst);
                 let (g, from, name) = if pre {
                     (score.pre_send_gain(id, &dst, base), &stem, "pre")
@@ -473,7 +444,6 @@ fn compile_tracks(
         if let Some(sum) = outputs.pop() {
             ports["tracks"] = json!(sum);
         }
-        // A song without tracks compiles exactly as before Master wrapped them.
         let (_, output) = track("backing", ports, nodes)?;
         nodes["score/mix"] = json!({"op":"mix","inputs":{"backing":output}});
     }

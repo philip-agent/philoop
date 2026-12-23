@@ -92,7 +92,7 @@ fn wait(
     });
     #[cfg(windows)]
     let _job = assign(&child, _memory)?;
-    // Both entry points wait for EOF before loading any processor or plugin.
+    // SAFETY: Both entry points wait for EOF before loading any processor or plugin.
     drop(child.stdin.take());
     loop {
         if let Some(status) = child.try_wait()? {
@@ -118,7 +118,6 @@ fn drain(mut reader: io::PipeReader) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Run a trusted worker or compiler with a bounded log and deadline.
 pub(crate) fn supervise(
     mut cmd: Command,
     timeout: Duration,
@@ -130,8 +129,8 @@ pub(crate) fn supervise(
         .stderr(writer);
     #[cfg(unix)]
     configure(&mut cmd, memory);
-    // A descendant can inherit a log descriptor and start a new session.
-    // A pipe left open by that process must never hold the supervisor forever.
+    // SAFETY: A descendant can inherit a log descriptor and start a new session.
+    //   A pipe left open by that process must never hold the supervisor forever.
     let (writer_done, logs) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().spawn(move || {
         let _ = writer_done.send(drain(reader));
@@ -201,7 +200,6 @@ pub(super) fn limits(config: &Value) -> Result<(Duration, Option<usize>)> {
     Ok((timeout, memory))
 }
 
-/// Execute a native Batch job in-process.
 pub(super) fn host(mut request: Value, base: Option<planning::Baseline>) -> Result<Value> {
     let _ = limits(&request["_host"])?;
     prepare(&mut request)?;

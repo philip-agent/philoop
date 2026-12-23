@@ -1,4 +1,3 @@
-//! Check and retain exact workspace inputs.
 use anyhow::{ensure, Result};
 use rusqlite::{params, Transaction};
 use serde_json::{json, Value};

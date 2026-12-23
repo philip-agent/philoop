@@ -1,6 +1,3 @@
-//! Admit a file as a workspace before any write, including SQLite recovery.
-//! The stored base graph and append-only edit log define each state. A
-//! checkpoint can speed navigation but may never override either of them.
 use super::*;
 
 pub(crate) const TABLES: &str = "CREATE TABLE workspace(identity TEXT,base TEXT NOT NULL,base_files TEXT NOT NULL,cursor INTEGER);
@@ -29,6 +26,8 @@ pub(crate) fn schema(db: &Connection, name: &str) -> Result<()> {
 }
 
 pub(crate) struct Verified {
+    pub identity: String,
+    pub last: u64,
     pub origin: Value,
     pub pins: Value,
     pub score: Value,
@@ -36,9 +35,6 @@ pub(crate) struct Verified {
     pub end: i64,
 }
 
-// Snapshot only rows named by the forward log. Never use an alleged inverse
-// to reconstruct its own preimage. Keep map omission, processor identity
-// and panel cleanup visible to the ordinary score differencer.
 fn touched(score: &Value, edits: &[Value]) -> Result<Value> {
     let mut rows = json!({});
     for edit in edits {
@@ -152,6 +148,8 @@ pub(crate) fn verify(tx: &Transaction, shift: i64) -> Result<Verified> {
         "history differs from current revision"
     );
     Ok(Verified {
+        identity,
+        last,
         origin,
         pins,
         score: selected.context("missing revision")?,
@@ -173,9 +171,9 @@ fn journal(path: &Path) -> PathBuf {
     file.into()
 }
 
-// A read-only connection cannot roll back a hot journal. Validate the
-// recovered copy first, resolving immutable inputs beside the original.
-// Leave the original rollback to SQLite under its own locking protocol.
+// EXTERNAL: A read-only connection cannot roll back a hot journal. Validate the
+//   recovered copy first, resolving immutable inputs beside the original.
+//   Leave the original rollback to SQLite under its own locking protocol.
 pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     graph::editable(path)?;
     let read = match store::retry_journal(|| probe(path)) {

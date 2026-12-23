@@ -1,4 +1,3 @@
-//! Abstract Syntax Tree for the PACT audio DSP language.
 use crate::diag::Span;
 use pact_spec::{ParamCurve, ParamKind, PluginCategory, TelemetryKind};
 

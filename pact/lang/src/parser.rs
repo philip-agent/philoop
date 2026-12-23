@@ -1,4 +1,3 @@
-//! Recursive-descent + precedence-climbing parser for PACT DSP source.
 use crate::{
     ast::*,
     diag::{Diagnostic, SourceMap, Span},
@@ -392,7 +391,6 @@ impl<'a> Parser<'a> {
 
         if self.eat(&TokenKind::LParen) {
             while !self.check(&TokenKind::RParen) && !self.at_eof() {
-                // Check for range `min..max`
                 if matches!(
                     self.cur().kind,
                     TokenKind::Minus | TokenKind::Int(_) | TokenKind::Float(_)
@@ -796,7 +794,6 @@ impl<'a> Parser<'a> {
             match self.cur().kind {
                 TokenKind::Let => stmts.push(self.parse_let_stmt()?),
                 TokenKind::If => {
-                    // Disambiguate `if` statement vs trailing `if` expression!
                     let stmt = self.parse_if_or_tail()?;
                     match stmt {
                         IfParsed::Stmt(s) => stmts.push(s),
@@ -813,8 +810,6 @@ impl<'a> Parser<'a> {
                     self.advance();
                 }
                 _ => {
-                    // Check assignment: `ident (= | += | -= | *= | /=) expr;`
-                    // or index assignment: `ident [ expr ] (= | += | -= | *= | /=) expr;`
                     if let Some(assign) = self.try_parse_assign()? {
                         stmts.push(assign);
                     } else {
@@ -958,8 +953,6 @@ impl<'a> Parser<'a> {
             None
         };
 
-        // If followed directly by `}` and both branches are pure single-expression
-        // blocks, treat as a value-producing trailing `if` expression!
         if self.check(&TokenKind::RBrace) {
             let can_collapse = then_block.stmts.is_empty()
                 && then_block.tail.is_some()
@@ -1042,7 +1035,6 @@ impl<'a> Parser<'a> {
         })
     }
 
-    // --- Precedence-climbing expression parser ---
     fn parse_expr(&mut self) -> Result<Expr, ()> {
         self.parse_or()
     }

@@ -3,7 +3,6 @@ use philoop_music::{capture, mix_graph, project};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// Each insert plays one take of full-scale DC through a clip at its own gain.
 fn bank(root: &Path, count: usize, frames: u64) -> Result<Value> {
     let take = root.join("dc.wav");
     let spec = hound::WavSpec {
@@ -96,8 +95,6 @@ fn replay_last_pair_through_renderer() -> Result<()> {
     capture(Path::new(&std::env::var("PHILOOP_OUTPUT")?), &plan)?;
     let mut wav = hound::WavReader::open(output)?;
     assert_eq!(wav.duration(), 128);
-    // The soloed last insert, [0.25, 0.5], joins Master's own stem, 1/256,
-    // and Master's half-left pan scales the sum, as FL's Master does.
     for (i, x) in wav.samples::<f32>().enumerate() {
         assert_eq!(x?, [65. / 512., 129. / 256.][i % 2]);
     }
@@ -109,8 +106,6 @@ fn master_scales_the_sum_of_the_inserts() -> Result<()> {
     let row = |gain: f64| json!({"gain":gain,"pan":0,"mute":false,"solo":false});
     let graph = mix_graph(&json!({"a":row(0.5),"b":row(1.),"backing":row(0.25)}))?;
     let nodes = &graph["nodes"];
-    // The inserts at their faders sum first. Master's own stem joins them
-    // and its fader scales the whole mix.
     let left = &nodes[graph["outputs"][0].as_str().unwrap()];
     assert_eq!(left["op"], "mul");
     assert_eq!(

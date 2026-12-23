@@ -1,4 +1,3 @@
-//! File-only artist and agent regressions, with no compiler or output device.
 mod fixture;
 
 use anyhow::Result;
@@ -10,7 +9,6 @@ use philoop_agent::{
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-/// A song at least `seconds` long. A section holds it open like any content.
 fn song(root: &Path, seconds: u64) -> Result<(Desk, Value)> {
     let mut desk = Desk::default();
     let mut opened = desk.request(
@@ -75,7 +73,6 @@ fn save_workspace_is_independent_and_preserves_pins() -> Result<()> {
     assert_eq!(empty["score"]["regions"], json!({}));
     assert_eq!(empty["files"], json!({}));
     let original = d.path()?.to_owned();
-    // A recording is the song's one pinned file.
     let tap = root.join("tap.wav");
     fixture::write_sound(&tap, "Hat")?;
     let v = d.request(
@@ -97,7 +94,7 @@ fn save_workspace_is_independent_and_preserves_pins() -> Result<()> {
     )?;
     let dest = tempfile::tempdir()?;
     let alt_path = dest.path().join("alternate.phlp");
-    philoop_agent::untitled::save(&original, &alt_path, false)?;
+    philoop_agent::untitled::save_as(&original, &alt_path)?;
     let alt = d.request(&json!({"op":"open","path":alt_path}), false)?;
     assert_eq!(alt["score"], b["score"]);
     assert_eq!(alt["files"], v["files"]);
@@ -249,8 +246,6 @@ fn visits_short_windows_and_duration_limits_are_checked_before_render() -> Resul
     Ok(())
 }
 
-/// A clip on a beat, a clip on a frame and a fixed window each follow
-/// their own edits.
 #[test]
 fn clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -267,8 +262,6 @@ fn clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
         .keys()
         .next()
         .unwrap();
-    // The same recording again from beat 1 to beat 2, which moves with the
-    // tempo.
     let mut beat = imported["score"]["clips"][id].clone();
     beat["span"] = json!([{"beat":1},{"beat":2}]);
     let original = d.request(
@@ -309,7 +302,7 @@ fn clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
 
 #[test]
 fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
-    // Run with two real umasks without changing any sibling test's process.
+    // SAFETY: Run with two real umasks without changing any sibling test's process.
     #[cfg(unix)]
     if std::env::var_os("PHILOOP_TEST_MASK").is_none() {
         for mask in ["0002", "0077"] {
@@ -337,8 +330,6 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let root = dir.path();
     fs::write(root.join("sibling.txt"), b"")?;
     let mut d = Desk::default();
-    // The test song with its media, or an empty plain score whose only
-    // media is the recording below.
     let path = root.join("song.phlp");
     let created = if playlist {
         fixture::create(&path)?;
@@ -358,7 +349,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let copy_dir = tempfile::tempdir()?;
     fs::write(copy_dir.path().join("sibling.txt"), b"")?;
     let copy = copy_dir.path().join("copy.phlp");
-    philoop_agent::untitled::save(&root.join("song.phlp"), &copy, false)?;
+    philoop_agent::untitled::save_as(&root.join("song.phlp"), &copy)?;
     for (folder, path) in [(root, root.join("song.phlp")), (copy_dir.path(), copy)] {
         let current = philoop_agent::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
@@ -370,7 +361,6 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
                 .keys()
                 .map(|s| folder.join(s)),
         );
-        // Exercise creation of the SQLite journal, then a separate writer.
         db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE journal_probe(x);")?;
         files.push(path.with_extension("phlp-journal"));
         for file in files {
@@ -416,7 +406,7 @@ fn check_windows_acl(root: &Path) -> Result<()> {
         }"#;
     let output = philoop_engine::helper(ps_home.join("powershell.exe"))
         .current_dir(root)
-        // A pwsh parent can put its incompatible modules ahead of Windows PowerShell's.
+        // EXTERNAL: A pwsh parent can put its incompatible modules ahead of Windows PowerShell's.
         .env("PSModulePath", ps_home.join("Modules"))
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()?;
@@ -492,7 +482,7 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         let copy = dest.path().join("new.phlp");
         let sidecar = dest.path().join(format!("new.phlp{suffix}"));
         fs::write(&sidecar, b"retain")?;
-        assert!(philoop_agent::untitled::save(d.path()?, &copy, false).is_err());
+        assert!(philoop_agent::untitled::save_as(d.path()?, &copy).is_err());
         assert_eq!(fs::read(&sidecar)?, b"retain");
         assert!(!copy.exists());
         fs::remove_file(file)?;

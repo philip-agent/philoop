@@ -72,6 +72,107 @@ impl Drop for Caller {
 }
 
 #[test]
+fn describe_guides_a_listen_edit_and_checked_undo_without_a_manual() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("beat.phlp");
+        let hit = dir.path().join("hit.wav");
+        fixture::write_sound(&hit, "Kick")?;
+        let mut client = Caller::start(mcp)?;
+        let guide = client.call(json!({"op":"describe"}))?;
+        let commands = &guide["commands"];
+        let operations = guide["operations"].as_array().unwrap();
+        for operation in operations {
+            let op = operation.as_str().unwrap();
+            let summary = &commands[op]["summary"];
+            assert!(
+                summary.is_string() || guide["playlist"][op].is_string(),
+                "{op}"
+            );
+        }
+        for (op, help) in commands.as_object().unwrap() {
+            assert!(operations.iter().any(|name| name == op));
+            assert_eq!(&help["example"]["op"], op);
+        }
+        for op in philoop_agent::PLANNED.iter().chain(philoop_agent::FILED) {
+            assert!(operations.iter().any(|name| name == op), "{op}");
+        }
+        let notes = client.call(json!({"op":"describe","operation":"notes"}))?;
+        assert_eq!(notes["example"]["set"]["hit"], guide["playlist"]["note"]);
+        assert_eq!(notes["fields"], json!(["clip", "set", "remove"]));
+        let listen = client.call(json!({"op":"describe","operation":"listen"}))?;
+        assert_eq!(listen, commands["listen"]);
+        assert!(client
+            .call(json!({"op":"describe","operation":"unknown"}))
+            .is_err());
+        let mut create = commands["new"]["example"].clone();
+        create["path"] = json!(path);
+        let empty = client.call(create)?;
+        let mut import = guide["examples"]["import"].clone();
+        import["path"] = json!(hit);
+        import["token"] = empty["token"].clone();
+        let song = client.call(import)?;
+        let mut window = listen["example"].clone();
+        window["token"] = song["token"].clone();
+        let original = client.call(window.clone())?;
+        let example = |op: &str, token: &Value| {
+            let mut request = commands[op]["example"].clone();
+            request["token"] = token.clone();
+            request
+        };
+        for op in [
+            "start_monitor",
+            "audition",
+            "pull",
+            "cancel",
+            "stop_monitor",
+        ] {
+            let reply = client.call(example(op, &song["token"]))?;
+            if op == "pull" {
+                assert_eq!(reply["audio"].as_array().unwrap().len(), 2400);
+            }
+        }
+        let draft = client.call(example("preview", &song["token"]))?;
+        let edit = client.call(example("edit", &song["token"]))?;
+        let fresh = philoop_music::render(
+            &path,
+            edit["token"].as_str().unwrap(),
+            0,
+            2400,
+            philoop_music::Registry::default(),
+        )?;
+        let preview_frames: Vec<[f32; 2]> =
+            serde_json::from_value(draft["targets"][draft["target"].as_str().unwrap()].clone())?;
+        assert!(preview_frames == fresh);
+        assert!(client.call(window.clone()).is_err());
+        let current = client.call(commands["inspect"]["example"].clone())?;
+        assert_eq!(current["token"], edit["token"]);
+        window["token"] = current["token"].clone();
+        let pair = client.call(window.clone())?;
+        assert!(original["content"][1]["data"].is_string());
+        assert_eq!(pair["content"][1], original["content"][1]);
+        assert_eq!(
+            pair["content"][2]["data"],
+            STANDARD.encode(philoop_agent::listen::wav(48000, &fresh, true)?)
+        );
+        assert_ne!(pair["content"][2]["data"], original["content"][1]["data"]);
+        let mut preview = example("preview_revert", &current["token"]);
+        preview["target"] = current["undo_target"].clone();
+        let proposal = client.call(preview)?;
+        assert_eq!(proposal["digest"], song["digest"]);
+        let mut undo = example("undo", &current["token"]);
+        undo["checked"] = current["digest"].clone();
+        assert!(client.call(undo.clone()).is_err());
+        undo["checked"] = proposal["digest"].clone();
+        let restored = client.call(undo)?;
+        assert_eq!(restored["score"], song["score"]);
+        window["token"] = restored["token"].clone();
+        assert_eq!(client.call(window)?["content"][2], original["content"][1]);
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_and_mcp_share_one_meter() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("meter.phlp");
@@ -120,14 +221,12 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     assert!(described["playlist"]["tempo"]
         .as_str()
         .is_some_and(|text| text.contains("on its bar")));
-    // Like an empty FL Studio project, a new song starts at 140 BPM.
     let new = cli.call(json!({"op":"new","path":path,"playlist":true}))?;
     assert_eq!(new["score"]["tempo"], json!([[0, 140]]));
     mcp.call(json!({"op":"open","path":path}))?;
     let beat = |bpm: Value, beats: u64| {
         philoop_music::beat_frame(&json!({"tempo":[[0, bpm]]}), 48000, &json!(beats)).unwrap()
     };
-    // A marker on bar 3, in ticks, and a recording on bar 2.
     let marked = mcp.call(json!({"op":"arrange","token":new["token"],"edits":[
         {"path":["playlist","markers","Drop"],"value":8 * 960}]}))?;
     let placed = cli.call(
@@ -139,8 +238,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
         *before,
         json!([beat(json!(140), 4), beat(json!(140), 4) + 12000])
     );
-    // One edit sets the tempo, and everything stays on its bar. The marker
-    // counts ticks, and the recording moves and keeps its length.
     let slower = mcp.call(json!({"op":"tempo","token":placed["token"],"bpm":120}))?;
     let seen = cli.call(json!({"op":"inspect"}))?;
     assert_eq!(seen["token"], slower["token"]);
@@ -151,7 +248,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
         json!([96000, 108000])
     );
     assert_eq!(seen["score"]["playlist"], placed["score"]["playlist"]);
-    // Like FL Studio, three decimals.
     let fine = cli.call(json!({"op":"tempo","token":slower["token"],"bpm":98.125}))?;
     assert_eq!(fine["score"]["tempo"], json!([[0, 98.125]]));
     assert_eq!(fine["score"]["playlist"]["markers"]["Drop"], 7680);
@@ -160,7 +256,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
         fine["score"]["clips"]["hit"]["span"],
         json!([start, start + 12000])
     );
-    // Each tempo change reverses as one edit.
     let back =
         mcp.call(json!({"op":"reverse_edit","token":fine["token"],"target":fine["token"]}))?;
     let back =
@@ -168,7 +263,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     assert_eq!(back["score"]["tempo"], json!([[0, 140]]));
     assert_eq!(back["score"]["playlist"], placed["score"]["playlist"]);
     assert_eq!(back["score"]["clips"], placed["score"]["clips"]);
-    // FL Studio's range, 10 to 522 BPM.
     for bpm in [
         json!(9.999),
         json!(522.001),
@@ -191,7 +285,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     }
     let refused = cli.call(json!({"op":"new","path":dir.path().join("fast.phlp"),"bpm":523}));
     assert!(refused.is_err());
-    // The classic timeline has no Playlist tempo to change.
     let classic = dir.path().join("classic.phlp");
     let timeline = mcp.call(json!({"op":"new","path":classic,"playlist":false}))?;
     assert_eq!(timeline["score"]["tempo"], json!([[0, 108]]));
@@ -201,7 +294,6 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     Ok(())
 }
 
-/// One FL Studio gesture: one edit with its own receipt.
 fn gesture(
     client: &mut Caller,
     receipts: &mut Vec<Value>,
@@ -283,13 +375,10 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         assert!(operations.iter().any(|o| o == op), "{op}");
         assert!(described["playlist"][op].is_string(), "{op}");
     }
-    // describe explains the tracks, the new song and linked copies.
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     assert!(text(&described["session"]).contains("one instrument track named Sampler"));
     assert!(text(&described["playlist"]["model"]).contains("kind (instrument, audio or bus)"));
     assert!(text(&described["playlist"]["clips"]).contains("linked copy that shares the notes"));
-    // FL Studio's empty project in track form: one instrument track named
-    // Sampler holding an empty Sampler, into Master, with no clips.
     let new = cli.call(json!({"op":"new","path":path,"bpm":120}))?;
     assert_eq!(
         new["score"]["tracks"],
@@ -304,8 +393,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     mcp.call(json!({"op":"open","path":path}))?;
     let mut receipts = vec![];
     let r = &mut receipts;
-    // ADD: a Sampler track for each WAV of our own, at the end, named after
-    // its file, into Master at 0 dB.
     let v = gesture(
         &mut mcp,
         r,
@@ -343,7 +430,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     assert_eq!(v["score"]["tracks"]["clap"]["name"], "Clap");
     assert_eq!(v["score"]["tracks"]["clap"]["position"], 1);
     assert_eq!(v["score"]["tracks"]["sub-bass"]["position"], 2);
-    // Load a sample into the empty Sampler.
     let v = gesture(
         &mut cli,
         r,
@@ -354,8 +440,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         v["score"]["playlist"]["samplers"]["sampler"],
         json!({"take":"Clap 2","frames":4800})
     );
-    // A bus, and the bass's name, fader, pan and output to it as one edit:
-    // the bass becomes its first member.
     let v = gesture(
         &mut mcp,
         r,
@@ -375,7 +459,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         seen["score"]["tracks"]["sub-bass"],
         json!({"kind":"instrument","name":"Bass","position":0,"gain":0.8,"pan":-0.5,"output":"low-end"})
     );
-    // The same values again change nothing.
     let same = mcp.call(
         json!({"op":"track","token":v["token"],"track":"sub-bass","gain":0.8,"output":"low-end"}),
     )?;
@@ -384,7 +467,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         (json!(false), Value::Null)
     );
     assert_eq!(same["token"], v["token"]);
-    // An effect on the bus in its first free slot, bypassed and back.
     let v = gesture(
         &mut mcp,
         r,
@@ -417,7 +499,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         v["score"]["tracks"]["low-end"]["effects"],
         json!(["lowpass"])
     );
-    // A clip on each, with notes of its own.
     let v = gesture(
         &mut cli,
         r,
@@ -456,7 +537,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
             "low":{"tick":960,"duration":960,"pitch":48,"velocity":100}}}),
         &v,
     )?;
-    // Ctrl+D: an independent copy right after it, which then moves.
     let v = gesture(
         &mut cli,
         r,
@@ -475,7 +555,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         &v,
     )?;
     assert_eq!(v["frames"], 3 * BAR);
-    // Its notes are its own, so the copy loses its bass alone.
     let v = gesture(
         &mut cli,
         r,
@@ -486,8 +565,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     let bass = |at: u64| audio[at as usize..at as usize + 4800].to_vec();
     assert!(bass(24000).iter().any(|f| f[0].abs() > 0.001));
     assert!(bass(2 * BAR + 24000).iter().all(|f| *f == [0.; 2]));
-    // Ctrl+Alt+D: a linked copy shares the notes, so an edit to it changes
-    // both, until Unlink gives it notes of its own.
     let v = gesture(
         &mut mcp,
         r,
@@ -511,7 +588,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         v["score"]["playlist"]["patterns"]["sub-bass.1"]["events"]["low"]["pitch"],
         50
     );
-    // Both clips play the new note.
     let linked = render(&path, &v, 3 * BAR)?;
     let beat = |audio: &[[f32; 2]], bar: u64| {
         let at = (bar * BAR + 24000) as usize;
@@ -547,7 +623,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         v["score"]["playlist"]["patterns"]["sub-bass.1"]["name"],
         "Verse"
     );
-    // A deleted clip takes its notes with it.
     let v = gesture(
         &mut mcp,
         r,
@@ -557,15 +632,12 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     assert!(v["score"]["playlist"]["patterns"]
         .get("sub-bass.3")
         .is_none());
-    // A deleted track takes its instrument. Its sample stays in the song.
     let v = gesture(&mut cli, r, json!({"op":"delete_track","track":"clap"}), &v)?;
     assert!(v["score"]["tracks"].get("clap").is_none());
     assert!(v["score"]["playlist"]["samplers"].get("clap").is_none());
     assert!(v["score"]["takes"]["Clap"].is_string());
     assert_eq!(v["score"]["tracks"]["kick"]["position"], 1);
     assert_eq!(v["score"]["tracks"]["sub-bass"]["position"], 0);
-    // A recording lands on a new audio track named after it at the end,
-    // and the next one on that track.
     let v = gesture(&mut mcp, r, json!({"op":"import","path":wav,"start":0}), &v)?;
     assert_eq!(
         (v["id"].clone(), v["track"].clone()),
@@ -587,7 +659,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     )?;
     assert_eq!(v["id"], "clap-2");
     assert_eq!(v["score"]["clips"]["clap-2"]["track"], "clap");
-    // A sequence returns each new ID.
     let done = cli.call(json!({"op":"sequence","token":v["token"],"operations":[
         {"op":"add_track","kind":"instrument","name":"Chorus"},
         {"op":"add_clip","track":"chorus","tick":0}
@@ -597,7 +668,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     let seen = mcp.call(json!({"op":"inspect"}))?;
     assert_eq!(seen["score"]["playlist"]["samplers"]["chorus"], json!({}));
     receipts.extend(done["receipts"].as_array().unwrap().iter().cloned());
-    // Mistakes are refused before anything changes.
     let t = &done["token"];
     for (cmd, reason) in [
         (
@@ -640,7 +710,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
             json!({"op":"notes","clip":"kick.1","set":{"x":{"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":90}}}),
             "channel",
         ),
-        // Philoop has no built-in instruments or sounds to choose.
         (
             json!({"op":"add_track","kind":"instrument","voice":"Kick"}),
             "Unexpected field voice",
@@ -679,7 +748,6 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         }
     }
     assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], *t);
-    // Every gesture reverses on its own, back to the empty project.
     let mut head = t.clone();
     for (i, receipt) in receipts.iter().rev().enumerate() {
         let client = if i % 2 == 0 { &mut cli } else { &mut mcp };
@@ -706,9 +774,6 @@ fn cli_and_mcp_refuse_the_removed_and_earlier_operations() -> Result<()> {
     let v = cli.call(json!({"op":"open","path":path}))?;
     mcp.call(json!({"op":"open","path":path}))?;
     let described = mcp.call(json!({"op":"describe"}))?;
-    // The Channel rack, patterns and mixer inserts went with FL Studio's
-    // model, and before them per-copy edits, track freeze, drum pads, takes,
-    // VCS and the demo song.
     let removed = [
         "add_channel",
         "channel",
@@ -781,8 +846,6 @@ fn cli_and_mcp_refuse_the_removed_and_earlier_operations() -> Result<()> {
             assert!(error.to_string().contains("Unknown"), "{op}: {error}");
         }
     }
-    // The operations that stay take tracks and clips, not channels,
-    // patterns, placements or inserts.
     for (cmd, field) in [
         (json!({"op":"notes","pattern":"kick.1","set":{}}), "pattern"),
         (
@@ -825,7 +888,6 @@ fn cli_and_mcp_refuse_the_removed_and_earlier_operations() -> Result<()> {
     Ok(())
 }
 
-/// Philoop has no demo song. Asking a new song for one creates nothing.
 #[test]
 fn cli_and_mcp_refuse_a_demo_song() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -857,11 +919,9 @@ fn two_processes_one_playlist() -> Result<()> {
     let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let opened = mcp.call(json!({"op":"open","path":path}))?;
     assert_eq!(new["digest"], opened["digest"]);
-    // Load the WAV into the empty Sampler. No clip plays it yet.
     let sampler =
         mcp.call(json!({"op":"load_sample","track":"sampler","file":wav,"token":new["token"]}))?;
     assert_eq!(sampler["score"]["clips"], json!({}));
-    // The recording lands on an audio track of its own.
     let placed =
         cli.call(json!({"op":"import","path":wav,"start":48000,"token":sampler["token"]}))?;
     assert_eq!(placed["track"], "direct");
@@ -875,8 +935,6 @@ fn two_processes_one_playlist() -> Result<()> {
         .into_samples::<f32>()
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(data.len(), 192000);
-    // The Sampler plays its sample at C5 through its track at 0 dB, centred,
-    // and the audio clip plays on its own track.
     assert!((data[0] - 0.25).abs() < 1e-6);
     assert_eq!(data[24000], 0.);
     assert_eq!(data[96000], 0.25);
@@ -935,7 +993,6 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
     fixture::write_sound(&keys_wav, "Keys")?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    // A song has no length setting. Asking for one creates nothing.
     let listing = || -> Result<Vec<std::ffi::OsString>> {
         let mut names = std::fs::read_dir(dir.path())?
             .map(|entry| entry.map(|e| e.file_name()))
@@ -953,28 +1010,21 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
             assert_eq!(listing()?, before);
         }
     }
-    // The empty project lasts one bar.
     let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     assert!(new["score"].get("length").is_none());
     assert_eq!(new["frames"], BAR);
     mcp.call(json!({"op":"open","path":path}))?;
-    // An empty clip in bar 9 makes the song nine bars long.
     let kit = cli
         .call(json!({"op":"add_track","token":new["token"],"kind":"instrument","file":kick_wav}))?;
     let placed = mcp.call(
         json!({"op":"add_clip","token":kit["token"],"track":"kick","tick":30720,"id":"late"}),
     )?;
     assert_eq!(placed["frames"], 9 * BAR);
-    // A kick on its last sixteenth plays its whole sample into bar ten.
-    // Like FL Studio, the song still ends with the clip, and the kick rings
-    // on past the end like a tail.
     let kick = cli.call(
         json!({"op":"notes","token":placed["token"],"clip":"late","set":{
         "one":{"tick":3600,"duration":240,"pitch":60,"velocity":127}}}),
     )?;
     assert_eq!(kick["frames"], 9 * BAR);
-    // A Keys note that ends on bar ten plays its sample on past it, and
-    // export keeps that tail.
     let sampler = mcp.call(
         json!({"op":"add_track","token":kick["token"],"kind":"instrument","file":keys_wav}),
     )?;
@@ -1019,9 +1069,6 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
         .flatten()
         .all(|x| x.abs() <= silence));
     assert_eq!(out["exported"], true);
-    // The same tail choices as the desktop. Cut stops at the end. Wrap is
-    // the song as Repeat plays it, a file exactly as long as the song with
-    // the tail back over its start.
     let samples = |p: &std::path::Path| -> Result<Vec<f32>> {
         Ok(hound::WavReader::open(p)?
             .into_samples::<f32>()
@@ -1039,12 +1086,9 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
         let folded = heard[i] + heard.get(end + i).copied().unwrap_or(0.);
         assert!((x - folded).abs() <= silence, "{i}");
     }
-    // A selection has the same choices.
     let part = dir.path().join("part.wav");
     cli.call(json!({"op":"export","path":part,"token":keys["token"],"regions":[[0,96000]],"tail":"wrap"}))?;
     assert_eq!(samples(&part)?.len(), 2 * 96000);
-    // The last bar keeps the same tail as the song, since nothing starts
-    // after it.
     let kept = dir.path().join("kept.wav");
     mcp.call(
         json!({"op":"export","path":kept,"token":keys["token"],"regions":[[9 * BAR, 10 * BAR]]}),
@@ -1052,8 +1096,6 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
     let kept = samples(&kept)?;
     assert!(kept.len() > 2 * BAR as usize);
     assert!(kept == heard[2 * 9 * BAR as usize..]);
-    // The whole recording stays, past the previous end, on a track of its
-    // own.
     let long =
         mcp.call(json!({"op":"import","path":wav,"start":10 * BAR,"token":keys["token"]}))?;
     assert_eq!(long["frames"], 14 * BAR);
@@ -1063,13 +1105,10 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
         .into_samples::<f32>()
         .collect::<Result<Vec<_>, _>>()?;
     let at = |frame: u64| [data[2 * frame as usize], data[2 * frame as usize + 1]];
-    // Nothing sounds after the end, so the file ends there.
     assert_eq!(data.len() as u64, 2 * 14 * BAR);
     assert!((9 * BAR..9 * BAR + 4800).any(|f| at(f) != [0.; 2]));
     assert_eq!(at(10 * BAR + 299_999), [0.25, -0.5]);
     assert_eq!(at(10 * BAR + 300_000), [0.; 2]);
-    // Removing the late clips and the recording shortens the song again,
-    // to the one bar of an empty project.
     let clip = long["id"].as_str().context("Missing recording")?;
     let shorter = cli.call(json!({"op":"arrange","token":long["token"],"edits":[
         {"path":["playlist","placements","late"]},
@@ -1089,7 +1128,6 @@ fn a_new_song_follows_its_clips_hits_and_recordings() -> Result<()> {
 fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
     const BAR: u64 = 96000;
     const SECOND: u64 = 48000;
-    // Hear one second from start and return its description and WAV blocks.
     let listen = |client: &mut Caller, token: &Value, start: u64| {
         let heard = client.call(json!({"op":"listen","token":token,
             "arguments":{"start":start,"stop":start + SECOND}}))?;
@@ -1110,11 +1148,7 @@ fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
         let mut client = Caller::start(mcp)?;
         let new = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
         assert_eq!(new["frames"], BAR);
-        // The first listen sets the original, a silent bar.
         let (_, original) = listen(&mut client, &new["token"], 0)?;
-        // A Keys note in bar 1 and a copy of its clip at bar 21 grow the song
-        // far past the 30 seconds after the end that the first listen could
-        // reach.
         let file = dir.path().join("Keys.wav");
         fixture::write_sound(&file, "Keys")?;
         let keys = client
@@ -1140,17 +1174,13 @@ fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
         )?;
         assert!(fresh.iter().flatten().any(|x| x.abs() > 0.001));
         assert!(heard == [philoop_agent::listen::wav(48000, &fresh, true)?]);
-        // The first window still pairs the original with the new note.
         let (info, paired) = listen(&mut client, &outro["token"], 0)?;
         assert_eq!(info["audio"], json!(["original", "current"]));
         assert!(paired[0] == original[0] && paired[1] != original[0]);
-        // Listening reaches 30 seconds past the new end and no further.
         let reach = 21 * BAR + 30 * SECOND;
         listen(&mut client, &outro["token"], reach - SECOND)?;
         let past = listen(&mut client, &outro["token"], reach);
         assert!(past.is_err_and(|e| e.to_string().contains("Stay inside")));
-        // A window follows a note of a clip where the clip plays it, and
-        // pairs it with the original after the note moves.
         let window = |clip: &str| {
             json!({"op":"listen","token":outro["token"],"arguments":{"windows":[
                 {"clip":clip,"event":"high","before":0,"after":4800}]}})
@@ -1198,7 +1228,6 @@ fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<(
         peer.call(json!({"op":"open","path":path}))?;
         let db = rusqlite::Connection::open(&path)?;
         let start = |token: &Value| json!({"op":"start_monitor","token":token,"visits":[[0,4096]],"repeat":true});
-        // Ride Master's fader.
         let ride = |token: &Value, id: &str, x: f64| json!({"op":"audition","token":token,"gesture":id,"edits":[{"path":["tracks","backing","gain"],"value":x}]});
         for scenario in ["pull", "invalid", "stop", "reject"] {
             client.call(start(&head))?;
@@ -1322,7 +1351,6 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
             true,
         )?;
         let token = &before["token"];
-        // The Kick track's fader is where the test song puts it already.
         let level = v["score"]["tracks"]["kick"]["gain"].clone();
         assert!(level.is_f64());
         let gain = |x: Value| json!({"op":"arrange","edits":[{"path":["tracks","kick","gain"],"value":x}]});
@@ -1347,8 +1375,6 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
         let same = c.call(json!({"op":"commit","token":token,"gesture":"neutral"}))?;
         assert!(same["edit_token"].is_null());
         assert_eq!(same["token"], *token);
-        // An unchanged track gesture is no edit either. The fifth operation
-        // removes a note that is not there.
         let quiet = json!({"op":"track","track":"kick","gain":level});
         let missing = json!({"op":"notes","clip":"snare.1","remove":["missing"]});
         let batch=c.call(json!({"op":"sequence","token":token,"operations":[neutral,gain(json!(0.35)),gain(json!(0.35)),quiet,missing,gain(json!(1.0))]}))?;
@@ -1370,9 +1396,6 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
     Ok(())
 }
 
-/// A bass Sampler track plays through a distortion with nested node groups.
-/// A reviewed request reshapes it by score path, and it bypasses and
-/// reconnects through both clients.
 #[test]
 fn bypass_and_edit_a_nested_distortion() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1406,8 +1429,6 @@ fn bypass_and_edit_a_nested_distortion() -> Result<()> {
         json!({"op":"add_track","token":beat["token"],"kind":"instrument",
         "file":bass_wav,"id":"low","name":"Bass Synth"}),
     )?;
-    // The bass with a nested distortion, written as score paths, with an
-    // Answer clip.
     let song=cli.call(json!({"op":"arrange","token":bass["token"],"edits":[
     {"path":["tracks","low","effects"],"value":["Distortion"]},
     {"path":["effects","Distortion"],"value":{"op":"patch","graph":{"nodes":nodes,"outputs":["Output/out0","Output/out1"]}}},
@@ -1430,7 +1451,6 @@ fn bypass_and_edit_a_nested_distortion() -> Result<()> {
         )
     };
     let old = listen(&mut mcp, &open)?;
-    // Local deterministic client handles this one reviewed request.
     ensure!(
         task["request"].as_str().unwrap().contains("grittier"),
         "Unhandled request"
@@ -1515,8 +1535,6 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
         let path = dir.path().join("main.phlp");
         fixture::create(&path)?;
         let mut writer = Caller::start(mcp)?;
-        // The test song, where Keys plays through its Colour lowpass from
-        // the first beat.
         let main = writer.call(json!({"op":"open","path":path}))?;
         let open = json!({"op":"open","path":path});
         let hear = |v: &Value| {
@@ -1603,7 +1621,6 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
     let main = root.join("main.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    // The test song, where the Kick track has a fader and no pan yet.
     fixture::create(&main)?;
     let first = cli.call(json!({"op":"open","path":main}))?;
     let changed = cli.call(json!({"op":"arrange","token":first["token"],"edits":[
@@ -1642,8 +1659,6 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
     Ok(())
 }
 
-/// CLI and MCP in turn: each gesture through one is one edit with its own
-/// receipt, which the other sees at once.
 struct Turns {
     clients: [Caller; 2],
     step: usize,
@@ -1665,8 +1680,6 @@ impl Turns {
         );
         Ok(next)
     }
-    /// The live preview of the mix through each client, as a fresh render
-    /// plays it.
     fn fresh(&mut self, path: &std::path::Path, v: &Value, stop: u64) -> Result<Vec<[f32; 2]>> {
         let rendered = render(path, v, stop)?;
         for client in &mut self.clients {
@@ -1680,9 +1693,6 @@ impl Turns {
     }
 }
 
-/// Every track, mixer, instrument, clip and effect operation through CLI
-/// and MCP in turn, the live preview checked against a fresh render on
-/// the way, a checked Undo, and every edit reversed back to the test song.
 #[test]
 fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     const BAR: u64 = 96000;
@@ -1705,7 +1715,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     t.clients[0].call(json!({"op":"open","path":path}))?;
     let original = t.fresh(&path, &created, 8 * BAR)?;
     let tracks = |v: &Value| v["score"]["tracks"].clone();
-    // Solo sets exactly the soloed set, and [] clears it.
     let v = t.go(json!({"op":"solo","tracks":["keys"]}), &created)?;
     assert_eq!(tracks(&v)["keys"]["solo"], true);
     assert!(tracks(&v)["kick"].get("solo").is_none());
@@ -1716,8 +1725,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     let v = t.go(json!({"op":"solo","tracks":[]}), &v)?;
     assert!(tracks(&v)["keys"].get("solo").is_none());
     assert!(t.fresh(&path, &v, 8 * BAR)? == original);
-    // A clone below its original, moved to the top and deleted again
-    // leaves the song as it was.
     let v = t.go(json!({"op":"clone_track","track":"keys"}), &v)?;
     assert_eq!(v["id"], "keys-2");
     assert_eq!(tracks(&v)["keys-2"]["position"], 4);
@@ -1728,7 +1735,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     assert_eq!(v["score"]["tracks"], created["score"]["tracks"]);
     assert_eq!(v["score"]["playlist"], created["score"]["playlist"]);
     assert!(t.fresh(&path, &v, 8 * BAR)? == original);
-    // Buses, outputs and sends.
     let v = t.go(
         json!({"op":"group_tracks","tracks":["kick","snare","hat"],"name":"Drums"}),
         &v,
@@ -1751,14 +1757,12 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     assert_eq!(tracks(&v)["keys"]["pre_sends"], json!(["verb"]));
     let v = t.go(json!({"op":"track","track":"verb","output":"drums"}), &v)?;
     assert_eq!(tracks(&v)["verb"]["output"], "drums");
-    // A routed mix plays live as a fresh render does.
     t.fresh(&path, &v, 2 * BAR)?;
     let v = t.go(
         json!({"op":"send","track":"keys","to":"verb","remove":true}),
         &v,
     )?;
     assert!(tracks(&v)["keys"].get("sends").is_none());
-    // EQ on a track and on Master.
     let v = t.go(
         json!({"op":"track_eq","track":"keys","band":1,"db":6.0,"hz":1200.0}),
         &v,
@@ -1769,8 +1773,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
         &v,
     )?;
     assert_eq!(tracks(&v)["backing"]["eq"][0]["db"], -3.0);
-    // Every strip field, the instrument track's own, and a reset. Pad is
-    // third on the top level, after Drums and Keys.
     let v = t.go(
         json!({"op":"track","track":"pad","mute":true,"stereo_sep":0.5,"swap_stereo":true,
             "invert_phase":true,"delay_samples":64,"fx_enabled":false,"separator":true,"color":"#3366CC"}),
@@ -1798,8 +1800,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
         &v,
     )?;
     assert_eq!(tracks(&v)["backing"]["gain"], 0.9);
-    // Instruments: a PACT instrument and its parameters, a sample the song
-    // holds, a new sample, a sample loaded, empty.
     let described = t.clients[0].call(json!({"op":"describe"}))?;
     let synth = described["pact_language"]["example_instrument"].clone();
     let v = t.go(
@@ -1846,7 +1846,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     );
     let v = t.go(json!({"op":"instrument","track":"pluck"}), &v)?;
     assert_eq!(v["score"]["playlist"]["samplers"]["pluck"], json!({}));
-    // Clips.
     let v = t.go(
         json!({"op":"add_clip","track":"pluck","tick":0,"length":1920,"name":"Fill"}),
         &v,
@@ -1940,7 +1939,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     );
     let v = t.go(json!({"op":"delete_clip","clip":"keys.7"}), &v)?;
     assert!(v["score"]["playlist"]["patterns"].get("keys.7").is_none());
-    // Audio on a new audio track, in a clip group with MIDI clips.
     let v = t.go(json!({"op":"import","path":wav,"start":BAR}), &v)?;
     assert_eq!(
         (v["id"].clone(), v["track"].clone()),
@@ -1951,7 +1949,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     assert_eq!(v["score"]["clips"]["rim"]["group"], "g1");
     let v = t.go(json!({"op":"add_track","kind":"audio"}), &v)?;
     assert_eq!(v["id"], "audio-1");
-    // Fixed FX slots on a track and on Master.
     let v = t.go(
         json!({"op":"add_effect","track":"keys","kind":"gain","slot":5}),
         &v,
@@ -1995,24 +1992,19 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
         v["score"]["effects"]["gain"]["graph"]["nodes"]["Gain"]["value"],
         0.8
     );
-    // Main swing and the panning law.
     let v = t.go(json!({"op":"swing","swing":0.5}), &v)?;
     assert_eq!(v["score"]["playlist"]["swing"], 0.5);
     let v = t.go(json!({"op":"pan_law","pan_law":"triangular"}), &v)?;
     assert_eq!(v["score"]["playlist"]["pan_law"], "triangular");
-    // Deleting a bus sends what played into it to Master.
     let before = v.clone();
     let v = t.go(json!({"op":"delete_track","track":"drums"}), &v)?;
     assert!(tracks(&v)["kick"].get("output").is_none());
     assert!(tracks(&v)["verb"].get("output").is_none());
-    // The mix plays live as a fresh render does, and a checked Undo takes
-    // back the last gesture.
     let heard = t.fresh(&path, &v, 4 * BAR)?;
     assert!(heard.iter().any(|f| f[0].abs() > 1e-4));
     let undo =
         t.clients[1].call(json!({"op":"undo","token":v["token"],"checked":before["digest"]}))?;
     assert_eq!(undo["score"], before["score"]);
-    // Every other gesture reverses on its own, back to the test song.
     let last = t.receipts.pop().context("no gestures")?;
     assert_eq!(last, v["edit_token"]);
     let mut head = undo["token"].clone();
@@ -2037,8 +2029,6 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     Ok(())
 }
 
-/// Each track in display order as `bus/track:position`, or `track:position`
-/// on the top level.
 fn places(v: &Value) -> Vec<String> {
     philoop_music::playlist::track_order(&v["score"])
         .unwrap()
@@ -2050,11 +2040,6 @@ fn places(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Tracks nest under the bus they output to, through CLI and MCP in turn.
-/// Ctrl+G, an Output change, a move into a bus and back out, a fold and
-/// deleting a bus each make one edit that places and routes together. A
-/// soloed bus hears the track moved into it, live as a fresh render, and
-/// Undo and reversals put every place and output back.
 #[test]
 fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
     const BAR: u64 = 96000;
@@ -2071,8 +2056,6 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
     };
     t.clients[0].call(json!({"op":"open","path":path}))?;
     let original = t.fresh(&path, &created, 4 * BAR)?;
-    // Ctrl+G on Hat and Snare: a bus at Snare's place holding both, in
-    // their order.
     let v = t.go(
         json!({"op":"group_tracks","tracks":["hat","snare"],"name":"Drums"}),
         &created,
@@ -2091,7 +2074,6 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
             "pluck:5"
         ]
     );
-    // Drums as Kick's Output makes it the last member.
     let v = t.go(json!({"op":"track","track":"kick","output":"drums"}), &v)?;
     let grouped = [
         "drums:0",
@@ -2104,8 +2086,6 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
         "pluck:4",
     ];
     assert_eq!(places(&v), grouped);
-    // With Drums soloed Keys is silent, until it moves into Drums, before
-    // Snare on row 1.
     let v = t.go(json!({"op":"solo","tracks":["drums"]}), &v)?;
     let drums = t.fresh(&path, &v, 4 * BAR)?;
     let v = t.go(json!({"op":"move_track","track":"keys","to":1}), &v)?;
@@ -2123,12 +2103,10 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
         ]
     );
     assert!(t.fresh(&path, &v, 4 * BAR)? != drums);
-    // Master as its Output takes it back out, right after Drums.
     let v = t.go(json!({"op":"track","track":"keys","output":"master"}), &v)?;
     assert_eq!(places(&v), grouped);
     assert!(t.fresh(&path, &v, 4 * BAR)? == drums);
     let v = t.go(json!({"op":"solo","tracks":[]}), &v)?;
-    // A fold only shows. Only a bus folds.
     let v = t.go(json!({"op":"track","track":"drums","folded":true}), &v)?;
     assert_eq!(v["score"]["tracks"]["drums"]["folded"], true);
     for client in &mut t.clients {
@@ -2137,8 +2115,6 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
         let error = format!("{:#}", refused.unwrap_err());
         assert!(error.contains("Only a bus folds"), "{error}");
     }
-    // Deleting Drums leaves its members on Master in its place, heard as
-    // the song was.
     let before = v.clone();
     let v = t.go(json!({"op":"delete_track","track":"drums"}), &v)?;
     assert_eq!(
@@ -2146,11 +2122,9 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
         ["snare:0", "hat:1", "kick:2", "keys:3", "pad:4", "bass:5", "pluck:6"]
     );
     assert!(t.fresh(&path, &v, 4 * BAR)? == original);
-    // A checked Undo brings the bus back, folded, its members in place.
     let undo =
         t.clients[1].call(json!({"op":"undo","token":v["token"],"checked":before["digest"]}))?;
     assert_eq!(undo["score"], before["score"]);
-    // Every other gesture reverses on its own, back to the test song.
     let last = t.receipts.pop().context("no gestures")?;
     assert_eq!(last, v["edit_token"]);
     let mut head = undo["token"].clone();
@@ -2439,7 +2413,6 @@ fn backup_never_adopts_an_unverified_destination() -> Result<()> {
 fn save_reservation_releases_after_exit_and_excludes_writers() -> Result<()> {
     use philoop_agent::Desk;
     use std::fs;
-    // Exit with a live OS lock, bypassing Rust destructors in the child.
     const CHILD: &str = "PHILOOP_TEST_INTERRUPTED_SAVE";
     if let Some(marker) = std::env::var_os(CHILD) {
         let held = fs::File::create_new(marker)?;

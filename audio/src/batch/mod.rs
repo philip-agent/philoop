@@ -69,8 +69,6 @@ pub fn export_clips(info: &Value, dests: &[PathBuf], replace: bool) -> Result<()
         ranges.len() == dests.len(),
         "unexpected number of preview windows"
     );
-    // Finish every read and encode before changing any requested destination.
-    // Missing directories share the filesystem of their nearest existing parent.
     let mut read = store::reader_npy(
         Path::new(text(info, "path")),
         num(&info["channels"]),
@@ -128,9 +126,6 @@ fn is_hash(s: &str) -> bool {
         && s.bytes()
             .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase())
 }
-// Arbitrary precision preserves integer payloads in kernel events. It also
-// keeps the spelling of floats. Normalize those at every JSON boundary so
-// a saved manifest and a Rust object can use different exponent notation.
 fn normalize(v: &mut Value) -> Result<()> {
     match v {
         Value::Number(n) if n.as_str().contains(['.', 'e', 'E']) => {
@@ -150,13 +145,13 @@ fn normalize(v: &mut Value) -> Result<()> {
     }
     Ok(())
 }
-// serde_json reserves two map keys starting with "$" for its arbitrary
-// precision and raw value tokens. Quote the prefix on real JSON keys before
-// parsing so neither token can reinterpret a producer's data as a number.
+// EXTERNAL: serde_json reserves two map keys starting with "$" for its arbitrary
+//   precision and raw value tokens. Quote the prefix on real JSON keys before
+//   parsing so neither token can reinterpret a producer's data as a number.
 fn decode(bytes: &[u8], request: bool) -> Result<Value> {
-    // Count nesting before deserialization. A job envelope gets its own
-    // level, so moving a validated project into a worker never reduces the
-    // available depth. Never disable serde's guard on an unchecked input.
+    // SAFETY: Count nesting before deserialization. A job envelope gets its own
+    //   level, so moving a validated project into a worker never reduces the
+    //   available depth. Never disable serde's guard on an unchecked input.
     let limit = 128 + usize::from(request);
     let mut depth = 0usize;
     let mut quoted = Vec::new();
@@ -262,9 +257,6 @@ struct Job {
 
 impl Job {
     fn new(mut request: Value) -> Result<Self> {
-        // A render is an export, and a PACT plugin hears that it renders
-        // offline. A preview plays as playback does, in real time. The mode
-        // is part of the node, so their stored products never mix.
         if text(&request, "action") == "render" {
             if let Some(nodes) = request["project"]["nodes"].as_object_mut() {
                 for node in nodes.values_mut() {
@@ -301,8 +293,6 @@ impl Job {
         );
         let root = PathBuf::from(text(&request, "root"));
         let store = PathBuf::from(text(&request, "store"));
-        // Estimation never creates a store. A requested destination must
-        // still be outside other archives, just as for publication.
         if action == "plan" && !store.as_os_str().is_empty() {
             project::editable(&store)?;
         }
@@ -312,8 +302,6 @@ impl Job {
         let mut environment = identity::current(request["environment"].take());
         ensure!(environment.is_object(), "expected render environment");
         if uses_patch {
-            // Patches execute inside this renderer. A local Rust caller has
-            // no external worker to attach that identity on its behalf.
             if environment.get("patch_sha256").is_none() {
                 environment["patch_sha256"] = json!(sha(&std::env::current_exe()?)?);
             }
@@ -370,8 +358,8 @@ pub fn run(request: Value, host: &mut Host) -> Result<Value> {
     run_with_base(request, host, None)
 }
 
-// Admission is an in-process capability. A request, including one arriving
-// at a separately contained worker, cannot claim it has already been checked.
+// SAFETY: Admission is an in-process capability. A request, including one arriving
+//   at a separately contained worker, cannot claim it has already been checked.
 fn run_with_base(
     mut request: Value,
     host: &mut Host,
@@ -437,8 +425,6 @@ fn run_with_base(
             json!({"snapshot":job.snapshot, "files":job.hashes, "metrics":metrics, "project":job.p()}),
         );
     }
-    // Cache reuse can bypass process entirely. Admit requested dependencies
-    // before reusing audio or publishing a render snapshot.
     if job.request["action"] != "plan" {
         let mut checked = std::collections::BTreeSet::new();
         for id in &job.order {

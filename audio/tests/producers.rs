@@ -1,4 +1,3 @@
-//! Host-independent producer contracts, with absolute reference samples.
 use anyhow::Result;
 use philoop_engine::batch::{
     self,

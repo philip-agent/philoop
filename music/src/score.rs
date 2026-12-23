@@ -5,15 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Keys = BTreeSet<(String, String)>;
 
-/// Track fields a live session edits like a fader, without a new graph.
 fn mix_field(key: &str) -> bool {
     matches!(
         key,
         "gain" | "pan" | "mute" | "solo" | "name" | "color" | "separator" | "stereo_sep"
     )
 }
-/// The fields a score track row can hold. A Playlist song's tracks have a
-/// kind, a position and routing; a plain score's tracks list instruments.
 pub(crate) fn track_field(key: &str, playlist: bool) -> bool {
     mix_field(key)
         || matches!(
@@ -46,9 +43,6 @@ impl std::fmt::Display for LayoutConflict {
 }
 impl std::error::Error for LayoutConflict {}
 
-// The cold importer derives these constraints from the same graphs used for
-// standalone edits. Count sources, not hits in a playback window. Even a
-// silent, muted or future clip participates in the Batch channel layout.
 struct Layout {
     rules: Value,
     counts: BTreeMap<String, BTreeMap<u64, usize>>,
@@ -91,7 +85,6 @@ impl Layout {
         layout.refresh();
         Ok(layout)
     }
-    // A Sampler's hits sum on its stereo stage, never directly on the track.
     fn route(&self, clip: &Value) -> Option<(String, u64)> {
         if clip["sampler"] == true {
             return None;
@@ -121,8 +114,6 @@ impl Layout {
             self.dirty.insert(key);
         }
     }
-    // A draft may contain unplayable buses. Keep their errors
-    // resident so a repair can be applied without rescanning unaffected tracks.
     fn refresh(&mut self) {
         for key in std::mem::take(&mut self.dirty) {
             if let Some(error) = self.error(&key) {
@@ -153,12 +144,10 @@ impl Layout {
 pub struct Score {
     pub(crate) rides: crate::rides::Rides,
     pub raw: Value,
-    // Expansion can create a notes or clips object absent in the original.
     omitted_maps: [bool; 2],
     pub rate: u32,
     /// The end of the song: the first bar line after its content.
     pub frames: u64,
-    /// The shortest end, set by an original project that makes sound.
     floor: u64,
     pub clock: Clock,
     pub files: Value,
@@ -169,7 +158,6 @@ pub struct Score {
     pub silenced: BTreeSet<String>,
     /// Project panning law (Circular default for Playlist songs, Triangular for plain scores).
     pub pan_law: crate::mixer::PanLaw,
-    /// Muted audio clips. They stay in the score, silent.
     pub(crate) muted_clips: BTreeSet<String>,
     layout: Layout,
 }
@@ -196,7 +184,6 @@ pub(crate) fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-/// Whether the song has a PACT instrument or effect, which hears the meter.
 fn hears_meter(raw: &Value) -> bool {
     ["instruments", "effects"].iter().any(|kind| {
         raw[kind]
@@ -205,7 +192,6 @@ fn hears_meter(raw: &Value) -> bool {
     })
 }
 
-/// These paths never affect generated event identity, timing or routing.
 pub(crate) fn visual(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -217,12 +203,9 @@ pub(crate) fn visual(e: &Value) -> bool {
     match (seg(0), seg(1), p.len()) {
         (Some("playlist"), Some("markers"), 2..=3) => true,
         (Some("playlist"), Some("patterns"), 4) => matches!(seg(3), Some("name" | "color")),
-        // A track's place in the Playlist and Mixer, and a bus's fold, are
-        // only shown.
         (Some("tracks"), Some(id), 3) => {
             id != "backing" && matches!(seg(2), Some("position" | "folded"))
         }
-        // The face a plugin shows. It sounds the same.
         (Some("instruments" | "effects"), Some(_), 3) => seg(2) == Some("view"),
         _ => false,
     }
@@ -330,8 +313,6 @@ impl Score {
     pub fn horizon(&self) -> u64 {
         crate::length::horizon(self.rate)
     }
-    /// Move the end after a change to the content. Rebuild the clock and
-    /// the expanded Playlist rows at the new end, as a reopen would.
     fn fit_length(&mut self) -> Result<()> {
         let frames = crate::length::end(&self.raw, self.rate, self.floor)?;
         if frames != self.frames {
@@ -374,7 +355,6 @@ impl Score {
         self.pan_law.balance(p).map(|v| v as f32)
     }
 
-    /// Track DSP JSON with any active live ride overrides (`stereo_sep`, `eq`) applied.
     pub(crate) fn effective_track_dsp(&self, id: &str) -> Value {
         let mut row = self.raw["tracks"]
             .get(id)
@@ -417,7 +397,6 @@ impl Score {
         row
     }
 
-    /// Effective wet/dry mix (`0.0..=1.0`) for an FX slot, including live rides.
     pub(crate) fn fx_mix(&self, fx_id: &str) -> f32 {
         let base = self.raw["playlist"]["fx"][fx_id]["mix"]
             .as_f64()
@@ -427,13 +406,10 @@ impl Score {
             .clamp(0.0, 1.0) as f32
     }
 
-    /// Effective send gain from `src` to `dst`, including live rides.
     pub(crate) fn effective_send_gain(&self, src: &str, dst: &str, base: f64) -> f32 {
         self.rides.level("sends", src, dst, base).max(0.0) as f32
     }
 
-    /// The level of a track's pre-fader send to `dst`: its gain, or silence
-    /// when the track is muted or a solo silences it.
     pub(crate) fn pre_send_gain(&self, src: &str, dst: &str, base: f64) -> f32 {
         if self.silent(src) {
             0.0
@@ -479,7 +455,6 @@ impl Score {
     pub fn levels(&self, id: &str) -> [f32; 2] {
         self.balance(id).map(|(value, _)| value as f32)
     }
-    /// A Sampler track's polarity, as the level of its Sampler stage.
     pub(crate) fn sampler_level(&self, id: &str) -> [f32; 2] {
         if self.raw["playlist"]["samplers"][id]["invert_phase"] == true {
             [-1.; 2]
@@ -492,7 +467,6 @@ impl Score {
     /// the small leaf-edit vocabulary. Diff only when the complete routing,
     /// clock, processors and media still describe the prepared graph.
     pub(crate) fn event_changes(&self, next: &Self) -> Option<Keys> {
-        // Prepared audio reaches the horizon, so a moved end keeps it.
         if self.rate != next.rate
             || self.pan_law != next.pan_law
             || self.files != next.files
@@ -511,9 +485,6 @@ impl Score {
             .keys()
             .chain(next.raw.as_object()?.keys())
         {
-            // The meter groups beats on screen. A PACT plugin also hears it
-            // as the time signature of its bars, so for one a new meter
-            // builds the graph again, as a new tempo does.
             let shown = match key.as_str() {
                 "playlist" | "notes" | "clips" | "effects" | "tracks" => true,
                 "meter" => !hears_meter(&self.raw) && !hears_meter(&next.raw),
@@ -524,8 +495,6 @@ impl Score {
             }
         }
         let mut keys = Keys::new();
-        // A new track, output or send target needs new buses. Levels, send
-        // gains and Pre switches play live.
         if self.track_ids() != next.track_ids()
             || crate::mixer::routed(&self.raw) != crate::mixer::routed(&next.raw)
         {
@@ -616,12 +585,9 @@ impl Score {
                 keys.insert((kind.to_owned(), id.clone()));
             }
         }
-        // A muted audio clip goes silent and back.
         for id in self.muted_clips.symmetric_difference(&next.muted_clips) {
             keys.insert(("clips".into(), id.clone()));
         }
-        // A new Sampler or a swapped one needs new buses. Its polarity
-        // plays live.
         let (old, new) = (&self.raw["playlist"], &next.raw["playlist"]);
         let ids = |list: &Value, kind: &str| {
             list[kind]
@@ -641,8 +607,6 @@ impl Score {
             if a["invert_phase"] != b["invert_phase"] {
                 keys.insert(("samplers".into(), id.clone()));
             }
-            // A hit rings on past the end of the song by its Sampler's trim
-            // and rate, which its row doesn't show.
             if a != b {
                 for (clip, row) in next.raw["clips"].as_object().into_iter().flatten() {
                     if row["sampler"] == true && row["track"] == id.as_str() {
@@ -675,7 +639,6 @@ impl Score {
                         .all(|k| v.get(k).is_none_or(Value::is_boolean)),
                 "invalid track fields"
             );
-            // A Playlist track's fader tops out at FL Studio's +5.6 dB.
             let top = if self.raw["playlist"].is_object() {
                 crate::mixer::MAX_VOLUME
             } else {
@@ -725,7 +688,6 @@ impl Score {
                 "invalid MIDI note"
             );
         } else {
-            // Only a clip's generated Sampler hit plays through a Sampler.
             ensure!(
                 v.get("sampler").is_none() || crate::playlist::generated(id),
                 "An audio clip plays on its audio track, not a Sampler"
@@ -847,7 +809,6 @@ impl Score {
         } else {
             Some(parent.remove(key).context("cannot remove missing key")?)
         };
-        // A solo, or a row replaced whole, can silence or restore any track.
         if kind == "tracks" && (p.len() == 2 || key == "solo") {
             self.silenced = crate::mixer::silenced(&self.raw);
         }
@@ -913,7 +874,6 @@ impl Score {
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
                 let path = &edit["path"];
-                // Master holds only its own fields, and a track keeps a name.
                 check_playlist |= routing(edit)
                     || visual(edit)
                     || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
@@ -924,9 +884,6 @@ impl Score {
             if timed {
                 self.fit_length()?;
             }
-            // A live row edit can put a clip on the wrong kind of track or
-            // leave a track nameless even if the row itself validates.
-            // Check the transaction.
             if check_playlist && self.raw.get("playlist").is_some() {
                 crate::playlist::Playlist::read(&self.raw)?.validate(&self.raw)?;
             }
@@ -958,8 +915,6 @@ impl Score {
         for edit in inverse {
             self.swap(edit, keys).expect("inverse of accepted edit");
         }
-        // The restored content had this length before. A failure leaves the
-        // previous end, which the next accepted change or reload replaces.
         if inverse.iter().any(timed_edit) {
             let _ = self.fit_length();
         }
@@ -967,15 +922,12 @@ impl Score {
     }
 }
 
-/// Live edits that can move the end of the song. Mixer, control and
-/// routing gestures never scan the score.
 fn timed_edit(e: &Value) -> bool {
     let p = &e["path"];
     matches!(p[0].as_str(), Some("notes" | "clips" | "regions"))
         || (p[0] == "playlist" && p[1] == "markers")
 }
 
-/// The same audible interval, source and envelope feed Manual and Batch.
 pub(crate) struct Clip<'a> {
     pub track: &'a str,
     pub file: &'a str,

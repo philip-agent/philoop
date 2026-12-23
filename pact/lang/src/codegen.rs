@@ -1,4 +1,3 @@
-//! Direct `wasm-encoder` code generator for PACT ABI v1 WebAssembly modules.
 use crate::{
     ast::*,
     check::{header, param_value_type, voice_hdr, CheckedProgram},
@@ -74,7 +73,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     let mut next_fn = 0u32;
     let mut math_fns: BTreeMap<&'static str, u32> = BTreeMap::new();
 
-    // 1. Emit only used pure-math imports from `"pact_math"`.
     for &name in &checked.used.math_imports {
         let ty = if name == math_imports::POW_F32 {
             types.intern(&[ValType::F32, ValType::F32], &[ValType::F32])
@@ -86,7 +84,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         next_fn += 1;
     }
 
-    // Reserve function indices & signatures for all defined functions (in exact order).
     let mut std = StdlibFns::default();
     let mut reg = |funcs: &mut FunctionSection, ty: u32| -> u32 {
         let id = next_fn;
@@ -200,7 +197,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         std.arg_f32 = Some(reg(&mut funcs, ty));
     }
 
-    // 2. Register user helper functions, process, voice on_note/render, and tools.
     let mut user_fn_ids: BTreeMap<String, u32> = BTreeMap::new();
     for &idx in &checked.helper_fns {
         let decl = &checked.program.functions[idx];
@@ -238,7 +234,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         reg(&mut funcs, ty)
     });
 
-    // 3. Register PACT ABI v1 exported functions.
     let ty_i32 = types.intern(&[], &[ValType::I32]);
     let ty_desc = types.intern(&[ValType::I32, ValType::I32], &[ValType::I32]);
     let ty_reset = types.intern(&[], &[]);
@@ -248,7 +243,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     );
     let ty_set_param = types.intern(&[ValType::I32, ValType::F64], &[]);
     let ty_get_param = types.intern(&[ValType::I32], &[ValType::F64]);
-    // `pact_set_transport(info_ptr, info_len)` and `pact_set_track_info(info_ptr, info_len)`.
     let ty_record = types.intern(&[ValType::I32, ValType::I32], &[]);
     let ty_set_render_mode = types.intern(&[ValType::I32], &[ValType::I32]);
     let ty_process = types.intern(
@@ -297,7 +291,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         None
     };
 
-    // Exports
     exports_sec.export(exports::MEMORY, ExportKind::Memory, 0);
     exports_sec.export(exports::ABI_VERSION, ExportKind::Func, fn_abi);
     exports_sec.export(exports::IO_BASE, ExportKind::Func, fn_io_base);
@@ -321,7 +314,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         exports_sec.export(exports::INVOKE_TOOL, ExportKind::Func, id);
     }
 
-    // ---- Emit Code Bodies in EXACT registration order ----
     let ctx = EmitCtx {
         checked,
         math: &math_fns,
@@ -329,7 +321,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         user_fns: &user_fn_ids,
     };
 
-    // Stdlib bodies
     if std.polyblep.is_some() {
         code.function(&stdlib::emit_polyblep());
     }
@@ -377,19 +368,16 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         code.function(&stdlib::emit_arg_f32(std.bytes_eq.unwrap()));
     }
 
-    // User helper functions
     for &idx in &checked.helper_fns {
         let decl = &checked.program.functions[idx];
         code.function(&emit_user_fn(&ctx, decl, None, None));
     }
 
-    // User `process(l, r) -> (f32, f32)`
     if let Some(idx) = checked.process_fn {
         let decl = &checked.program.functions[idx];
         code.function(&emit_user_fn(&ctx, decl, None, None));
     }
 
-    // Voice `on_note(note)` and `render(note)`
     if let Some(vb) = &checked.program.voice {
         if let Some(on_note) = &vb.on_note {
             code.function(&emit_user_fn(&ctx, on_note, Some(0), None));
@@ -397,7 +385,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         code.function(&emit_user_fn(&ctx, &vb.render, Some(0), None));
     }
 
-    // Tool bodies
     for t in &checked.tools {
         let fake_fn = FnDecl {
             name: t.decl.name.clone(),
@@ -409,25 +396,21 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         code.function(&emit_user_fn(&ctx, &fake_fn, None, Some((0, 1))));
     }
 
-    // User `track_changed()`
     if let Some(idx) = checked.track_changed_fn {
         let decl = &checked.program.functions[idx];
         code.function(&emit_user_fn(&ctx, decl, None, None));
     }
 
-    // ABI: pact_abi_version
     let mut f = Function::new([]);
     f.instruction(&I::I32Const(ABI_VERSION as i32));
     f.instruction(&I::End);
     code.function(&f);
 
-    // ABI: pact_io_base
     let mut f = Function::new([]);
     f.instruction(&I::I32Const(checked.io_base as i32));
     f.instruction(&I::End);
     code.function(&f);
 
-    // ABI: pact_describe(out_ptr, out_cap) -> len
     let mut f = Function::new([]);
     let mlen = checked.manifest_bytes.len() as i32;
     f.instruction(&I::LocalGet(1));
@@ -446,22 +429,16 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     f.instruction(&I::End);
     code.function(&f);
 
-    // ABI: pact_reset()
     code.function(&emit_reset(&ctx, fn_track_changed));
 
-    // ABI: pact_init(rate, max_block, in_ch, out_ch) -> 0
     code.function(&emit_init(checked, fn_reset));
 
-    // ABI: pact_set_param(id, val)
     code.function(&emit_set_param(checked));
 
-    // ABI: pact_get_param(id) -> f64
     code.function(&emit_get_param(checked));
 
-    // ABI: pact_set_transport(info_ptr, info_len)
     code.function(&emit_set_transport(checked));
 
-    // ABI: pact_process(in_ptr, out_ptr, frames, ev_ptr, ev_count) -> 0
     code.function(&emit_process(
         &ctx,
         fn_set_param,
@@ -470,18 +447,14 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         fn_user_process,
     ));
 
-    // ABI: pact_set_render_mode(mode) -> 0
     code.function(&emit_set_render_mode());
 
-    // ABI: pact_set_track_info(info_ptr, info_len)
     code.function(&emit_set_track_info(fn_track_changed));
 
-    // ABI: pact_read_telemetry(id, out_ptr, cap) -> count
     if fn_read_telemetry.is_some() {
         code.function(&emit_read_telemetry(checked));
     }
 
-    // ABI: pact_invoke_tool(...)
     if fn_invoke_tool.is_some() {
         code.function(&emit_invoke_tool(
             checked,
@@ -490,7 +463,6 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         ));
     }
 
-    // Assemble final Wasm module
     let mut module = Module::new();
     module.section(&types.types);
     if !checked.used.math_imports.is_empty() {
@@ -830,7 +802,6 @@ impl<'a> FnBuilder<'a> {
             return;
         }
 
-        // Voice scalar field
         if let Some(vptr) = self.voice_ptr {
             if let Some(&idx) = self.ctx.checked.voice_by_name.get(name) {
                 let f = &self.ctx.checked.voice_fields[idx];
@@ -862,7 +833,6 @@ impl<'a> FnBuilder<'a> {
             }
         }
 
-        // State scalar field
         if let Some(&idx) = self.ctx.checked.state_by_name.get(name) {
             let f = &self.ctx.checked.state_fields[idx];
             let ty = field_scalar_ty(&f.decl.ty);
@@ -892,7 +862,6 @@ impl<'a> FnBuilder<'a> {
             return;
         }
 
-        // Parameter mutation (inside tool blocks) — auto-clamped to [min, max]
         if let Some(&idx) = self.ctx.checked.param_by_name.get(name) {
             let p = &self.ctx.checked.params[idx];
             let ty = param_value_type(p.decl.kind);
@@ -911,7 +880,6 @@ impl<'a> FnBuilder<'a> {
                     }
                 }
             }
-            // Promote to f64, clamp to [min, max], store.
             match ty {
                 ValueType::F32 => self.ins(&I::F64PromoteF32),
                 ValueType::I32 | ValueType::Bool => self.ins(&I::F64ConvertI32S),
@@ -925,14 +893,11 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
-    /// Push the `f32` at a header offset.
     fn emit_header_f32(&mut self, offset: u32) {
         self.ins(&I::I32Const(offset as i32));
         self.ins(&I::F32Load(mem(0, 2)));
     }
 
-    /// Push `1.0` when any `bits` of the `u32` at a header offset are set,
-    /// else `0.0`.
     fn emit_flag(&mut self, offset: u32, bits: u32) {
         self.ins(&I::I32Const(offset as i32));
         self.ins(&I::I32Load(mem(0, 2)));
@@ -943,7 +908,6 @@ impl<'a> FnBuilder<'a> {
         self.ins(&I::F32ConvertI32U);
     }
 
-    /// Push `1.0` on a track of this kind, else `0.0`.
     fn emit_kind(&mut self, kind: TrackKind) {
         self.ins(&I::I32Const(header::TRACK_KIND as i32));
         self.ins(&I::I32Load(mem(0, 2)));
@@ -995,7 +959,6 @@ impl<'a> FnBuilder<'a> {
         let idx_l = self.alloc(ValType::I32);
         self.emit_expr(index, Some(&ValueType::I32));
         self.ins(&I::LocalTee(idx_l));
-        // Clamp index into 0..=(len - 1) so array access can NEVER trap OOB!
         self.ins(&I::I32Const(0));
         self.ins(&I::I32LtS);
         self.ins(&I::If(BlockType::Empty));
@@ -1179,13 +1142,11 @@ impl<'a> FnBuilder<'a> {
                 ValueType::F32
             }
             ExprKind::Field { target, field } => {
-                // `note.<field>` — evaluate target (pushes voice_ptr i32)
                 let vptr = self.alloc(ValType::I32);
                 self.emit_expr(target, Some(&ValueType::Note));
                 self.ins(&I::LocalSet(vptr));
                 match field.as_str() {
                     "hz" => {
-                        // base_hz * exp2(pitch_bend_st / 12.0)
                         self.ins(&I::LocalGet(vptr));
                         self.ins(&I::F32Load(mem(voice_hdr::BASE_HZ as u64, 2)));
                         let bend = self.alloc(ValType::F32);
@@ -1277,7 +1238,6 @@ impl<'a> FnBuilder<'a> {
                     self.ins(&I::End);
                     return ValueType::Bool;
                 }
-                // Check if left is Int literal promoted to F32 by right
                 let promote_left = matches!(left.kind, ExprKind::Int(_)) && self.is_f32_expr(right);
                 let lty = self.emit_expr(
                     left,
@@ -1307,7 +1267,6 @@ impl<'a> FnBuilder<'a> {
                             ValueType::F32
                         }
                         BinOp::Rem => {
-                            // a - floor(a / b) * b
                             let b = self.alloc(ValType::F32);
                             let a = self.alloc(ValType::F32);
                             self.ins(&I::LocalSet(b));
@@ -1594,7 +1553,6 @@ impl<'a> FnBuilder<'a> {
                 return ValueType::F32;
             }
             "db_to_lin" => {
-                // 10^(db/20) = 2^(db * log2(10)/20)
                 self.emit_expr(&args[0], Some(&ValueType::F32));
                 self.ins(&f32c(0.166_096_4));
                 self.ins(&I::F32Mul);
@@ -1630,7 +1588,6 @@ impl<'a> FnBuilder<'a> {
                 return ValueType::F32;
             }
             "tri" | "tri_blep" => {
-                // 1.0 - 4.0 * abs(wrap(phase + 0.25) - 0.5)
                 let p = self.alloc(ValType::F32);
                 self.emit_expr(&args[0], Some(&ValueType::F32));
                 self.ins(&f32c(0.25));
@@ -1651,7 +1608,6 @@ impl<'a> FnBuilder<'a> {
                 return ValueType::F32;
             }
             "saw_blep" => {
-                // 2*phase - 1 - polyblep(phase, dt)
                 let p = self.alloc(ValType::F32);
                 let dt = self.alloc(ValType::F32);
                 self.emit_expr(&args[0], Some(&ValueType::F32));
@@ -1689,7 +1645,6 @@ impl<'a> FnBuilder<'a> {
                 }
                 self.ins(&I::LocalSet(pw));
 
-                // raw = (p < pw) ? 1.0 : -1.0
                 self.ins(&I::LocalGet(p));
                 self.ins(&I::LocalGet(pw));
                 self.ins(&I::F32Lt);
@@ -1698,12 +1653,10 @@ impl<'a> FnBuilder<'a> {
                 self.ins(&I::Else);
                 self.ins(&f32c(-1.0));
                 self.ins(&I::End);
-                // + polyblep(p, dt)
                 self.ins(&I::LocalGet(p));
                 self.ins(&I::LocalGet(dt));
                 self.ins(&I::Call(self.ctx.std.polyblep.unwrap()));
                 self.ins(&I::F32Add);
-                // - polyblep(wrap(p + 1.0 - pw), dt)
                 self.ins(&I::LocalGet(p));
                 self.ins(&f32c(1.0));
                 self.ins(&I::F32Add);
@@ -1722,8 +1675,6 @@ impl<'a> FnBuilder<'a> {
                 self.ins(&I::Call(self.ctx.std.noise.unwrap()));
                 return ValueType::F32;
             }
-            // The position in a cycle of `period` quarter notes, in f64 from
-            // this frame's beat: x - floor(x) with x = beat / period.
             "beat_phase" => {
                 let x = self.alloc(ValType::F64);
                 self.ins(&I::I32Const(header::BEAT_F64 as i32));
@@ -1736,7 +1687,6 @@ impl<'a> FnBuilder<'a> {
                 self.ins(&I::F64Floor);
                 self.ins(&I::F64Sub);
                 self.ins(&I::F32DemoteF64);
-                // Rounding to f32 never reaches the next cycle.
                 self.ins(&f32c(f32::from_bits(0x3F7F_FFFF)));
                 self.ins(&I::F32Min);
                 return ValueType::F32;
@@ -1744,7 +1694,6 @@ impl<'a> FnBuilder<'a> {
             _ => {}
         }
 
-        // User helper function
         let fn_idx = self.ctx.checked.fn_by_name[callee];
         let decl = &self.ctx.checked.program.functions[fn_idx];
         for (a, p) in args.iter().zip(&decl.params) {
@@ -1789,7 +1738,7 @@ impl<'a> FnBuilder<'a> {
                 for a in args {
                     self.emit_expr(a, Some(&ValueType::F32));
                 }
-                self.ins(&f32c(0.0)); // db unused
+                self.ins(&f32c(0.0));
                 self.ins(&I::I32Const(mode));
                 self.ins(&I::Call(self.ctx.std.biquad.unwrap()));
                 ValueType::F32
@@ -1988,7 +1937,6 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
     let checked = ctx.checked;
     let mut b = FnBuilder::new(ctx, 0, None, None);
 
-    // Zero all dynamic state & voice memory `[state_base..dynamic_end]`
     let clear_len = checked.dynamic_end.saturating_sub(checked.state_base);
     if clear_len > 0 {
         b.ins(&I::I32Const(checked.state_base as i32));
@@ -1997,7 +1945,6 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
         b.ins(&I::MemoryFill(0));
     }
 
-    // Zero telemetry slots
     let telem_len = checked.state_base.saturating_sub(checked.telemetry_base);
     if telem_len > 0 {
         b.ins(&I::I32Const(checked.telemetry_base as i32));
@@ -2006,7 +1953,6 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
         b.ins(&I::MemoryFill(0));
     }
 
-    // Seed deterministic RNG and reset pitch bend & voice birth counter
     b.ins(&I::I32Const(header::RNG_STATE as i32));
     b.ins(&I::I32Const(0x1234_5678));
     b.ins(&I::I32Store(mem(0, 2)));
@@ -2017,7 +1963,6 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
     b.ins(&I::I32Const(0));
     b.ins(&I::I32Store(mem(0, 2)));
 
-    // Initialize Delay / Allpass capacities and state field initializers
     for f in &checked.state_fields {
         match &f.decl.ty {
             FieldType::Dsp(DspType::Delay(cap) | DspType::Allpass(cap)) => {
@@ -2040,8 +1985,6 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
         }
     }
 
-    // State a plugin sets from its track comes back after a reset, once the
-    // host has told it the track.
     if let Some(id) = fn_track_changed {
         b.ins(&I::I32Const(header::TRACK_GIVEN as i32));
         b.ins(&I::I32Load(mem(0, 2)));
@@ -2054,37 +1997,36 @@ fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
 }
 
 fn emit_init(checked: &CheckedProgram, fn_reset: u32) -> Function {
-    // params: 0=rate (f64), 1=max_block (i32), 2=in_ch (i32), 3=out_ch (i32)
+    let (rate, max_block, in_ch, out_ch) = (0, 1, 2, 3);
     let mut f = Function::new([]);
     f.instruction(&I::I32Const(header::SAMPLE_RATE_F64 as i32));
-    f.instruction(&I::LocalGet(0));
+    f.instruction(&I::LocalGet(rate));
     f.instruction(&I::F64Store(mem(0, 3)));
 
     f.instruction(&I::I32Const(header::SAMPLE_RATE_F32 as i32));
-    f.instruction(&I::LocalGet(0));
+    f.instruction(&I::LocalGet(rate));
     f.instruction(&I::F32DemoteF64);
     f.instruction(&I::F32Store(mem(0, 2)));
 
     f.instruction(&I::I32Const(header::INV_SAMPLE_RATE_F32 as i32));
     f.instruction(&f32c(1.0));
-    f.instruction(&I::LocalGet(0));
+    f.instruction(&I::LocalGet(rate));
     f.instruction(&I::F32DemoteF64);
     f.instruction(&I::F32Div);
     f.instruction(&I::F32Store(mem(0, 2)));
 
     f.instruction(&I::I32Const(header::MAX_BLOCK as i32));
-    f.instruction(&I::LocalGet(1));
+    f.instruction(&I::LocalGet(max_block));
     f.instruction(&I::I32Store(mem(0, 2)));
 
     f.instruction(&I::I32Const(header::IN_CHANNELS as i32));
-    f.instruction(&I::LocalGet(2));
+    f.instruction(&I::LocalGet(in_ch));
     f.instruction(&I::I32Store(mem(0, 2)));
 
     f.instruction(&I::I32Const(header::OUT_CHANNELS as i32));
-    f.instruction(&I::LocalGet(3));
+    f.instruction(&I::LocalGet(out_ch));
     f.instruction(&I::I32Store(mem(0, 2)));
 
-    // Until the host says otherwise: 120 BPM in 4/4.
     f.instruction(&I::I32Const(header::TEMPO as i32));
     f.instruction(&f32c(120.0));
     f.instruction(&I::F32Store(mem(0, 2)));
@@ -2110,15 +2052,15 @@ fn emit_init(checked: &CheckedProgram, fn_reset: u32) -> Function {
 }
 
 fn emit_set_param(checked: &CheckedProgram) -> Function {
-    // params: 0=id (i32), 1=val (f64)
+    let (id, value) = (0, 1);
     let mut f = Function::new([]);
     for p in &checked.params {
-        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(id));
         f.instruction(&I::I32Const(p.id as i32));
         f.instruction(&I::I32Eq);
         f.instruction(&I::If(BlockType::Empty));
         f.instruction(&I::I32Const(p.offset as i32));
-        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::LocalGet(value));
         f.instruction(&f64c(p.decl.min));
         f.instruction(&I::F64Max);
         f.instruction(&f64c(p.decl.max));
@@ -2132,10 +2074,10 @@ fn emit_set_param(checked: &CheckedProgram) -> Function {
 }
 
 fn emit_get_param(checked: &CheckedProgram) -> Function {
-    // params: 0=id (i32) -> f64
+    let id = 0;
     let mut f = Function::new([]);
     for p in &checked.params {
-        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(id));
         f.instruction(&I::I32Const(p.id as i32));
         f.instruction(&I::I32Eq);
         f.instruction(&I::If(BlockType::Empty));
@@ -2189,7 +2131,6 @@ fn frame_values(frame: u32, pos: u32, x: u32, beats: bool, seconds: bool) -> Vec
             I::F32DemoteF64,
             I::F32Store(mem(0, 2)),
         ]);
-        // The bars crossed since the block's bar started.
         out.extend(has(transport_flags::HAS_BAR_POSITION));
         out.push(I::If(BlockType::Empty));
         out.push(I::LocalGet(x));
@@ -2253,9 +2194,6 @@ fn frame_values(frame: u32, pos: u32, x: u32, beats: bool, seconds: bool) -> Vec
 /// with the defaults of a value the host doesn't give, and work out the
 /// block's first frame.
 fn emit_set_transport(checked: &CheckedProgram) -> Function {
-    // params: 0=ptr, 1=len
-    // locals: 2=flags (i32), 3=pos (i64), 4=x (f64), 5=tempo (f64), 6=frame (i32),
-    //         7=num (i32), 8=den (i32)
     let mut f = Function::new([
         (1, ValType::I32),
         (1, ValType::I64),
@@ -2263,7 +2201,8 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         (1, ValType::F64),
         (3, ValType::I32),
     ]);
-    let (ptr, flags, tempo, num, den) = (0, 2, 5, 7, 8);
+    let (ptr, len) = (0, 1);
+    let (flags, pos, x, tempo, frame, num, den) = (2, 3, 4, 5, 6, 7, 8);
     let mut ins = |i: &I<'_>| {
         f.instruction(i);
     };
@@ -2294,9 +2233,8 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
     let set_f64 = |addr: u32, v: f64| [I::I32Const(addr as i32), f64c(v), I::F64Store(mem(0, 3))];
     let set_f32 = |addr: u32, v: f32| [I::I32Const(addr as i32), f32c(v), I::F32Store(mem(0, 2))];
 
-    // A shorter record is not this ABI's.
     for i in [
-        I::LocalGet(1),
+        I::LocalGet(len),
         I::I32Const(TRANSPORT_SIZE as i32),
         I::I32LtU,
         I::If(BlockType::Empty),
@@ -2308,7 +2246,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         I::I32Const(header::TRANSPORT_FLAGS as i32),
         I::LocalGet(flags),
         I::I32Store(mem(0, 2)),
-        // The render mode follows `IS_OFFLINE`.
         I::I32Const(header::RENDER_MODE as i32),
         I::LocalGet(flags),
         I::I32Const(9),
@@ -2322,7 +2259,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
     for i in store_i64(header::SAMPLE_POS, 16) {
         ins(&i);
     }
-    // The tempo, 120 BPM without one.
     for i in has(transport_flags::HAS_TEMPO) {
         ins(&i);
     }
@@ -2341,8 +2277,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
     ] {
         ins(&i);
     }
-    // The beat timeline and its tempo anchor. Without a tempo the beat
-    // holds still at `ppq_pos`; without a timeline it is 0.
     for i in has(transport_flags::HAS_BEATS_TIMELINE) {
         ins(&i);
     }
@@ -2385,7 +2319,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         ins(&i);
     }
     ins(&I::End);
-    // The time signature, 4/4 without a valid one, and the bar's length.
     for i in [
         I::LocalGet(ptr),
         I::I32Load(mem(4, 2)),
@@ -2438,7 +2371,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         ins(&i);
     }
     ins(&I::End);
-    // The bar at the block's first frame.
     for i in has(transport_flags::HAS_BAR_POSITION) {
         ins(&i);
     }
@@ -2465,7 +2397,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
     ] {
         ins(&i);
     }
-    // The seconds timeline's offset from samples.
     for i in has(transport_flags::HAS_SECONDS_TIMELINE) {
         ins(&i);
     }
@@ -2489,7 +2420,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         ins(&i);
     }
     ins(&I::End);
-    // The loop range in quarter notes.
     for i in [
         I::LocalGet(flags),
         I::I32Const((transport_flags::IS_LOOP_ACTIVE | transport_flags::HAS_BEATS_TIMELINE) as i32),
@@ -2518,13 +2448,12 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
         ins(&i);
     }
     ins(&I::End);
-    // The values at the block's first frame, for code outside the block.
     ins(&I::I32Const(0));
-    ins(&I::LocalSet(6));
+    ins(&I::LocalSet(frame));
     for i in frame_values(
-        6,
-        3,
-        4,
+        frame,
+        pos,
+        x,
         checked.used.frame_beats,
         checked.used.frame_seconds,
     ) {
@@ -2534,7 +2463,6 @@ fn emit_set_transport(checked: &CheckedProgram) -> Function {
     f
 }
 
-/// `pact_set_render_mode(mode) -> i32`.
 fn emit_set_render_mode() -> Function {
     let mut f = Function::new([]);
     for i in [
@@ -2559,12 +2487,13 @@ fn emit_set_render_mode() -> Function {
 /// `pact_set_track_info(info_ptr, info_len)`: copy the record into the
 /// header, then run `track_changed()` if the plugin has one.
 fn emit_set_track_info(fn_track_changed: Option<u32>) -> Function {
-    // params: 0=ptr, 1=len; local 2=flags
+    let (ptr, len) = (0, 1);
+    let flags = 2;
     let mut f = Function::new([(1, ValType::I32)]);
     let colour = |addr: u32, offset: u64| {
         [
             I::I32Const(addr as i32),
-            I::LocalGet(0),
+            I::LocalGet(ptr),
             I::I32Load8U(mem(offset, 0)),
             I::F32ConvertI32U,
             f32c(255.0),
@@ -2574,26 +2503,26 @@ fn emit_set_track_info(fn_track_changed: Option<u32>) -> Function {
     };
     let zero = |addr: u32| [I::I32Const(addr as i32), f32c(0.0), I::F32Store(mem(0, 2))];
     let mut body = vec![
-        I::LocalGet(1),
+        I::LocalGet(len),
         I::I32Const(TRACK_INFO_SIZE as i32),
         I::I32LtU,
         I::If(BlockType::Empty),
         I::Return,
         I::End,
-        I::LocalGet(0),
+        I::LocalGet(ptr),
         I::I32Load(mem(0, 2)),
-        I::LocalSet(2),
+        I::LocalSet(flags),
         I::I32Const(header::TRACK_FLAGS as i32),
-        I::LocalGet(2),
+        I::LocalGet(flags),
         I::I32Store(mem(0, 2)),
         I::I32Const(header::TRACK_GIVEN as i32),
         I::I32Const(1),
         I::I32Store(mem(0, 2)),
         I::I32Const(header::TRACK_KIND as i32),
-        I::LocalGet(0),
+        I::LocalGet(ptr),
         I::I32Load(mem(4, 2)),
         I::I32Store(mem(0, 2)),
-        I::LocalGet(2),
+        I::LocalGet(flags),
         I::I32Const(track_flags::HAS_COLOR as i32),
         I::I32And,
         I::If(BlockType::Empty),
@@ -2608,11 +2537,11 @@ fn emit_set_track_info(fn_track_changed: Option<u32>) -> Function {
     body.extend([
         I::End,
         I::I32Const(header::TRACK_CHANNELS as i32),
-        I::LocalGet(2),
+        I::LocalGet(flags),
         I::I32Const(track_flags::HAS_CHANNELS as i32),
         I::I32And,
         I::If(BlockType::Result(ValType::F32)),
-        I::LocalGet(0),
+        I::LocalGet(ptr),
         I::I32Load(mem(16, 2)),
         I::F32ConvertI32U,
         I::Else,
@@ -2631,29 +2560,29 @@ fn emit_set_track_info(fn_track_changed: Option<u32>) -> Function {
 }
 
 fn emit_read_telemetry(checked: &CheckedProgram) -> Function {
-    // params: 0=id (i32), 1=out_ptr (i32), 2=cap (i32) -> i32
-    let mut f = Function::new([(1, ValType::I32)]); // local 3 = n
+    let (id, out_ptr, cap) = (0, 1, 2);
+    let count = 3;
+    let mut f = Function::new([(1, ValType::I32)]);
     for t in &checked.telemetry {
-        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(id));
         f.instruction(&I::I32Const(t.id as i32));
         f.instruction(&I::I32Eq);
         f.instruction(&I::If(BlockType::Empty));
-        // n = min(t.len, cap)
         f.instruction(&I::I32Const(t.decl.len as i32));
-        f.instruction(&I::LocalGet(2));
+        f.instruction(&I::LocalGet(cap));
         f.instruction(&I::I32LtU);
         f.instruction(&I::If(BlockType::Result(ValType::I32)));
         f.instruction(&I::I32Const(t.decl.len as i32));
         f.instruction(&I::Else);
-        f.instruction(&I::LocalGet(2));
+        f.instruction(&I::LocalGet(cap));
         f.instruction(&I::End);
-        f.instruction(&I::LocalTee(3));
+        f.instruction(&I::LocalTee(count));
         f.instruction(&I::I32Const(0));
         f.instruction(&I::I32GtU);
         f.instruction(&I::If(BlockType::Empty));
-        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::LocalGet(out_ptr));
         f.instruction(&I::I32Const(t.offset as i32));
-        f.instruction(&I::LocalGet(3));
+        f.instruction(&I::LocalGet(count));
         f.instruction(&I::I32Const(4));
         f.instruction(&I::I32Mul);
         f.instruction(&I::MemoryCopy {
@@ -2661,7 +2590,7 @@ fn emit_read_telemetry(checked: &CheckedProgram) -> Function {
             dst_mem: 0,
         });
         f.instruction(&I::End);
-        f.instruction(&I::LocalGet(3));
+        f.instruction(&I::LocalGet(count));
         f.instruction(&I::Return);
         f.instruction(&I::End);
     }
@@ -2675,30 +2604,28 @@ fn emit_invoke_tool(
     fn_bytes_eq: u32,
     fn_tool_bodies: &[u32],
 ) -> Function {
-    // params: 0=name_ptr, 1=name_len, 2=args_ptr, 3=args_len, 4=out_ptr, 5=out_cap
+    let (name_ptr, name_len, args_ptr, args_len, out_ptr, out_cap) = (0, 1, 2, 3, 4, 5);
     let mut f = Function::new([]);
     for (t, &body_fn) in checked.tools.iter().zip(fn_tool_bodies) {
         let nlen = t.decl.name.len() as i32;
         let rlen = t.reply_bytes.len() as i32;
-        // Match name_len == nlen && bytes_eq(name_ptr, t.name_offset, nlen)
-        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::LocalGet(name_len));
         f.instruction(&I::I32Const(nlen));
         f.instruction(&I::I32Eq);
         f.instruction(&I::If(BlockType::Empty));
-        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(name_ptr));
         f.instruction(&I::I32Const(t.name_offset as i32));
         f.instruction(&I::I32Const(nlen));
         f.instruction(&I::Call(fn_bytes_eq));
         f.instruction(&I::If(BlockType::Empty));
-        // Execute tool ONLY when host passes buffer large enough for reply (2nd pass of probe).
-        f.instruction(&I::LocalGet(5));
+        f.instruction(&I::LocalGet(out_cap));
         f.instruction(&I::I32Const(rlen));
         f.instruction(&I::I32GeU);
         f.instruction(&I::If(BlockType::Empty));
-        f.instruction(&I::LocalGet(2));
-        f.instruction(&I::LocalGet(3));
+        f.instruction(&I::LocalGet(args_ptr));
+        f.instruction(&I::LocalGet(args_len));
         f.instruction(&I::Call(body_fn));
-        f.instruction(&I::LocalGet(4));
+        f.instruction(&I::LocalGet(out_ptr));
         f.instruction(&I::I32Const(t.reply_offset as i32));
         f.instruction(&I::I32Const(rlen));
         f.instruction(&I::MemoryCopy {
@@ -2724,10 +2651,9 @@ fn emit_process(
     fn_user_process: Option<u32>,
 ) -> Function {
     let checked = ctx.checked;
-    // params: 0=in_ptr, 1=out_ptr, 2=frames, 3=ev_ptr, 4=ev_count
+    let (in_ptr, out_ptr, frames, ev_ptr, ev_count) = (0, 1, 2, 3, 4);
     let mut b = FnBuilder::new(ctx, 5, None, None);
 
-    // Zero all `Meter` telemetry slots at the start of every block.
     for t in &checked.telemetry {
         if t.decl.kind == TelemetryKind::Meter {
             b.ins(&I::I32Const(t.offset as i32));
@@ -2744,7 +2670,6 @@ fn emit_process(
     let sig_l = b.alloc(ValType::F32);
     let sig_r = b.alloc(ValType::F32);
 
-    // Voice-management scratch locals (only allocated if instrument has voice block)
     let has_voice = fn_voice_render.is_some();
     let v_idx = b.alloc(ValType::I32);
     let v_ptr = b.alloc(ValType::I32);
@@ -2757,16 +2682,13 @@ fn emit_process(
 
     let has_in = checked.manifest.total_input_channels() >= 2;
 
-    // Frame loop: for i in 0..frames
     b.ins(&I::Block(BlockType::Empty));
     b.ins(&I::Loop(BlockType::Empty));
     b.ins(&I::LocalGet(i_l));
-    b.ins(&I::LocalGet(2));
+    b.ins(&I::LocalGet(frames));
     b.ins(&I::I32GeU);
     b.ins(&I::BrIf(1));
 
-    // ---- This frame's position, for `beat`, `bar`, `bar_start`, `seconds`,
-    // before its events so that `on_note` hears it too ----
     let (beats, seconds) = (checked.used.frame_beats, checked.used.frame_seconds);
     if beats || seconds {
         let pos = b.alloc(ValType::I64);
@@ -2776,15 +2698,13 @@ fn emit_process(
         }
     }
 
-    // ---- Sample-accurate event dispatch for all events with ev.frame <= i ----
     b.ins(&I::Block(BlockType::Empty));
     b.ins(&I::Loop(BlockType::Empty));
     b.ins(&I::LocalGet(ev_idx));
-    b.ins(&I::LocalGet(4));
+    b.ins(&I::LocalGet(ev_count));
     b.ins(&I::I32GeU);
     b.ins(&I::BrIf(1));
-    // ev_addr = ev_ptr + ev_idx * 24
-    b.ins(&I::LocalGet(3));
+    b.ins(&I::LocalGet(ev_ptr));
     b.ins(&I::LocalGet(ev_idx));
     b.ins(&I::I32Const(24));
     b.ins(&I::I32Mul);
@@ -2795,12 +2715,10 @@ fn emit_process(
     b.ins(&I::I32GtU);
     b.ins(&I::BrIf(1));
 
-    // ev_kind = ev[4..8]
     b.ins(&I::LocalGet(ev_addr));
     b.ins(&I::I32Load(mem(4, 2)));
     b.ins(&I::LocalSet(ev_kind));
 
-    // EventKind::ParamChange (4)
     b.ins(&I::LocalGet(ev_kind));
     b.ins(&I::I32Const(4));
     b.ins(&I::I32Eq);
@@ -2815,12 +2733,10 @@ fn emit_process(
     if has_voice {
         let exp2_fn = ctx.math[math_imports::EXP2_F32];
 
-        // EventKind::NoteOn (1): allocate free voice or steal oldest releasing/active voice
         b.ins(&I::LocalGet(ev_kind));
         b.ins(&I::I32Const(1));
         b.ins(&I::I32Eq);
         b.ins(&I::If(BlockType::Empty));
-        // ev_key = ev.a & 0xFF, ev_nid = ev.b
         b.ins(&I::LocalGet(ev_addr));
         b.ins(&I::I32Load(mem(8, 2)));
         b.ins(&I::I32Const(0xFF));
@@ -2830,13 +2746,9 @@ fn emit_process(
         b.ins(&I::I32Load(mem(12, 2)));
         b.ins(&I::LocalSet(ev_nid));
 
-        // Find best voice slot:
-        // inactive -> score 0 (pick immediately!)
-        // releasing (gate==0) -> score = birth_seq (low)
-        // held (gate==1) -> score = birth_seq | 0x8000_0000 (high)
         b.ins(&I::I32Const(0));
         b.ins(&I::LocalSet(best_v));
-        b.ins(&I::I32Const(-1)); // 0xFFFF_FFFF unsigned max
+        b.ins(&I::I32Const(-1));
         b.ins(&I::LocalSet(best_score));
         b.ins(&I::I32Const(0));
         b.ins(&I::LocalSet(v_idx));
@@ -2857,19 +2769,17 @@ fn emit_process(
         b.ins(&I::I32Load(mem(voice_hdr::ACTIVE as u64, 2)));
         b.ins(&I::I32Eqz);
         b.ins(&I::If(BlockType::Empty));
-        // Found a free voice!
         b.ins(&I::LocalGet(v_idx));
         b.ins(&I::LocalSet(best_v));
         b.ins(&I::Br(2));
         b.ins(&I::End);
 
-        // Compute score = birth_seq | (gate ? 0x80000000 : 0)
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::I32Load(mem(voice_hdr::BIRTH_SEQ as u64, 2)));
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::I32Load(mem(voice_hdr::GATE as u64, 2)));
         b.ins(&I::If(BlockType::Result(ValType::I32)));
-        b.ins(&I::I32Const(i32::MIN)); // 0x8000_0000
+        b.ins(&I::I32Const(i32::MIN));
         b.ins(&I::Else);
         b.ins(&I::I32Const(0));
         b.ins(&I::End);
@@ -2892,7 +2802,6 @@ fn emit_process(
         b.ins(&I::End);
         b.ins(&I::End);
 
-        // Initialize chosen voice at v_ptr = voices_base + best_v * voice_stride
         b.ins(&I::I32Const(checked.voices_base as i32));
         b.ins(&I::LocalGet(best_v));
         b.ins(&I::I32Const(checked.voice_stride as i32));
@@ -2903,7 +2812,6 @@ fn emit_process(
         b.ins(&I::I32Const(checked.voice_stride as i32));
         b.ins(&I::MemoryFill(0));
 
-        // Increment global birth counter (masked to 31 bits so high bit stays free for gate flag)
         b.ins(&I::I32Const(header::BIRTH_COUNTER as i32));
         b.ins(&I::I32Const(header::BIRTH_COUNTER as i32));
         b.ins(&I::I32Load(mem(0, 2)));
@@ -2914,7 +2822,6 @@ fn emit_process(
         b.ins(&I::LocalTee(cur_score));
         b.ins(&I::I32Store(mem(0, 2)));
 
-        // Store voice header fields
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::I32Const(1));
         b.ins(&I::I32Store(mem(voice_hdr::ACTIVE as u64, 2)));
@@ -2928,7 +2835,6 @@ fn emit_process(
         b.ins(&I::LocalGet(ev_nid));
         b.ins(&I::I32Store(mem(voice_hdr::NOTE_ID as u64, 2)));
 
-        // base_hz = 440.0 * exp2((key - 69) / 12)
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&f32c(440.0));
         b.ins(&I::LocalGet(ev_key));
@@ -2941,19 +2847,16 @@ fn emit_process(
         b.ins(&I::F32Mul);
         b.ins(&I::F32Store(mem(voice_hdr::BASE_HZ as u64, 2)));
 
-        // velocity
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::LocalGet(ev_addr));
         b.ins(&I::F64Load(mem(16, 3)));
         b.ins(&I::F32DemoteF64);
         b.ins(&I::F32Store(mem(voice_hdr::VELOCITY as u64, 2)));
 
-        // birth_seq
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::LocalGet(cur_score));
         b.ins(&I::I32Store(mem(voice_hdr::BIRTH_SEQ as u64, 2)));
 
-        // Init voice Delay/Allpass caps and field initializers
         b.voice_ptr = Some(v_ptr);
         for vf in &checked.voice_fields {
             match &vf.decl.ty {
@@ -2982,9 +2885,8 @@ fn emit_process(
             b.ins(&I::LocalGet(v_ptr));
             b.ins(&I::Call(on_note));
         }
-        b.ins(&I::End); // end NoteOn
+        b.ins(&I::End);
 
-        // EventKind::NoteOff (2) & NoteChoke (3)
         b.ins(&I::LocalGet(ev_kind));
         b.ins(&I::I32Const(2));
         b.ins(&I::I32Eq);
@@ -3020,7 +2922,6 @@ fn emit_process(
         b.ins(&I::I32Load(mem(voice_hdr::ACTIVE as u64, 2)));
         b.ins(&I::If(BlockType::Empty));
 
-        // Match by note_id (if >= 0) or by key (if note_id < 0)
         b.ins(&I::LocalGet(ev_nid));
         b.ins(&I::I32Const(0));
         b.ins(&I::I32GeS);
@@ -3040,7 +2941,6 @@ fn emit_process(
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::I32Const(0));
         b.ins(&I::I32Store(mem(voice_hdr::GATE as u64, 2)));
-        // NoteChoke (kind == 3) immediately silences the voice too
         b.ins(&I::LocalGet(ev_kind));
         b.ins(&I::I32Const(3));
         b.ins(&I::I32Eq);
@@ -3051,7 +2951,7 @@ fn emit_process(
         b.ins(&I::End);
         b.ins(&I::End);
 
-        b.ins(&I::End); // if active
+        b.ins(&I::End);
 
         b.ins(&I::LocalGet(v_idx));
         b.ins(&I::I32Const(1));
@@ -3060,9 +2960,8 @@ fn emit_process(
         b.ins(&I::Br(0));
         b.ins(&I::End);
         b.ins(&I::End);
-        b.ins(&I::End); // end NoteOff / NoteChoke
+        b.ins(&I::End);
 
-        // EventKind::PitchBend (6): value in -1..1 -> ±2.0 semitones
         b.ins(&I::LocalGet(ev_kind));
         b.ins(&I::I32Const(6));
         b.ins(&I::I32Eq);
@@ -3077,7 +2976,6 @@ fn emit_process(
         b.ins(&I::End);
     }
 
-    // ev_idx += 1
     b.ins(&I::LocalGet(ev_idx));
     b.ins(&I::I32Const(1));
     b.ins(&I::I32Add);
@@ -3086,9 +2984,8 @@ fn emit_process(
     b.ins(&I::End);
     b.ins(&I::End);
 
-    // ---- Read inputs (if effect / 2-in) or start from silence ----
     if has_in {
-        b.ins(&I::LocalGet(0));
+        b.ins(&I::LocalGet(in_ptr));
         b.ins(&I::LocalGet(i_l));
         b.ins(&I::I32Const(4));
         b.ins(&I::I32Mul);
@@ -3096,8 +2993,8 @@ fn emit_process(
         b.ins(&I::F32Load(mem(0, 2)));
         b.ins(&I::LocalSet(sig_l));
 
-        b.ins(&I::LocalGet(0));
-        b.ins(&I::LocalGet(2));
+        b.ins(&I::LocalGet(in_ptr));
+        b.ins(&I::LocalGet(frames));
         b.ins(&I::LocalGet(i_l));
         b.ins(&I::I32Add);
         b.ins(&I::I32Const(4));
@@ -3112,7 +3009,6 @@ fn emit_process(
         b.ins(&I::LocalSet(sig_r));
     }
 
-    // ---- Render and sum all active polyphonic voices ----
     if let Some(render_fn) = fn_voice_render {
         let vr_tmp = b.alloc(ValType::F32);
         let vl_tmp = b.alloc(ValType::F32);
@@ -3134,7 +3030,6 @@ fn emit_process(
         b.ins(&I::I32Load(mem(voice_hdr::ACTIVE as u64, 2)));
         b.ins(&I::If(BlockType::Empty));
 
-        // Call render(v_ptr) -> (vl, vr)
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::Call(render_fn));
         b.ins(&I::LocalSet(vr_tmp));
@@ -3148,7 +3043,6 @@ fn emit_process(
         b.ins(&I::F32Add);
         b.ins(&I::LocalSet(sig_r));
 
-        // age_sec += inv_sample_rate
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::F32Load(mem(voice_hdr::AGE_SEC as u64, 2)));
@@ -3157,7 +3051,6 @@ fn emit_process(
         b.ins(&I::F32Add);
         b.ins(&I::F32Store(mem(voice_hdr::AGE_SEC as u64, 2)));
 
-        // Auto-deactivate voice if gate == 0 and all ADSRs in this voice are idle
         b.ins(&I::LocalGet(v_ptr));
         b.ins(&I::I32Load(mem(voice_hdr::GATE as u64, 2)));
         b.ins(&I::I32Eqz);
@@ -3186,7 +3079,7 @@ fn emit_process(
         }
         b.ins(&I::End);
 
-        b.ins(&I::End); // if active
+        b.ins(&I::End);
 
         b.ins(&I::LocalGet(v_idx));
         b.ins(&I::I32Const(1));
@@ -3197,7 +3090,6 @@ fn emit_process(
         b.ins(&I::End);
     }
 
-    // ---- Optional stereo `process(l, r) -> (l, r)` ----
     if let Some(proc_fn) = fn_user_process {
         b.ins(&I::LocalGet(sig_l));
         b.ins(&I::LocalGet(sig_r));
@@ -3206,8 +3098,7 @@ fn emit_process(
         b.ins(&I::LocalSet(sig_l));
     }
 
-    // ---- Store tightly packed planar stereo outputs ----
-    b.ins(&I::LocalGet(1));
+    b.ins(&I::LocalGet(out_ptr));
     b.ins(&I::LocalGet(i_l));
     b.ins(&I::I32Const(4));
     b.ins(&I::I32Mul);
@@ -3215,8 +3106,8 @@ fn emit_process(
     b.ins(&I::LocalGet(sig_l));
     b.ins(&I::F32Store(mem(0, 2)));
 
-    b.ins(&I::LocalGet(1));
-    b.ins(&I::LocalGet(2));
+    b.ins(&I::LocalGet(out_ptr));
+    b.ins(&I::LocalGet(frames));
     b.ins(&I::LocalGet(i_l));
     b.ins(&I::I32Add);
     b.ins(&I::I32Const(4));
@@ -3225,7 +3116,6 @@ fn emit_process(
     b.ins(&I::LocalGet(sig_r));
     b.ins(&I::F32Store(mem(0, 2)));
 
-    // i += 1
     b.ins(&I::LocalGet(i_l));
     b.ins(&I::I32Const(1));
     b.ins(&I::I32Add);

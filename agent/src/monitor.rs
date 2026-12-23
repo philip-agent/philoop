@@ -1,8 +1,42 @@
-//! Manual transport for JSON and MCP. Playback, an active audition and
-//! the lifetime of released writes are independent. Only successful replies
-//! advance the client's cursor. All fallible work precedes delivery.
 use super::*;
 use std::collections::VecDeque;
+
+pub(crate) fn describe() -> Value {
+    json!({
+        "start_monitor": {
+            "summary": "Start a private Manual session with the current workspace token. Supply 1 to 65536 visits in playback order, each a section name or [start, stop) in frames. Optional repeat loops the route. Only pull advances audio.",
+            "example": {"op":"start_monitor","token":"T","visits":[[0,2400]],"repeat":true}
+        },
+        "audition": {
+            "summary": "Try temporary edits. Give each gesture a fresh ID and resend its complete edits on each update. Pull to compare, then cancel, commit or release that gesture. Use preview for structural changes.",
+            "example": {"op":"audition","token":"T","gesture":"trim-1","edits":[{"path":["tracks","backing","gain"],"value":0.6}]}
+        },
+        "pull": {
+            "summary": "Read 1 to 65536 frames as audio (stereo float pairs), heard and state. heard records the base token, verified_before_pull, gesture and pending operations. private marks draft or unconfirmed audio. state.applied and applied_at identify the applied revision and output frame.",
+            "example": {"op":"pull","token":"T","frames":2400}
+        },
+        "cancel": {
+            "summary": "Discard the active audition and leave earlier queued writes intact.",
+            "example": {"op":"cancel","token":"T","gesture":"trim-1"}
+        },
+        "commit": {
+            "summary": "Save the active audition and wait for writes. Returns a snapshot with monitor state, changed and edit_token (null if unchanged). On failure check monitor_status before retrying.",
+            "example": {"op":"commit","token":"T","gesture":"trim-1"}
+        },
+        "release": {
+            "summary": "Queue the active audition for saving. Returns operation (null if unchanged) and state. Use a new gesture while writes are pending. Poll monitor_status until pending is zero.",
+            "example": {"op":"release","token":"T","gesture":"trim-1"}
+        },
+        "monitor_status": {
+            "summary": "Use the last monitor token. Read token and receipts on every response, under state for pull and release, under monitor for commit. Match operation IDs to saved tokens or rejected edits. On error or head_unverified, check outcomes, inspect the latest score and restart before continuing.",
+            "example": {"op":"monitor_status","token":"T"}
+        },
+        "stop_monitor": {
+            "summary": "Stop immediately and cancel the held audition. Poll monitor_status for outstanding writes even after stopping. A replacement monitor returns the old state in previous_monitor.",
+            "example": {"op":"stop_monitor","token":"T"}
+        }
+    })
+}
 
 pub(crate) struct Monitor {
     session: music::Session,
@@ -54,8 +88,6 @@ impl Monitor {
         state["pending"] = json!(self.pending.len());
         state["gesture"] = json!(self.gesture.as_ref().map(|g| &g.0));
         state["stopped"] = json!(self.stopped);
-        // The meters on the track headers and Mixer strips: each side's
-        // loudest sample since the last response, by track and Master.
         state["levels"] = json!(self.session.levels());
         if self.stopped {
             state["playing"] = json!(false);
@@ -104,8 +136,6 @@ impl Desk {
             let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
-            // Play starts at the first visit at once, like a DAW: effects
-            // start fresh and instruments strike the notes sounding there.
             let mut play = json!({"op":"play","epoch":state["epoch"]});
             session.prepare(128, music::Output::Manual, music::Registry::default())?;
             play["visits"] = cmd["visits"].clone();
@@ -144,8 +174,8 @@ impl Desk {
             "Use the token from the last monitor response"
         );
         if op == "stop_monitor" {
-            // Do not drop Session here. The writer may still be waiting on
-            // SQLite. Preserve its operation identities and recovery channel.
+            // SAFETY: Do not drop Session here. The writer may still be waiting on
+            //   SQLite. Preserve its operation identities and recovery channel.
             m.interrupt();
             return Ok(m.response());
         }
@@ -164,8 +194,6 @@ impl Desk {
         );
         let state = m.session.status();
         let version = &state["version"];
-        // Pin a manual request before producing samples or changing a
-        // gesture. No database access in Session::pull or the audio thread.
         let verified = m
             .session
             .monitor_head()

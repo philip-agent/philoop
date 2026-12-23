@@ -1,5 +1,3 @@
-//! An audio note travels with one request, never with the song. Philoop keeps
-//! it as mono 16-bit PCM at 48 kHz or less, as heard by the agent.
 use super::*;
 
 /// The longest note in seconds.
@@ -122,8 +120,8 @@ impl Folder {
         #[cfg(not(unix))]
         fs::create_dir(&path)?;
         let mut folder = Self { lock: None, path };
-        // Lock the file before it takes its name, so a start never finds
-        // the lock free while the folder is in use.
+        // SAFETY: Lock the file before it takes its name, so a start never finds
+        //   the lock free while the folder is in use.
         let next = folder.path.join("folder.next");
         let lock = fs::File::create_new(&next)?;
         lock.try_lock()?;
@@ -139,7 +137,6 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        // Release the lock first, as a crash would, then delete everything.
         drop(self.lock.take());
         let _ = fs::remove_dir_all(&self.path);
     }
@@ -159,7 +156,6 @@ pub fn reclaim(temp: &Path) {
             .iter()
             .any(|p| name.to_string_lossy().starts_with(p))
             && entry.file_type().is_ok_and(|t| t.is_dir());
-        // Only a stopped owner leaves the lock free.
         if ours && fs::File::open(path.join(LOCK)).is_ok_and(|f| f.try_lock().is_ok()) {
             let _ = fs::remove_dir_all(path);
         }
@@ -200,7 +196,6 @@ mod tests {
         let note = Note::read(&path)?;
         assert_eq!(note.rate, 48000);
         assert_eq!(note.samples, [pcm(0.375), -32768, 16384]);
-        // 96 kHz halves. Each output averages both channels of two frames.
         let fast = dir.path().join("fast.wav");
         write(
             &fast,
@@ -250,7 +245,6 @@ mod tests {
             .contains("2 minutes"));
         let single = dir.path().join("short.wav");
         write(&single, 96000, 1, &[0.5])?;
-        // Less than one output frame is an empty take, not an error.
         assert!(Note::read(&single)?.samples.is_empty());
         let mut note = Note {
             rate: 8000,

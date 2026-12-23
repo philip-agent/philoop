@@ -1,14 +1,11 @@
-//! Does the answer sit better one semitone higher? Compare both versions.
 use anyhow::{ensure, Context, Result};
-use philoop_music::{compare_phrases, project, save_workspace};
+use philoop_music::{compare_phrases, copy_workspace, project};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-/// A synthetic take at the song's 16 kHz: a fading square wave, `period`
-/// frames per cycle. Returns its pin.
 fn take(path: &Path, frames: u32, period: u32, level: f32) -> Result<String> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -25,17 +22,22 @@ fn take(path: &Path, frames: u32, period: u32, level: f32) -> Result<String> {
     philoop_engine::batch::sha(path)
 }
 
+fn render(song: &Path, snapshot: &Value, wav: &Path) -> Result<Vec<f32>> {
+    project(
+        song,
+        json!({"op":"render","expected":snapshot["token"],"out":wav}),
+    )?;
+    Ok(hound::WavReader::open(wav)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
 fn main() -> Result<()> {
-    let dir = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .context("supply a new output directory")?,
-    );
+    let mut args = std::env::args_os().skip(1);
+    let dir = PathBuf::from(args.next().context("supply a new output directory")?);
+    let base = args.next().map(PathBuf::from);
     fs::create_dir(&dir)?;
     let db = dir.join("song.phlp");
-    // Two Sampler tracks, Lead and Bass, each with a clip. Each plays its
-    // take as it is at C5, and a semitone higher a twelfth of an octave
-    // faster.
     let files = json!({
         "bell.wav":take(&dir.join("bell.wav"), 4000, 36, 0.3)?,
         "low.wav":take(&dir.join("low.wav"), 2000, 144, 0.25)?
@@ -67,6 +69,7 @@ fn main() -> Result<()> {
         &db,
         json!({"op":"create","rate":16000,"files":files,"score":score}),
     )?;
+    let initial = start["digest"].clone();
     let mut head = start;
     let mut phrases = vec![];
     let mut first = Vec::new();
@@ -80,20 +83,20 @@ fn main() -> Result<()> {
             )?;
         }
         let copy = dir.join(format!("{name}.phlp"));
-        let snap = save_workspace(&db, &copy, false, false)?;
+        let snap = copy_workspace(&db, &copy)?;
+        if let Some(base) = &base {
+            let prior = project(&base.join(format!("{name}.phlp")), json!({"op":"inspect"}))?;
+            ensure!(
+                prior["score"] == snap["score"] && prior["files"] == snap["files"],
+                "The {name} score or source samples differ between revisions"
+            );
+        }
         saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(
             &copy,
             json!({"op":"preview","expected":snap["token"],"region":"answer","targets":["score/mix","score/stem/lead","score/stem/bass"]}),
         )?;
-        let wav = dir.join(format!("{name}.wav"));
-        project(
-            &copy,
-            json!({"op":"render","expected":snap["token"],"out":wav}),
-        )?;
-        let raw = hound::WavReader::open(wav)?
-            .samples::<f32>()
-            .collect::<Result<Vec<_>, _>>()?;
+        let raw = render(&copy, &snap, &dir.join(format!("{name}.wav")))?;
         let a = preview["start"].as_u64().unwrap() as usize;
         let b = preview["stop"].as_u64().unwrap() as usize;
         let bounded: Vec<[f32; 2]> =
@@ -110,6 +113,14 @@ fn main() -> Result<()> {
         preview["name"] = json!(name);
         phrases.push(preview);
     }
+    let undo = project(
+        &db,
+        json!({"op":"undo","expected":head["token"],"actor":"arranger","checked":initial}),
+    )?;
+    ensure!(
+        undo["digest"] == initial && render(&db, &undo, &dir.join("undo.wav"))? == first,
+        "undo did not restore the original project and sound"
+    );
     let mix = compare_phrases(&phrases, None, true)?;
     let bass = compare_phrases(&phrases, Some("score/stem/bass"), false)?;
     ensure!(

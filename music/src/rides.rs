@@ -1,10 +1,6 @@
-//! Playback-only mixer overrides. A release stays audible until the
-//! authoring queue drains AND its last token reaches the follower.
-//! Neither layer changes the score used for CAS, history or inspection.
 use super::*;
 use std::collections::BTreeMap;
 
-/// The kind of row ("tracks", "dsp", "sends", or "fx_mix"), its ID and the knob.
 type Control = (String, String, String);
 #[derive(Default, Clone)]
 pub(crate) struct Rides {
@@ -42,8 +38,6 @@ fn valid_track_target(score: &Value, id: &str) -> bool {
     score["tracks"].get(id).is_some() || id == "backing"
 }
 
-/// A track's fader, pan or stereo separation, a send's level, an EQ
-/// control or an FX slot's mix.
 fn control(score: &Value, edit: &Value) -> Result<(Control, f64)> {
     let p = edit["path"].as_array().context("Expected a mixer path")?;
     let value = edit["value"]

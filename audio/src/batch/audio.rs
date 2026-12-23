@@ -176,8 +176,6 @@ pub(super) fn mix(n: &Value, span: Span, inputs: &BTreeMap<&str, Signal>) -> Res
         .max()
         .context("empty mix")?;
     let mut bus = vec![0.; width.checked_mul(frames).context("mix too large")?];
-    // A downstream host can enable serde_json/preserve_order. Accumulate
-    // by the same canonical port order used by the recipe and snapshot.
     let mut ports: Vec<_> = fields(&n["inputs"]).iter().collect();
     ports.sort_unstable_by_key(|(port, _)| *port);
     for (port, src) in ports {
@@ -285,7 +283,6 @@ impl Playback {
         self.clock.position((frame - self.start) as u64)
     }
 
-    // A plan only needs a conservative bound, including interpolation neighbours.
     fn bounds(&self, [a, b]: Span) -> Span {
         if a >= b {
             return [0, 0];
@@ -357,7 +354,7 @@ impl Wave {
         let mut result = Signal::new(self.channels, b - a)?;
         let (gain, curve) = gains(n, "gain", [a, b])?;
         let level = |i: usize| curve.as_ref().map_or(gain, |v| v[i]);
-        // Gain also applies to silence. Preserve signed zero in v1 hashes.
+        // EXTERNAL: Gain also applies to silence. Preserve signed zero in v1 hashes.
         if curve.is_some() || gain.is_sign_negative() {
             for i in 0..result.frames {
                 let silent = (0.0 * level(i)) as f32;
@@ -383,8 +380,6 @@ impl Wave {
                 }
             }
         } else {
-            // Read only interpolation neighbours. Split large strides to avoid
-            // decoding an entire file for a handful of distant frames.
             let playback = Playback::new(self, p, rate)?;
             let [first, end] = playback.active([a, b]);
             let mut pending = vec![(first, end)];
@@ -505,7 +500,6 @@ fn metadata_does_not_read_ahead_into_samples() -> Result<()> {
     write_wave(&path, 24000, &Signal::new(1, 100000)?)?;
     let wave = Wave::open(&path)?;
     assert_eq!(wave.info()["frames"], 100000);
-    // Inspect the OS cursor so even buffered I/O into the payload is detected.
     assert!(wave.at_data_start()?);
     Ok(())
 }

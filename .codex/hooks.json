@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "git -c \"alias.philoop-guard=!awk -f tools/guard.awk\" philoop-guard",
+            "command": "git -c \"alias.philoop-guard=!awk -f hooks/guard.awk\" philoop-guard",
             "timeout": 10
           }
         ]

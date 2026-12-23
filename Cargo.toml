@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "agent", "music", "audio", "oac/spec", "oac/ui", "pact/spec", "pact/host", "pact/lang"]
+members = ["app", "agent", "music", "audio", "oac/spec", "oac/ui", "pact/spec", "pact/host", "pact/lang", "checks"]
 resolver = "2"
 
 [workspace.package]

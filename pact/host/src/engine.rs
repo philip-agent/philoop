@@ -1,4 +1,3 @@
-//! Shared Cranelift JIT engine, compiled-module cache, and epoch watchdog.
 use crate::{instance::PactInstance, math, wt};
 use anyhow::{bail, ensure, Context, Result};
 use pact_spec::{
@@ -202,8 +201,6 @@ impl PactEngine {
             .decode_wasm()
             .map_err(|e| anyhow::anyhow!("invalid PACT bundle: {e}"))?;
         let core = self.compile(&wasm)?;
-        // The cache identifies the Wasm only. Each wrapper, even for a
-        // previously accepted core, must agree before any controls are used.
         check_contract(&bundle.manifest, crate::instance::descriptor(&core)?)?;
         Ok(core)
     }

@@ -1,5 +1,3 @@
-//! Pure-Rust CLAP 1.x host supporting instruments, effects, MIDI/notes,
-//! transport, formatted parameters, state persistence, presets, and GUI hooks.
 use super::{
     AudioPortInfo, GuiSize, NativeWindow, NotePortInfo, ParamInfo, PluginCapabilities,
     PluginCategory, PluginDescriptor, PluginEvent, PluginFormat, PluginInstance, PresetInfo,
@@ -506,7 +504,7 @@ struct Module {
 }
 
 // SAFETY: OS shared library handle and immutable `clap_plugin_entry` pointer
-// live until Drop, serialized by `MODULES`.
+//   live until Drop, serialized by `MODULES`.
 unsafe impl Send for Module {}
 unsafe impl Sync for Module {}
 
@@ -572,15 +570,14 @@ pub struct ClapPlugin {
     cookies: BTreeMap<u32, *mut c_void>,
     param_meta: BTreeMap<u32, clap_param_info>,
     prefers_midi_notes: bool,
-    // Keep drop order strictly after `destroy` in `Drop::drop`:
     _module: Arc<Module>,
     _host: Box<clap_host>,
     state: Arc<HostState>,
 }
 
 // SAFETY: `ClapPlugin` has exclusive ownership of its `clap_plugin`, pinned
-// `clap_host`, and `Arc<Module>`. Moving it between threads (e.g., UI -> audio
-// render thread) transfers exclusive access without aliasing.
+//   `clap_host`, and `Arc<Module>`. Moving it between threads (e.g., UI -> audio
+//   render thread) transfers exclusive access without aliasing.
 unsafe impl Send for ClapPlugin {}
 
 impl Drop for ClapPlugin {
@@ -1454,7 +1451,7 @@ impl PluginInstance for ClapPlugin {
             if let Some(bytes) = try_save(self.plugin)? {
                 return Ok(Some(bytes));
             }
-            // Some CLAP plugins only allow saving state while deactivated.
+            // EXTERNAL: Some CLAP plugins only allow saving state while deactivated.
             if self.active {
                 let (rate, block, mode) = (self.sample_rate, self.max_block, self.mode);
                 self.deactivate();
@@ -1493,7 +1490,6 @@ impl PluginInstance for ClapPlugin {
                     bail!("CLAP state rejected");
                 }
             }
-            // Ensure bytes variable is read.
             let _ = &mut bytes;
             self.poll_callbacks();
         }
@@ -1501,7 +1497,6 @@ impl PluginInstance for ClapPlugin {
     }
 
     fn list_presets(&mut self) -> Vec<PresetInfo> {
-        // CLAP preset discovery is factory-level; populated when present.
         self.descriptor.presets.clone()
     }
 
@@ -1691,8 +1686,6 @@ pub fn probe(path: &Path, index: u32) -> Result<PluginDescriptor> {
 mod transport_tests {
     use super::*;
 
-    /// A loop, a recording and the playhead reach a CLAP plugin as CLAP
-    /// says, in its 31-bit fixed point.
     #[test]
     fn the_transport_maps_onto_clap_with_its_loop() {
         let t = TransportInfo {
@@ -1733,7 +1726,6 @@ mod transport_tests {
         );
         assert_eq!((c.tsig_num, c.tsig_denom, c.bar_number), (3, 4, 1));
         assert_eq!(c.bar_start, 3 * f);
-        // Stopped, without a loop.
         let still = clap_transport(&TransportInfo::default(), 48_000.0);
         assert_eq!(still.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
         assert_eq!(still.flags & CLAP_TRANSPORT_IS_PLAYING, 0);

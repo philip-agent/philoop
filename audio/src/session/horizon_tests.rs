@@ -1,5 +1,3 @@
-//! Drive the real device ring without CPAL, a timer or a page worker.
-//! Thus an incorrectly primed page cannot happen to arrive during the test.
 use super::*;
 use std::collections::VecDeque;
 
@@ -132,7 +130,6 @@ fn check_move(block: usize, lead: usize) -> Result<()> {
         (2, at, first + block as u64)
     );
 
-    // A queued seek, then another edit before its position is heard.
     let visits = vec![[30000, 250000]];
     s.writer.play_from(0, visits, true, 0, 130000)?;
     s.writer.submit(2, 3, vec![clip(2345, 123)])?;
@@ -180,8 +177,6 @@ fn unaligned_ring_refill_includes_the_retained_tail() -> Result<()> {
     let mut s = Sink::new(3000)?;
     s.render();
     s.consume(None);
-    // After startup the measured request can grow to a whole ring.
-    // Six 3000-frame blocks cover it, leaving 1616 frames unqueued.
     let link = &s.receiver.link;
     link.data().size.store(CAP as u64, SeqCst);
     let burst = link.burst(3000);

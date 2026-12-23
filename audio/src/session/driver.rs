@@ -154,7 +154,6 @@ impl Peaks {
     /// the reader taking the same slot at that moment can make it retry.
     pub fn add(&self, bus: usize, peak: Stereo) {
         for (slot, x) in self.0[bus].iter().zip(peak) {
-            // Silence changes nothing. A NaN is never stored.
             if x > 0. {
                 slot.fetch_max(x.to_bits(), SeqCst);
             }
@@ -167,7 +166,7 @@ impl Peaks {
     }
 }
 
-// One writer. The reader alone retries a torn observation.
+// SAFETY: One writer. The reader alone retries a torn observation.
 #[derive(Default)]
 #[repr(C)]
 pub(super) struct Feedback {
@@ -209,7 +208,6 @@ impl Feedback {
             s.max_process_ns,
             s.realtime as u64,
             s.ring as u64,
-            // A route always ends after its first frame.
             s.ended_at.unwrap_or(0),
         ]) {
             field.store(value, SeqCst);
@@ -365,12 +363,21 @@ pub(super) fn paced(
 }
 
 #[test]
+fn peaks_ignore_nan_and_nonpositive_values_and_reset_on_read() {
+    let peaks = Peaks::default();
+    peaks.add(0, [f32::NAN, -0.0]);
+    peaks.add(0, [0.5, 0.25]);
+    peaks.add(0, [0.125, 0.75]);
+    peaks.add(0, [f32::NAN, -1.0]);
+    assert_eq!(peaks.take(0), [0.5, 0.75]);
+    assert_eq!(peaks.take(0), [0.0, 0.0]);
+}
+
+#[test]
 fn missed_deadlines_include_catch_up_and_classify_first_crossing() {
     let origin = Instant::now();
     let at = |n| origin + Duration::from_nanos(n);
     let mut p = Pacing::default();
-    // Absolute boundaries are 10, 20, ... ns. A single long sleep
-    // causes two misses. Finishing exactly on the deadline is on time.
     for (i, (active, wake, processed, captured, miss)) in [
         (true, 24, 25, 26, true),
         (true, 26, 27, 28, true),

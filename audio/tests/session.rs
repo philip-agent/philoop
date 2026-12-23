@@ -1,4 +1,3 @@
-//! Native session API, exercised with synthetic audio and no devices.
 mod common;
 use anyhow::Result;
 use common::{check_audio, write};
@@ -61,7 +60,6 @@ fn host_tokens_isolate_sessions_and_preserve_startup_failures() -> Result<()> {
         .unwrap_err()
         .to_string()
         .contains("cannot open WAV"));
-    // Reusing a token without releasing it must fail before another take can start.
     req["source"] = json!(root.join("available.wav"));
     write(&root.join("available.wav"), 1, &[0.25; 80])?;
     assert!(session::run(&req).is_err());

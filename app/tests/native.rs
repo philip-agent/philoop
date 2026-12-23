@@ -1,4 +1,3 @@
-//! Exercise the desktop and agent executables copied out of the checkout.
 #[path = "../../agent/tests/fixture/mod.rs"]
 mod fixture;
 
@@ -13,9 +12,9 @@ use std::{
     sync::RwLock,
 };
 
-// A fork can briefly inherit another test's writable copy of an executable.
-// Linux then rejects that test's exec with ETXTBSY. Keep copies and launches
-// apart, releasing the lock before waiting for either child.
+// EXTERNAL: A fork can briefly inherit another test's writable copy of an executable.
+//   Linux then rejects that test's exec with ETXTBSY. Keep copies and launches
+//   apart, releasing the lock before waiting for either child.
 static EXECUTABLES: RwLock<()> = RwLock::new(());
 
 fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
@@ -23,7 +22,6 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
-// Cargo's layout: every program side by side.
 fn program(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
@@ -118,7 +116,6 @@ fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
     let report = desktop(root, path, true)?;
     let mut digest = Sha256::new();
     let mut f = hound::WavReader::open(wav)?;
-    // The desktop plays the song. The export also keeps the tail after it.
     let frames = report["frames"].as_u64().unwrap();
     assert!(f.duration() as u64 >= frames);
     for x in f.samples::<f32>().take(2 * frames as usize) {
@@ -126,11 +123,6 @@ fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
     }
     assert!(report["peak"].as_f64().unwrap() > 0.01);
     assert_eq!(report["pcm_sha256"], format!("{:x}", digest.finalize()));
-    // Loop a window over the 24,000-frame release. Like a DAW, it starts at
-    // once at its left edge with fresh effects, so the first pass is not the
-    // song played straight through. Repeat keeps the release and echoes
-    // ringing into the second pass, exactly as the agent's monitor hears the
-    // same loop.
     let window = run_desktop(root, path, true, Some([23936, 24448]))?;
     assert_eq!(window["captured_frames"], 1024);
     let mut reader = hound::WavReader::open(wav)?;
@@ -170,7 +162,6 @@ fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
     let root = dir.path();
     let mut agent = Client::new(app(root, "philoop-agent"))?;
     let new = agent.call(json!({"op":"new","playlist":false,"path":root.join("song.phlp")}))?;
-    // A recording on its own track. A clip named tomorrow will play it.
     let file = root.join("take.wav");
     fixture::write_sound(&file, "Keys")?;
     let recorded = agent.call(json!({"op":"import","token":new["token"],"path":file,"start":0}))?;
@@ -201,7 +192,6 @@ fn desktop_finds_helpers_beside_it() -> Result<()> {
     let dir = isolated()?;
     let root = dir.path();
     {
-        // Stand-ins mark the helpers this check never starts.
         let _copy = EXECUTABLES.write().unwrap();
         fs::write(program(root, "philoop-output"), b"")?;
     }
@@ -210,7 +200,6 @@ fn desktop_finds_helpers_beside_it() -> Result<()> {
     let helpers = || -> Result<Value> { Ok(desktop(root, &song, false)?["helpers"].clone()) };
     let mut expected = json!({"philoop-agent":true,"philoop-output":true});
     assert_eq!(helpers()?, expected);
-    // A helper elsewhere, even in a folder beside the desktop, doesn't count.
     let helper = program(root, "philoop-output");
     fs::create_dir(root.join("bin"))?;
     fs::rename(&helper, program(&root.join("bin"), "philoop-output"))?;
@@ -227,10 +216,8 @@ fn standalone_agent_and_mcp() -> Result<()> {
     fixture::create(&song)?;
     let played = desktop(root, &song, true)?;
     assert!(played["peak"].as_f64().unwrap() > 0.1);
-    // The test song: eight bars at 120 BPM.
     let frames = 8 * fixture::BAR_FRAMES;
     assert_eq!(played["frames"], frames);
-    // The desktop plays what a fresh render of the song holds.
     let fresh = philoop_music::render(
         &song,
         played["token"].as_str().unwrap(),
@@ -247,15 +234,12 @@ fn standalone_agent_and_mcp() -> Result<()> {
         "Desktop playback matches a fresh render of all {frames} frames: {}",
         played["pcm_sha256"]
     );
-    // Frozen stereo f32 data from the Windows x64 build of the test song in
-    // the track model, with each track feeding Master.
+    // EXTERNAL: Frozen stereo f32 data from the Windows x64 build of the test song in
+    //   the track model, with each track feeding Master.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     assert_eq!(played["pcm_sha256"], SONG_SHA256);
     let path = root.join("test.phlp");
     let mut cli = Client::new(app(root, "philoop-agent"))?;
-    // A Playlist song with a Keys Sampler and a short echo on Master, and a
-    // note an agent wrote for it. An octave down, the sample and echo ring
-    // on past the bar.
     let keys = root.join("Keys.wav");
     fixture::write_sound(&keys, "Keys")?;
     let new = cli.call(json!({"op":"new","bpm":108,"path":path}))?;
@@ -279,7 +263,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let wav = root.join("test.wav");
     cli.call(json!({"op":"export","token":edited["token"],"path":wav}))?;
     verify_mix(root, &path, &wav)?;
-    // A fresh render of the song and its tail matches the whole export.
     let exported = u64::from(hound::WavReader::open(&wav)?.duration());
     assert!(exported > edited["frames"].as_u64().unwrap());
     let standalone = philoop_music::render(
@@ -295,7 +278,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
         .eq(hound::WavReader::open(&wav)?
             .samples::<f32>()
             .map(Result::unwrap)));
-    // A changed sample stops the desktop and the agent until it is back.
     let sample = root.join(edited["score"]["takes"]["Keys"].as_str().unwrap());
     let pinned = fs::read(&sample)?;
     let mut changed = pinned.clone();
@@ -312,8 +294,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
     philoop::harness::verify_request(&path, &task)?;
     assert_eq!(task["frames"], json!([0, 1200]));
     assert_eq!(task["project_sha256"], edited["project_sha256"]);
-    // Notes recorded elsewhere can carry the whole request. Each is saved as
-    // a checked WAV beside the request, in order, never into the song.
     let hum = root.join("hum.wav");
     let tap = root.join("tap.wav");
     for (path, frames) in [(&hum, 22050), (&tap, 4410)] {
@@ -409,7 +389,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
         paired["result"]["content"][1],
         paired["result"]["content"][2]
     );
-    // A workspace switch is not an edit, even with the same path and rate.
     drop(cli);
     let mut second = Client::new(app(root, "philoop-agent"))?;
     let replacement = root.join("second.phlp");
@@ -429,8 +408,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
         mcp.call(call(json!({})))?["result"]["content"][2]["type"],
         "audio"
     );
-    // Exit the actual selected child, leaving the parent and lock alive to
-    // emulate a delayed watcher. Both clients must deny even cached audio.
     drop(harness);
     #[cfg(windows)]
     {
@@ -441,7 +418,6 @@ fn standalone_agent_and_mcp() -> Result<()> {
         fresh.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
         assert_eq!(fresh.call(call(json!({})))?["result"]["isError"], true);
     }
-    // Simulate a host dying before it could remove the scope file.
     drop(owner);
     assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
     let mut next = app(root, "philoop-agent");
@@ -471,7 +447,6 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
         .next()
         .unwrap();
     let section = json!([{"beat":0.25},{"beat":1.25}]);
-    // A second clip of the recording plays for the other section.
     let mut bare = imported["score"]["clips"][clip].clone();
     bare["span"] = json!("Turn");
     let original = cli.call(json!({"op":"edit","token":imported["token"],"edits":[
@@ -527,8 +502,6 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
 fn a_failed_request_allows_a_new_song_and_clean_pipe_shutdown() -> Result<()> {
     let dir = isolated()?;
     let root = dir.path();
-    // A file that is no song. Opening it or making a song there fails and
-    // leaves it as it was.
     let occupied = root.join("taken.phlp");
     fs::write(&occupied, b"untouched")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;

@@ -1,4 +1,3 @@
-//! Compare raw measurements before deriving separate peak-safe listening copies.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 

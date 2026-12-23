@@ -1,5 +1,3 @@
-//! Continuous listening across structural changes, including tempo and routing.
-//! One pending replacement. Bounded streams can return a partial block on demand.
 mod stream;
 use super::{connect, listen, read, store, Registry};
 use anyhow::{ensure, Context, Result};
@@ -161,7 +159,6 @@ impl Playback {
                             token.split_once('.').is_some_and(|x| x.0 == identity),
                             "workspace replaced"
                         );
-                        // Invalidate queued audio as soon as the newer head is observed.
                         *tx.lock().unwrap() = Some(Update::Preparing);
                         seen.clone_from(&token);
                         last_error = None;

@@ -1,6 +1,3 @@
-/* Tiny native CLAP 0-input instrument fixture for Philoop integration tests.
-   Supports CLAP note ports, CLAP_EVENT_NOTE_ON/OFF, gain param with
-   value_to_text/text_to_value, and state save/load. No external SDK needed. */
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>

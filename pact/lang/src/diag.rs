@@ -1,5 +1,3 @@
-//! Structured compiler diagnostics with 1-based line/column spans so both
-//! musicians and AI agents can pinpoint and fix issues in a single pass.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

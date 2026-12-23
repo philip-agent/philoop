@@ -1,4 +1,3 @@
-//! Drift fit from isolated guide channels. The measured lag maps output to dry time.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 

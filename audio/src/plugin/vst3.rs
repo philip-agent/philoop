@@ -1,10 +1,3 @@
-//! Pure-Rust VST3 host (cross-platform, zero C++ SDK or external DLL).
-//!
-//! Supports instruments (0-input + note/MIDI events), effects (single-bus and
-//! multi-bus/sidechain), transport, `IUnitInfo` parameter groups & program
-//! lists, `value_to_text`/`text_to_value`, `IMidiMapping`, bidirectional
-//! `IConnectionPoint` + `IMessage`, combined component+controller state, and
-//! `IPlugView` GUI hooks.
 use super::{
     AudioPortInfo, GuiSize, NativeWindow, NotePortInfo, ParamInfo, PluginCapabilities,
     PluginCategory, PluginDescriptor, PluginEvent, PluginFormat, PluginInstance, PresetInfo,
@@ -70,10 +63,6 @@ use vst3::{
 
 const AUDIO_EFFECT_CATEGORY: &[u8] = b"Audio Module Class";
 const STATE_ENVELOPE_MAGIC: &[u8; 4] = b"PHV3";
-
-// ---------------------------------------------------------------------------
-// Host-implemented COM classes
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct AttrStorage {
@@ -250,7 +239,7 @@ impl Class for VstMessage {
 
 impl IMessageTrait for VstMessage {
     unsafe fn getMessageID(&self) -> FIDString {
-        // Pointer remains valid while no concurrent setMessageID replaces it.
+        // SAFETY: Pointer remains valid while no concurrent setMessageID replaces it.
         self.id.lock().unwrap().as_ptr()
     }
     unsafe fn setMessageID(&self, id: FIDString) {
@@ -742,12 +731,8 @@ impl IPlugFrameTrait for PlugFrame {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// SDK enums vary in signedness by target. COM method arguments and
-// struct fields have fixed widths on every target.
+// EXTERNAL: SDK enums vary in signedness by target. COM method arguments and
+//   struct fields have fixed widths on every target.
 fn abi<T: TryFrom<i64>>(value: impl Into<i64>) -> T {
     T::try_from(value.into()).unwrap_or_else(|_| panic!("VST3 constant outside ABI range"))
 }
@@ -784,10 +769,6 @@ fn speaker_arrangement(channels: usize) -> u64 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Module lifetime (process-wide ref-counted per binary path)
-// ---------------------------------------------------------------------------
-
 static MODULES: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Module>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
@@ -808,7 +789,7 @@ struct Module {
 }
 
 // SAFETY: OS dynamic library handle and symbol pointers are immutable after
-// load and serialized via `MODULES` during unload in Drop.
+//   load and serialized via `MODULES` during unload in Drop.
 unsafe impl Send for Module {}
 unsafe impl Sync for Module {}
 
@@ -853,8 +834,11 @@ impl Module {
         unsafe {
             #[cfg(target_os = "windows")]
             {
-                // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-                const FLAGS: u32 = 0x0000_0100 | 0x0000_1000;
+                use libloading::os::windows::{
+                    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+                };
+                const FLAGS: u32 =
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
                 let lib = libloading::Library::from(
                     libloading::os::windows::Library::load_with_flags(path, FLAGS).with_context(
                         || format!("unable to load VST3 module {}", path.display()),
@@ -938,10 +922,6 @@ impl Module {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Audio bus scratch buffers
-// ---------------------------------------------------------------------------
-
 struct VstBuses {
     widths: Vec<usize>,
     main_channels: usize,
@@ -999,14 +979,9 @@ impl VstBuses {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Vst3Plugin
-// ---------------------------------------------------------------------------
-
 /// Persistent pure-Rust VST3 plugin instance (instrument or effect).
 pub struct Vst3Plugin {
     descriptor: PluginDescriptor,
-    // Ordered carefully for teardown in Drop::drop!
     view: Option<ComPtr<IPlugView>>,
     frame: Option<ComWrapper<PlugFrame>>,
     controller: Option<ComPtr<IEditController>>,
@@ -1037,7 +1012,7 @@ pub struct Vst3Plugin {
 }
 
 // SAFETY: `Vst3Plugin` holds exclusive ownership of its COM pointers and host
-// wrappers. Moving it between threads transfers ownership without aliasing.
+//   wrappers. Moving it between threads transfers ownership without aliasing.
 unsafe impl Send for Vst3Plugin {}
 
 impl Drop for Vst3Plugin {
@@ -1078,15 +1053,13 @@ impl Vst3Plugin {
         Ok(plugin)
     }
 
-    /// Instantiate a VST3 audio class from an already-loaded `IPluginFactory`.
-    /// Used by in-process synthetic VST3 tests on every OS.
     #[cfg(test)]
     pub(crate) fn from_factory(factory: ComPtr<IPluginFactory>, index: u32) -> Result<Self> {
         Self::open_with_factory(None, factory, index)
     }
 
-    // IMPORTANT: `module` MUST precede `factory` so Rust's reverse-order
-    // parameter teardown drops `factory` BEFORE `module` on every error path.
+    // SAFETY: Rust drops parameters in reverse order. Release the COM factory
+    //   before unloading the module that provides its vtable, even on error.
     fn open_with_factory(
         module: Option<Arc<Module>>,
         factory: ComPtr<IPluginFactory>,
@@ -1210,7 +1183,6 @@ impl Vst3Plugin {
                 }
             }
 
-            // Initial state check and component -> controller synchronization.
             let init_stream = MemStream::empty();
             let has_state = component
                 .getState(init_stream.as_com_ref::<IBStream>().unwrap().as_ptr())
@@ -1224,7 +1196,6 @@ impl Vst3Plugin {
                 }
             }
 
-            // Inspect audio and event buses.
             let mut input_ports = Vec::new();
             let mut output_ports = Vec::new();
             let mut inputs = 0u64;
@@ -1270,7 +1241,6 @@ impl Vst3Plugin {
             let latency_samples = processor.getLatencySamples();
             let tail_samples = processor.getTailSamples();
 
-            // Check GUI availability without attaching a window.
             let has_gui = controller.as_ref().is_some_and(|ctrl| {
                 let raw_view = ctrl.createView(ViewType::kEditor);
                 if let Some(v) = ComPtr::<IPlugView>::from_raw(raw_view) {
@@ -1280,7 +1250,6 @@ impl Vst3Plugin {
                 }
             });
 
-            // Classify Instrument vs Effect from subCategories with bus fallback.
             let cats: Vec<&str> = sub_categories.split('|').collect();
             let has_inst = cats.iter().any(|c| c.eq_ignore_ascii_case("Instrument"));
             let has_fx = cats.iter().any(|c| c.eq_ignore_ascii_case("Fx"));
@@ -1392,7 +1361,6 @@ impl Vst3Plugin {
             return Ok(());
         };
         unsafe {
-            // Query unit hierarchy and program lists via IUnitInfo if supported.
             let mut unit_parents: BTreeMap<i32, (i32, String, i32)> = BTreeMap::new();
             let mut presets = Vec::new();
             if let Some(unit_info) = ctrl.cast::<IUnitInfo>() {
@@ -1661,7 +1629,6 @@ impl Vst3Plugin {
             }
         }
 
-        // Also forward any UI edits recorded by IComponentHandler::performEdit.
         for (pid, norm) in self.handler.drain_edits() {
             self.in_params.add_point(pid, 0, norm);
             outgoing.push(PluginEvent::ParamChange {
@@ -1795,7 +1762,6 @@ impl PluginInstance for Vst3Plugin {
                 "VST3 plugin does not support 32-bit float audio"
             );
 
-            // Negotiate bus arrangements matching the plugin's declared buses.
             let mut in_arr: Vec<u64> = self
                 .ins
                 .widths
@@ -1833,7 +1799,6 @@ impl PluginInstance for Vst3Plugin {
                 "VST3 setupProcessing failed"
             );
 
-            // Activate main buses and any default-active buses.
             for (dir, count) in [
                 (abi::<i32>(kInput), self.ins.widths.len() as int32),
                 (abi::<i32>(kOutput), self.outs.widths.len() as int32),
@@ -1963,7 +1928,6 @@ impl PluginInstance for Vst3Plugin {
             dst.copy_from_slice(&src[..frames]);
         }
 
-        // Validate and sort incoming events stably by frame.
         let mut sorted: Vec<PluginEvent> = events.to_vec();
         for ev in &sorted {
             ensure!(
@@ -1974,8 +1938,6 @@ impl PluginInstance for Vst3Plugin {
         }
         sorted.sort_by_key(PluginEvent::frame);
 
-        // Split sub-blocks at parameter-change frames so step changes always
-        // arrive at offset 0 of a sub-block without implying linear ramps.
         let mut splits = Vec::new();
         for ev in &sorted {
             if matches!(ev, PluginEvent::ParamChange { .. }) {
@@ -2038,7 +2000,6 @@ impl PluginInstance for Vst3Plugin {
                 let _ = ctrl.setParamNormalized(id, value);
             }
         }
-        // Queue for the audio processor on the next block (or flush via 0-frame process if active).
         self.host_changes.push((id, value));
         Ok(())
     }
@@ -2815,7 +2776,7 @@ mod tests {
         }
         unsafe fn getBusCount(&self, r#type: MediaType, dir: BusDirection) -> int32 {
             if r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kInput) {
-                2 // main stereo + aux sidechain stereo!
+                2
             } else if r#type == abi::<i32>(kAudio) && dir == abi::<i32>(kOutput) {
                 1
             } else {
@@ -3143,7 +3104,6 @@ mod tests {
         assert_eq!(synth.list_presets().len(), 2);
         assert_eq!(synth.list_presets()[1].name, "Soft");
 
-        // Save combined component+controller envelope and verify PHV3 round-trip.
         synth.set_param(10, 0.8)?;
         let saved = synth.save_state()?.context("expected PHV3 state")?;
         assert_eq!(&saved[..4], STATE_ENVELOPE_MAGIC);
@@ -3153,7 +3113,6 @@ mod tests {
         assert!((core.lock().unwrap().gain - 0.8).abs() < 1e-12);
         assert_eq!(core.lock().unwrap().ctrl_tag, 0xDEAD_BEEF);
 
-        // Render a block with NoteOn at frame 10, NoteOff at frame 100, and MIDI CC 7.
         synth.activate(48_000.0, 256, ProcessMode::Offline)?;
         let mut left = vec![0.0f32; 128];
         let mut right = vec![0.0f32; 128];
@@ -3197,7 +3156,6 @@ mod tests {
         );
         assert_eq!(left, right);
 
-        // Load second preset ("Soft" halves amplitude) and verify parameter updated.
         let soft = synth.list_presets()[1].clone();
         synth.load_preset(&soft)?;
         assert_eq!(core.lock().unwrap().preset, 1);
@@ -3297,7 +3255,7 @@ mod tests {
 
         let desc = fx.descriptor().clone();
         assert_eq!(desc.category, PluginCategory::Effect);
-        assert_eq!(desc.input_ports.len(), 2); // Main + Sidechain
+        assert_eq!(desc.input_ports.len(), 2);
         assert_eq!(desc.inputs, 4);
         assert_eq!(desc.outputs, 2);
         assert_eq!(desc.capabilities.latency_samples, 64);

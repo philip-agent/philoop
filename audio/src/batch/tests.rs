@@ -6,7 +6,6 @@ mod iteration;
 mod samples;
 mod validation;
 
-/// Each dispatch gets a fresh worker directory but shares the project's store.
 struct Fixture {
     root: tempfile::TempDir,
     store: PathBuf,
@@ -321,7 +320,6 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
         assert!(!retired.exists());
         verify(&path, None, None)?;
         if retention != "metrics" {
-            // A byte flip preserves file length and all the manifest fields.
             let file = store
                 .join("objects")
                 .join(text(&run["nodes"]["out"], "key"))

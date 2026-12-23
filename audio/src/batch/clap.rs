@@ -1,4 +1,3 @@
-//! Offline Batch & live-monitor adapter over `crate::plugin::clap::ClapPlugin`.
 use super::{audio::Signal, plugin::Change};
 use crate::plugin::{clap::ClapPlugin, PluginEvent, PluginInstance, ProcessMode};
 use anyhow::{ensure, Result};
@@ -57,7 +56,6 @@ impl Stream {
         };
         ensure!(out_channels > 0, "missing CLAP audio output ports");
 
-        // Validate parameter changes upfront before activating.
         let mut events: Vec<PluginEvent> = Vec::with_capacity(changes.len() + extra_events.len());
         for (at, id, value) in changes {
             ensure!(at < frames, "CLAP parameter event frame {at} out of range");

@@ -3,12 +3,8 @@ use philoop_music::*;
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::Arc};
 
-/// The echo on the keys insert repeats its input once, half as loud, this
-/// many frames later.
 const ECHO: usize = 288;
 
-/// The hit plays a synthetic rising ramp through the echo over the tail
-/// region, from frame 1024 to 1536. Its echo rings on to frame 1824.
 fn song(path: &Path) -> Result<Value> {
     let wav = path.parent().unwrap().join("ramp.wav");
     let mut w = hound::WavWriter::create(
@@ -53,8 +49,6 @@ fn selection_tail_stems_and_faders() -> Result<()> {
         Registry::default(),
     )?;
     assert_eq!(full[1824], [0.; 2]);
-    // The ramp and its echo, then the fader: half gain on the right, and
-    // half again on the left for the pan.
     let dry = |t: usize| {
         if (1024..1536).contains(&t) {
             (t - 1023) as f32 / 512.
@@ -105,8 +99,6 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play","visits":["tail"],"epoch":0,"repeat":true}))?;
     assert_eq!(s.pull(512)?, full[1024..1536]);
-    // The echo still rings at the loop point. It rings on over the next
-    // pass until frame 1824 of the first.
     let second = s.pull(512)?;
     for (k, y) in second.iter().enumerate() {
         let carried = full.get(1536 + k).filter(|_| 1536 + k < 1824);
@@ -118,8 +110,6 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     assert!(second[287] != full[1311] && second[288] == full[1312]);
     s.stop_handle().stop();
     assert_eq!(s.pull(8)?, vec![[0.; 2]; 8]);
-    // A section keeps its tail: the echo rings on past it to frame 1824
-    // with nothing after it, as the song plays straight.
     let kept = d.path().join("kept.wav");
     project(
         &db,
@@ -137,7 +127,6 @@ fn selection_tail_stems_and_faders() -> Result<()> {
             .copied()
             .collect::<Vec<_>>()
     );
-    // Cut exports it exactly.
     let selection = d.path().join("tail.wav");
     project(
         &db,
@@ -198,10 +187,9 @@ fn save_workspace_copies_assets_and_survives_original_removal() -> Result<()> {
     let v = media(&db)?;
     let destination = tempfile::tempdir()?;
     let copy = destination.path().join("saved.phlp");
-    let saved = save_workspace(&db, &copy, false, false)?;
+    let saved = copy_workspace(&db, &copy)?;
     assert_eq!(saved["digest"], v["digest"]);
-    // Refuses to clobber an occupied destination when overwrite is false.
-    assert!(save_workspace(&db, &copy, false, false).is_err());
+    assert!(copy_workspace(&db, &copy).is_err());
     let expected_audio = render(
         &db,
         v["token"].as_str().unwrap(),
@@ -287,7 +275,7 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
     }
     let backup = tempfile::tempdir()?;
     let copy = backup.path().join("copy.phlp");
-    let copied = save_workspace(&db, &copy, false, false)?;
+    let copied = copy_workspace(&db, &copy)?;
     fs::write(d.path().join("take.wav"), "changed")?;
     assert!(project(&db, json!({"op":"inspect"})).is_err());
     assert_eq!(
@@ -360,8 +348,6 @@ fn actor_undo_reconnect_and_historical_branch() -> Result<()> {
     Ok(())
 }
 
-/// A caller-supplied test instrument with a gain control. Each note holds
-/// its velocity times that gain.
 struct Bell;
 struct Held(f32);
 impl Voice for Held {
@@ -417,7 +403,6 @@ fn reversible_native_control_with_peer_note() -> Result<()> {
         &db,
         json!({"op":"preview_revert","expected":peer["token"],"target":change["token"]}),
     )?;
-    // Revert plays the reverted song, so it needs the instrument.
     let reverted = project_with_registry(
         &db,
         json!({"op":"revert","actor":"producer","expected":peer["token"],"target":change["token"],"checked":check["digest"]}),
@@ -573,12 +558,12 @@ fn reject_conflicting_destination_asset_and_existing_workspace() -> Result<()> {
     let dest = tempfile::tempdir()?;
     fs::write(dest.path().join("take.wav"), b"different")?;
     let copy = dest.path().join("copy.phlp");
-    assert!(save_workspace(&db, &copy, false, false).is_err());
+    assert!(copy_workspace(&db, &copy).is_err());
     assert!(!copy.exists());
     assert_eq!(fs::read(dest.path().join("take.wav"))?, b"different");
     let occupied = root.join("other.phlp");
     fs::write(&occupied, "untouched")?;
-    assert!(save_workspace(&db, &occupied, false, false).is_err());
+    assert!(copy_workspace(&db, &occupied).is_err());
     assert_eq!(fs::read_to_string(occupied)?, "untouched");
     Ok(())
 }

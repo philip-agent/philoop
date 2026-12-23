@@ -1,5 +1,7 @@
 //! Shared signal engine and Batch runtime. The audio process owns device access.
 pub mod batch;
+#[cfg(test)]
+mod callback_tests;
 pub mod control;
 mod graph;
 pub mod monitor;
@@ -43,7 +45,6 @@ pub fn bundled(name: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 fn accumulate(src: &[f32], frames: usize, gain: f64, curve: Option<&[f64]>, out: &mut [f64]) {
-    // Cycle repeats a mono input across the bus. Otherwise the channel counts match.
     let inputs = src.chunks_exact(frames).cycle();
     for (dst, input) in out.chunks_exact_mut(frames).zip(inputs) {
         if let Some(values) = curve {

@@ -1,7 +1,8 @@
 # Rust builds and local tools
 target/
 build/
-/.cargo/config.toml
+/.cargo/*
+!/.cargo/config.toml
 .deps/
 *.exe
 *.dll
@@ -48,6 +49,7 @@ artifacts/
 * - original.json
 /????????????????????????????????.json
 philoop-*/
+!/audio/src/bin/philoop-output/
 *.philoop.json
 *.philoop.song.json
 philoop-*.draft.json

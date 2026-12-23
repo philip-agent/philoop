@@ -1,7 +1,3 @@
-//! Display each release in the next frame. Persist one gesture per conditional
-//! Philoop transaction, always based on the preceding receipt, never a newly
-//! observed peer token. The playback follower and receipts can arrive in
-//! either order, including one follower update for many transactions.
 use super::*;
 use anyhow::Result;
 use std::collections::VecDeque;
@@ -9,71 +5,20 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Saves {
-    commands: VecDeque<Value>,
-    // Last followed revision and its confirmed local successors.
+    commands: VecDeque<PendingEdit>,
     lineage: VecDeque<String>,
     started: Option<Instant>,
-    pub play: Option<Value>,
-    pub(crate) riding: bool,
+    riding: bool,
     preview_from: Option<usize>,
 }
 
 impl Saves {
-    /// Only knob and fader levels wait to save, so playback can go on.
     pub(crate) fn mixer_only(&self) -> bool {
         self.riding
-            && self.commands.iter().all(|cmd| match cmd["op"].as_str() {
-                Some("arrange") => cmd["edits"].as_array().is_some_and(|edits| {
-                    edits.iter().all(|e| {
-                        e["path"][0] == "tracks"
-                            && matches!(e["path"][2].as_str(), Some("gain" | "pan"))
-                    })
-                }),
-                Some("track") => cmd.as_object().is_some_and(|o| {
-                    o.keys().all(|k| {
-                        matches!(
-                            k.as_str(),
-                            "op" | "token" | "direct" | "track" | "gain" | "pan" | "stereo_sep"
-                        )
-                    })
-                }),
-                Some("send") => cmd.as_object().is_some_and(|o| {
-                    o.contains_key("gain")
-                        && o.keys().all(|k| {
-                            matches!(
-                                k.as_str(),
-                                "op" | "token" | "direct" | "track" | "to" | "gain"
-                            )
-                        })
-                }),
-                Some("track_eq") => cmd.as_object().is_some_and(|o| {
-                    o.keys()
-                        .any(|k| matches!(k.as_str(), "db" | "hz" | "width"))
-                        && o.keys().all(|k| {
-                            matches!(
-                                k.as_str(),
-                                "op" | "token"
-                                    | "direct"
-                                    | "track"
-                                    | "band"
-                                    | "db"
-                                    | "hz"
-                                    | "width"
-                            )
-                        })
-                }),
-                Some("effect_mix") => cmd.as_object().is_some_and(|o| {
-                    o.contains_key("mix")
-                        && o.keys().all(|k| {
-                            matches!(k.as_str(), "op" | "token" | "direct" | "effect" | "mix")
-                        })
-                }),
-                _ => false,
-            })
-    }
-    /// How many edits wait to save.
-    pub(crate) fn count(&self) -> usize {
-        self.commands.len()
+            && self
+                .commands
+                .iter()
+                .all(|edit| edit.kind == EditKind::Control)
     }
     pub fn active(&self) -> bool {
         !self.lineage.is_empty()
@@ -89,18 +34,11 @@ impl Saves {
     }
 }
 
-// An edit planned from the score alone shows before its save is confirmed.
-fn immediate(cmd: &Value) -> bool {
-    cmd["op"]
-        .as_str()
-        .is_some_and(|op| philoop::PLANNED.contains(&op))
-}
-
 impl Editor {
     pub fn can_reverse(&self, undo: bool) -> bool {
         let (mut u, mut r) = (self.undo.len(), self.redo.len());
         for cmd in &self.saves.commands {
-            match cmd["op"].as_str() {
+            match cmd.command["op"].as_str() {
                 Some("undo") => {
                     u = u.saturating_sub(1);
                     r += 1;
@@ -124,66 +62,94 @@ impl Editor {
 }
 
 impl Studio {
-    pub(crate) fn queue_page(&mut self, cmd: Value) {
-        self.enqueue(cmd, false);
+    pub(crate) fn edit<'a>(&mut self, edit: impl Into<Edit<'a>>) -> bool {
+        let edit = edit.into();
+        let Edit::Control(control) = edit else {
+            return self.enqueue(edit);
+        };
+        if !self.enqueue(edit) {
+            self.cancel_preview();
+            return false;
+        }
+        self.send_ride(control.release());
+        self.gesture = None;
+        true
     }
 
-    /// A file edit may follow another file edit. Keep both in the receipt
-    /// chain, so a refresh cannot retarget the tail to a peer revision.
-    pub(crate) fn queue_file_edit(&mut self, cmd: Value) {
-        self.enqueue(cmd, true);
-    }
-
-    fn enqueue(&mut self, cmd: Value, file_edit: bool) {
-        let history = matches!(cmd["op"].as_str(), Some("undo" | "redo"));
-        let stale = file_edit
-            && (self.opening()
-                || self
-                    .pages
-                    .pressed
-                    .is_some_and(|e| e != self.pages.gesture_epoch));
+    fn enqueue(&mut self, edit: Edit<'_>) -> bool {
+        let Some(song) = &self.song else {
+            return false;
+        };
+        let Some(pages) = &song.pages else {
+            return false;
+        };
+        let (edit, follow_up) = match edit.prepare(pages) {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.status = error.to_string();
+                return false;
+            }
+        };
+        if edit.kind == EditKind::History {
+            if self.gesture.is_some() {
+                self.abort();
+                return false;
+            }
+            if !self.pages.can_reverse(edit.command["op"] == "undo") {
+                return false;
+            }
+        }
+        let stale = self
+            .pages
+            .pressed
+            .is_some_and(|e| e != self.pages.gesture_epoch);
+        if stale && edit.previewable() && edit.command["op"] != "tempo" {
+            self.status = "Edit cancelled. Try again on the current version.".into();
+            return false;
+        }
+        let unavailable = edit.kind == EditKind::File && (stale || self.opening());
         let saves = &mut self.pages.saves;
-        if stale
+        if unavailable
             || self.reloading
             || self.pages.needs_refresh
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
-            || (!file_edit && !history && saves.commands.iter().any(|c| !immediate(c)))
+            || (edit.previewable() && !saves.commands.iter().all(PendingEdit::previewable))
         {
-            if file_edit {
-                if let Some(song) = &self.song {
+            if edit.kind == EditKind::File {
+                for pending in std::iter::once(edit).chain(follow_up) {
                     self.unconfirmed
-                        .push(json!({"workspace":song.workspace,"base":song.token,"edit":cmd}));
-                    self.pages.failed =
-                        "Edit not applied. See FILE › Review unconfirmed edits.".into();
+                        .push(json!({"workspace":song.workspace,"base":song.token,"edit":pending.command}));
                 }
+                self.pages.failed = "Edit not applied. See FILE › Review unconfirmed edits.".into();
             }
             self.status =
                 "Waiting for the current revision. Try this edit again when it finishes.".into();
-            return;
+            return false;
         }
         if !saves.active() {
-            let token = &self.song.as_ref().unwrap().token;
-            saves.lineage.push_back(token.clone());
+            saves.lineage.push_back(song.token.clone());
         }
         let first = saves.commands.is_empty();
         self.pages.failed.clear();
-        if immediate(&cmd) && saves.commands.iter().all(immediate) {
+        if edit.previewable() {
             saves.preview_from.get_or_insert(saves.commands.len());
         }
-        saves.commands.push_back(cmd);
+        saves.riding |= edit.kind == EditKind::Control;
+        saves.commands.push_back(edit);
+        saves.commands.extend(follow_up);
         if first {
             self.dispatch_page();
         }
+        !self.pages.saves.commands.is_empty()
     }
 
     fn dispatch_page(&mut self) {
-        let mut cmd = self.pages.saves.commands.front().unwrap().clone();
         let saves = &mut self.pages.saves;
-        cmd["token"] = json!(saves.lineage.back().unwrap());
-        cmd["direct"] = json!(true);
+        let edit = saves.commands.front().unwrap();
+        let token = saves.lineage.back().unwrap();
         saves.started.get_or_insert_with(Instant::now);
-        if let Err(e) = self.bridge.send(cmd) {
+        if let Err(e) = self.bridge.send_edit(edit, token) {
             self.reject_pages(e.to_string());
         }
     }
@@ -194,12 +160,15 @@ impl Studio {
         };
         self.ctx.request_repaint();
         let song = Arc::get_mut(self.song.as_mut().unwrap()).unwrap();
-        for index in start..self.pages.saves.commands.len() {
-            let cmd = self.pages.saves.commands[index].clone();
-            if !immediate(&cmd) {
-                continue;
-            }
-            if let Err(error) = preview(song, &cmd) {
+        for edit in self
+            .pages
+            .saves
+            .commands
+            .iter()
+            .skip(start)
+            .take_while(|c| c.previewable())
+        {
+            if let Err(error) = preview(song, &edit.command) {
                 self.status = format!("Checking edit. {error:#}");
             }
         }
@@ -207,23 +176,23 @@ impl Studio {
 
     fn reject_pages(&mut self, error: String) {
         self.gesture = None;
-        self.native(json!({"op":"ride","phase":"reject"}));
+        self.send_ride(editor::Ride::reject());
         let saves = std::mem::take(&mut self.pages.saves);
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
-        if saves.play.is_some() {
+        if self.play_pending() {
             self.stop();
         }
         let song = self.song.as_ref().unwrap();
         for edit in saves.commands {
-            self.unconfirmed
-                .push(json!({"workspace":song.workspace,"base":saves.lineage.back(),"edit":edit}));
+            self.unconfirmed.push(
+                json!({"workspace":song.workspace,"base":saves.lineage.back(),"edit":edit.command}),
+            );
         }
         self.pages.failed = format!("Check edits in FILE › Review unconfirmed edits. {error}");
         self.refresh_projection();
     }
 
-    // Acknowledge a gesture without replacing a newer visible draft.
     pub(crate) fn page_reply(&mut self, ev: &mut Event) -> bool {
         let song = self.song.as_ref().unwrap();
         let displayed = song.token.clone();
@@ -241,7 +210,7 @@ impl Studio {
         };
         self.pages.record(&receipt);
         let saves = &mut self.pages.saves;
-        if saves.commands.pop_front().is_some_and(|c| !immediate(&c)) {
+        if saves.commands.pop_front().is_some_and(|c| !c.previewable()) {
             self.pages.cancel_drag();
         }
         let saves = &mut self.pages.saves;
@@ -262,8 +231,6 @@ impl Studio {
             self.dispatch_page();
             return false;
         }
-        // The native owner advances song.token. Until it catches up all
-        // writes must still go through the receipt chain.
         let Some(next) = &mut ev.song else {
             self.reject_pages("Saved, but the score was missing from the reply.".into());
             return false;
@@ -288,20 +255,16 @@ impl Studio {
         if let Some(index) = saves.lineage.iter().position(|v| v == token) {
             saves.lineage.drain(..index);
             if saves.commands.is_empty() && saves.lineage.len() == 1 {
-                let play = saves.play.take();
                 let riding = saves.riding;
                 *saves = Saves::default();
                 if riding {
-                    self.native(json!({"op":"ride","phase":"settle"}));
+                    self.send_ride(editor::Ride::settle());
                 }
-                if let Some(cmd) = play {
-                    self.native(cmd);
-                }
+                self.resume_pending_play();
             }
         } else if saves.commands.is_empty() {
-            // A peer followed our last commit before the next poll.
             *saves = Saves::default();
-            self.native(json!({"op":"ride","phase":"reject"}));
+            self.send_ride(editor::Ride::reject());
             self.stop();
             self.abort();
             self.refresh_projection();
@@ -309,20 +272,14 @@ impl Studio {
     }
 }
 
-// In-memory display data only. Never send this partial projection back to
-// Philoop. The authoring worker checks the original command on the full score.
 fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
     let meter = philoop_music::Meter::read(&next)?;
-    // An edit can change the tempo. Every boundary follows the new one.
     let clock = philoop_music::Clock::new(data.clock.rate(), u64::MAX, &next)?;
-    // Resolve all boundaries before replacing any of the visible draft.
     let list = philoop_music::playlist::Playlist::read(&next)?;
     let mut view = philoop::PlaylistView::new(&clock, &next)?;
-    // A draft cannot open media or plugin files. Reuse the resolved metadata
-    // for unchanged sources, including a new copy of an instrument track.
     for row in &mut view.tracks {
         let Some(instrument) = &mut row.instrument else {
             continue;
@@ -361,8 +318,6 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
             clip.source_rate = rate;
         }
     }
-    // Track additions, moves and deletions also change the timeline rows.
-    // Associate existing waveforms by clip ID so moves keep their media.
     let mut waves: std::collections::HashMap<_, _> = song
         .tracks
         .iter_mut()
@@ -380,7 +335,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     for (id, name, strip, solo) in std::iter::once(master).chain(tracks) {
         let mut track = rows.remove(id).unwrap_or_else(|| {
             let spec = next["instruments"].get(id);
-            bridge::Track {
+            authoring_bridge::Track {
                 id: id.to_owned(),
                 name: String::new(),
                 instrument: spec
@@ -396,7 +351,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
         track.mute = strip.mute;
         track.solo = solo;
         while let Some(c) = clips.next_if(|c| c.track == id) {
-            track.clips.push(bridge::Clip {
+            track.clips.push(authoring_bridge::Clip {
                 id: c.id.clone(),
                 name: c.take.clone(),
                 start: c.start,
@@ -420,48 +375,65 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn saves_with(riding: bool, cmds: Vec<Value>) -> Saves {
-        Saves {
-            riding,
-            commands: cmds.into(),
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn mixer_only_allows_send_eq_and_effect_mix_rides_only() {
-        for cmd in [
-            json!({"op":"track","track":"keys","gain":0.8}),
-            json!({"op":"track","track":"keys","pan":-0.25}),
-            json!({"op":"track","track":"keys","stereo_sep":0.5}),
-            json!({"op":"send","track":"keys","to":"bus-1","gain":0.4}),
-            json!({"op":"track_eq","track":"keys","band":0,"db":3.5}),
-            json!({"op":"track_eq","track":"keys","band":1,"hz":1800.0}),
-            json!({"op":"track_eq","track":"keys","band":2,"width":0.4}),
-            json!({"op":"effect_mix","effect":"colour","mix":0.5}),
-        ] {
-            assert!(
-                saves_with(true, vec![cmd.clone()]).mixer_only(),
-                "expected mixer_only=true for live ride {cmd}"
-            );
-            assert!(
-                !saves_with(false, vec![cmd.clone()]).mixer_only(),
-                "expected mixer_only=false when not riding for {cmd}"
-            );
-        }
-
+    fn only_live_controls_can_play_through_a_pending_save() {
+        let mut saves = Saves::default();
+        let control = PendingEdit {
+            kind: EditKind::Control,
+            command: json!({"op":"track","track":"keys","gain":0.8}),
+        };
+        saves.commands.push_back(control);
+        assert!(!saves.mixer_only());
+        saves.riding = true;
+        assert!(saves.mixer_only());
         for cmd in [
             json!({"op":"send","track":"keys","to":"bus-1"}),
             json!({"op":"send","track":"keys","to":"bus-1","pre":true}),
             json!({"op":"send","track":"keys","to":"bus-1","remove":true}),
             json!({"op":"track_eq","track":"keys","band":0,"reset":true}),
             json!({"op":"track","track":"keys","mute":true}),
-            json!({"op":"effect_mix","effect":"colour"}),
+            json!({"op":"undo"}),
         ] {
-            assert!(
-                !saves_with(true, vec![cmd.clone()]).mixer_only(),
-                "expected mixer_only=false for structural/non-ride op {cmd}"
+            saves.commands.push_back(PendingEdit::new(cmd).unwrap());
+            assert!(!saves.mixer_only());
+            saves.commands.pop_back();
+        }
+    }
+
+    #[test]
+    fn the_queue_uses_the_shared_operation_lists_and_rejects_non_edits() {
+        for op in philoop::PLANNED {
+            assert!(PendingEdit::new(json!({"op":op})).unwrap().previewable());
+        }
+        for op in philoop::FILED.iter().chain(["import"].iter()) {
+            assert_eq!(
+                PendingEdit::new(json!({"op":op})).unwrap().kind,
+                EditKind::File
             );
         }
+        for op in ["undo", "redo"] {
+            assert_eq!(
+                PendingEdit::new(json!({"op":op})).unwrap().kind,
+                EditKind::History
+            );
+        }
+        for op in ["save_song", "edit", "sequence", "commit", "ride"] {
+            assert!(PendingEdit::new(json!({"op":op})).is_err(), "{op}");
+        }
+    }
+
+    #[test]
+    fn only_the_save_queue_supplies_revision_and_dispatch_fields() {
+        let command = json!({"op":"notes","clip":"keys.1","remove":["first"]});
+        for field in ["token", "direct", "gesture", "preview"] {
+            let mut forged = command.clone();
+            forged[field] = json!(true);
+            assert!(PendingEdit::new(forged).is_err(), "{field}");
+        }
+        let edit = PendingEdit::new(command.clone()).unwrap();
+        let request = edit.request("current");
+        assert_eq!(request["token"], "current");
+        assert_eq!(request["direct"], true);
+        assert_eq!(edit.command, command);
     }
 }

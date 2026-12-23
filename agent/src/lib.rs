@@ -90,7 +90,7 @@ fn documents() -> Option<PathBuf> {
     };
     let mut path = std::ptr::null_mut();
     // SAFETY: on success the shell writes a null-terminated string that the
-    // caller frees with CoTaskMemFree, as it must after a failure too.
+    //   caller frees with CoTaskMemFree, as it must after a failure too.
     unsafe {
         let found = SHGetKnownFolderPath(
             &FOLDERID_Documents,
@@ -162,14 +162,14 @@ fn user_dirs_read_like_xdg_user_dir() {
         XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n\
         XDG_DOCUMENTS_DIR=\"$HOME/Documenten\"\n";
     assert_eq!(user_dir(dirs, key, home), Some(home.join("Documenten")));
-    // Pointing at home turns the folder off, so documents go in home.
+    // EXTERNAL: Pointing at home turns the folder off, so documents go in home.
     let off = "XDG_DOCUMENTS_DIR=\"$HOME\"";
     assert_eq!(user_dir(off, key, home), Some(home.to_owned()));
     let elsewhere = std::env::temp_dir().join("Docs");
     let absolute = format!("XDG_DOCUMENTS_DIR=\"{}\"", elsewhere.display());
     assert_eq!(user_dir(&absolute, key, home), Some(elsewhere));
-    // The last assignment wins, as when a shell reads the file, and a shell
-    // takes a value without quotes too.
+    // EXTERNAL: The last assignment wins, as when a shell reads the file, and a shell
+    //   takes a value without quotes too.
     let twice = format!("{dirs}XDG_DOCUMENTS_DIR=\"$HOME/Papers\"");
     assert_eq!(user_dir(&twice, key, home), Some(home.join("Papers")));
     let bare = "XDG_DOCUMENTS_DIR=$HOME/Bare";
@@ -238,9 +238,6 @@ fn fresh(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// A new song input needs the same access as a normal file created here.
-// Set creation mode before opening so the parent ACL and umask still apply.
-// Drafts, handoffs and unrelated outputs retain their private staging.
 fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
     #[cfg(unix)]
     {
@@ -274,7 +271,6 @@ pub fn is_song_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
-/// The last frame a range can reach, past the end of the song.
 fn horizon(view: &Value) -> Result<u64> {
     Ok(music::length::horizon(
         view["rate"].as_u64().context("Missing rate")?.try_into()?,
@@ -317,13 +313,48 @@ pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
 }
 
 #[derive(Default)]
+enum SaveTarget {
+    #[default]
+    Untitled,
+    Recovered(PathBuf),
+    Verified(music::SavedSong),
+}
+
+impl SaveTarget {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Untitled => None,
+            Self::Recovered(path) => Some(path),
+            Self::Verified(song) => Some(song.path()),
+        }
+    }
+
+    fn recover(&self, original: Option<&str>, backup: music::SavedSong) -> Self {
+        let Some(path) = original.map(Path::new) else {
+            return Self::Untitled;
+        };
+        match self {
+            Self::Verified(song) if song.path() == path && path != backup.path() => {
+                Self::Verified(song.restored_from(backup))
+            }
+            _ => Self::Recovered(path.to_owned()),
+        }
+    }
+
+    fn save(&mut self, requested: &Path) -> Result<Value> {
+        let Self::Verified(song) = self else {
+            bail!("Use Save As for a new song");
+        };
+        ensure!(song.path() == requested, "Use Save As for another song");
+        untitled::save(song)
+    }
+}
+
+#[derive(Default)]
 pub struct Desk {
     monitor: Option<monitor::Monitor>,
     path: Option<PathBuf>,
-    /// The saved song a desktop working copy stands for. Sounds brought in
-    /// take names its folder doesn't use yet.
-    saved: Option<PathBuf>,
-    saved_stamp: Option<String>,
+    saved: SaveTarget,
     listener: Option<listen::Listener>,
     working: Option<untitled::Working>,
 }
@@ -341,13 +372,13 @@ impl Desk {
     /// The folders a new sound's name must be free in: the song's own, then
     /// the saved song's, which other songs may share.
     fn folders<'a>(&'a self, song: &'a Path) -> Vec<&'a Path> {
-        let saved = self.saved.as_deref().and_then(Path::parent);
+        let saved = self.saved.path().and_then(Path::parent);
         std::iter::once(song).chain(saved).collect()
     }
     fn open(
         &mut self,
         path: PathBuf,
-        saved_path: Option<PathBuf>,
+        saved: SaveTarget,
         title: Option<String>,
         cmd: &Value,
         desktop: bool,
@@ -367,8 +398,8 @@ impl Desk {
             if let Some(title) = title {
                 song["title"] = json!(title);
             }
-            if let Some(saved) = &saved_path {
-                song["saved_path"] = json!(saved);
+            if let Some(path) = saved.path() {
+                song["saved_path"] = json!(path);
             }
             if let Some(history) = history {
                 song["history"] = json!(history);
@@ -379,8 +410,7 @@ impl Desk {
         };
         self.retire_monitor(&mut response);
         self.path = Some(path);
-        self.saved = saved_path;
-        self.saved_stamp = None;
+        self.saved = saved;
         self.listener = None;
         Ok(response)
     }
@@ -404,7 +434,7 @@ impl Desk {
         }
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
-            "describe" => return Ok(mcp::describe()),
+            "describe" => return mcp::describe_request(cmd),
             "pact_compile" => return pact::compile_op(cmd),
             "plugin_inspect" if cmd.get("plugin_path").is_some() => {
                 if cmd.get("token").is_some() {
@@ -425,9 +455,13 @@ impl Desk {
                     let mut work = untitled::Working::create(&work_root)?;
                     let ws = untitled::workspace(work.dir());
                     template::create(&ws, cmd)?;
-                    let reply = self.open(ws, None, Some(untitled::NAME.into()), cmd, true)?;
-                    // Without the note a later Philoop keeps a backup it may
-                    // not need, so a failure here costs nothing.
+                    let reply = self.open(
+                        ws,
+                        SaveTarget::Untitled,
+                        Some(untitled::NAME.into()),
+                        cmd,
+                        true,
+                    )?;
                     let _ = work.describe(untitled::NAME, reply["song"]["digest"].as_str(), None);
                     self.working = Some(work);
                     return Ok(reply);
@@ -443,8 +477,6 @@ impl Desk {
                     ensure!(is_song_path(&path), "Open a Philoop song (.{EXTENSION}).");
                 }
                 if desktop {
-                    // Verify the song before staging a working copy, leaving
-                    // invalid or non-Playlist files untouched.
                     let checked = snapshot(&path, None)?;
                     ensure!(checked["score"].get("playlist").is_some(), NO_PLAYLIST);
                     let mut work = untitled::Working::create(&work_root)?;
@@ -455,46 +487,28 @@ impl Desk {
                         .to_string_lossy()
                         .into_owned();
                     let ws = work.dir().join(file_name);
-                    let stamp = hash(&path)?;
-                    music::save_workspace(&path, &ws, false, false)?;
-                    ensure!(
-                        stamp == hash(&path)?,
-                        "Song changed while opening. Try again."
-                    );
-                    // FILE › Revert to last backup opens a backup as the song
-                    // it backs up: that song's title and file, changes unsaved.
+                    let opened = music::SavedSong::open(&path, &ws)?;
                     let revert = cmd.get("revert").filter(|_| op == "open");
                     let recovering = revert.is_some() || untitled::is_backup(&path);
                     let (title, saved) = match revert {
                         Some(song) => (
                             field(song, "title")?.to_owned(),
-                            song["saved_path"].as_str().map(PathBuf::from),
+                            self.saved.recover(song["saved_path"].as_str(), opened),
                         ),
-                        None if recovering => (title, None),
-                        None => (title, Some(path.clone())),
-                    };
-                    let file = saved.clone();
-                    let observed = if recovering {
-                        // A backup carries no authority to replace the file at
-                        // its old name. Only this open song can supply that.
-                        self.saved_stamp.clone().filter(|_| {
-                            saved.is_some() && saved == self.saved && saved.as_ref() != Some(&path)
-                        })
-                    } else {
-                        Some(stamp)
+                        None if recovering => (title, SaveTarget::Untitled),
+                        None => (title, SaveTarget::Verified(opened)),
                     };
                     let mut reply = self.open(ws, saved, Some(title.clone()), cmd, true)?;
-                    self.saved_stamp = observed;
                     let digest = reply["song"]["digest"].as_str();
                     let digest = digest.filter(|_| !recovering);
-                    let _ = work.describe(&title, digest, file.as_deref());
+                    let _ = work.describe(&title, digest, self.saved.path());
                     if recovering {
                         reply["reverted"] = json!(true);
                     }
                     self.working = Some(work);
                     return Ok(reply);
                 }
-                return self.open(path, None, None, cmd, false);
+                return self.open(path, SaveTarget::Untitled, None, cmd, false);
             }
             "save_song" if desktop => {
                 let overwrite = cmd["overwrite"] == true;
@@ -507,8 +521,6 @@ impl Desk {
                 } else {
                     let _ = self.view(cmd)?;
                 }
-                // A song's first save makes its own folder, and takes it back
-                // if the save fails.
                 let requested = Path::new(field(cmd, "path")?);
                 let made = if overwrite {
                     None
@@ -516,30 +528,19 @@ impl Desk {
                     untitled::make_folder(requested)
                 };
                 let saved = target().and_then(|dest| {
-                    let observed = if overwrite {
-                        ensure!(
-                            self.saved.as_ref() == Some(&dest),
-                            "Use Save As for another song"
-                        );
-                        Some(
-                            self.saved_stamp
-                                .as_deref()
-                                .context("Use Save As for a new song")?,
-                        )
+                    let view = if overwrite {
+                        self.saved.save(&dest)?
                     } else {
-                        None
+                        let (view, song) = untitled::save_as(self.path()?, &dest)?;
+                        self.saved = SaveTarget::Verified(song);
+                        view
                     };
-                    Ok((
-                        untitled::save_observed(self.path()?, &dest, overwrite, observed)?,
-                        dest,
-                    ))
+                    Ok((view, dest))
                 });
                 if let (Err(_), Some(folder)) = (&saved, &made) {
                     let _ = fs::remove_dir(folder);
                 }
-                let ((saved, stamp), dest) = saved?;
-                self.saved_stamp = Some(stamp);
-                self.saved = Some(dest.clone());
+                let (saved, dest) = saved?;
                 let title = dest
                     .file_stem()
                     .context("Missing song name")?
@@ -614,7 +615,7 @@ impl Desk {
                 let expected = cmd.get("token").map(|_| field(cmd, "token")).transpose()?;
                 let view = snapshot(path, expected)?;
                 let root = path.parent().context("Missing folder")?;
-                let songs: Vec<_> = std::iter::once(path).chain(self.saved.as_deref()).collect();
+                let songs: Vec<_> = std::iter::once(path).chain(self.saved.path()).collect();
                 return pact::save_op(root, &view, cmd, &songs);
             }
             "refresh" => {
@@ -716,7 +717,6 @@ impl Desk {
                 let out = target()?;
                 ensure!(out.symlink_metadata().is_err(), "Choose a new request path");
                 let mut task = harness::task(&path, &view, cmd)?;
-                // Check the note before writing anything. It never enters the song.
                 let notes = harness::audio_notes(cmd)?;
                 let files: Vec<PathBuf> = (1..=notes.len())
                     .map(|n| out.with_extension(format!("note-{n}.wav")))
@@ -744,8 +744,6 @@ impl Desk {
                 let out = target()?;
                 let [a, b] = export_bounds(&view, cmd)?;
                 let tail = music::length::Tail::parse(cmd.get("tail"))?;
-                // Like FL Studio, a selection keeps, cuts or wraps its tail
-                // just as the whole song does.
                 let mut request = json!({"op":"export","out":out,"tail":tail.name()});
                 if a != 0 || view["frames"] != b {
                     request["start"] = json!(a);
@@ -758,12 +756,6 @@ impl Desk {
                 Ok(result)
             }
             "listen" => {
-                // A direct request has just verified its own token. Establish
-                // the comparison baseline only when we actually return audio.
-                // The MCP lease instead keeps its original approved scope.
-                // Cover the song as it is now and its longest tail, so music
-                // added after the first listen and echoes after the end stay
-                // audible.
                 let tail =
                     music::length::MAX_TAIL_SECONDS * view["rate"].as_u64().context("rate")?;
                 let spans = json!([[0, view["frames"].as_u64().context("frames")? + tail]]);
@@ -815,10 +807,6 @@ impl Desk {
             }
             "import" => {
                 let playlist = view["score"].get("playlist").is_some();
-                // Like a drop on the Playlist, a recording lands on an audio
-                // track, or on a new one named after it at the end. In a
-                // plain score it goes on a track, or on a new track named
-                // after it.
                 for k in cmd.as_object().into_iter().flat_map(|m| m.keys()) {
                     ensure!(
                         matches!(
@@ -837,7 +825,6 @@ impl Desk {
                     "Unknown track"
                 );
                 let src = Path::new(field(cmd, "path")?);
-                // The playhead at the start of the song unless it says.
                 let start = match cmd.get("start") {
                     None | Some(Value::Null) => 0,
                     Some(start) => start.as_u64().context("Choose a start frame")?,
@@ -857,14 +844,12 @@ impl Desk {
                 let key = Uuid::new_v4().simple().to_string();
                 let name = import.name;
                 let before = import.pin;
-                // The clip span is in song frames; scale native source frames by song_rate / source_rate.
                 let song_frames = if import.rate as u64 == rate {
                     import.frames
                 } else {
                     ((import.frames as u128 * rate as u128).div_ceil(import.rate as u128)).max(1)
                         as u64
                 };
-                // The song grows to keep the whole recording.
                 let end = bound.min(start.saturating_add(song_frames));
 
                 let mut clip = key.clone();
@@ -905,8 +890,6 @@ impl Desk {
     }
 }
 
-/// Keep a sound's copy at `name` beside the song while `commit` pins it. A
-/// sound the song already holds brings no copy.
 fn finish_import(
     path: &Path,
     name: &str,
@@ -917,8 +900,6 @@ fn finish_import(
     let Some(copy) = copy else {
         return commit();
     };
-    // Private temporary copies need no lock. Reserve before exposing even
-    // the directory and keep it through the fresh pin check and rollback.
     let _assets = music::reserve_import(path)?;
     let dst = path.parent().context("Missing song folder")?.join(name);
     let folder = dst.parent().context("Missing folder")?;
@@ -934,8 +915,8 @@ fn finish_import(
         return Err(e.into());
     }
     let result = commit();
-    // Never delete an ambiguous or replaced recording. Clean only a
-    // verified private copy when a fresh read confirms rejection.
+    // SAFETY: Never delete an ambiguous or replaced recording. Clean only a
+    //   verified private copy when a fresh read confirms rejection.
     if result.is_err()
         && snapshot(path, None).is_ok_and(|fresh| fresh["files"].get(name).is_none())
         && !dst.is_symlink()
@@ -987,8 +968,6 @@ fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
 #[test]
 fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    // A song saved in a folder another song shares, which has a Kick of
-    // its own in Samples.
     let shared = dir.path().join("Shared");
     fs::create_dir_all(shared.join("Samples"))?;
     fs::write(
@@ -1005,7 +984,6 @@ fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
         Ok(path)
     };
     let (kick, other) = (wav("Kick.wav", 0.5)?, wav("Kick.wav", 0.25)?);
-    // The desktop edits a working copy of it.
     let mut desk = Desk::default();
     let open = json!({"op":"open","path":song,"work_root":dir.path().join("Unsaved")});
     let opened = desk.request(&open, true)?;
@@ -1023,10 +1001,8 @@ fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
             .unwrap()]
         .clone()
     };
-    // Samples/Kick.wav is the other song's, so this Kick is Kick_2.
     let first = load(&kick)?;
     assert_eq!(take(&first), "Samples/Kick_2.wav");
-    // A different Kick takes the next name. The first again keeps its copy.
     assert_eq!(take(&load(&other)?), "Samples/Kick_3.wav");
     let again = load(&kick)?;
     assert_eq!(take(&again), "Samples/Kick_2.wav");

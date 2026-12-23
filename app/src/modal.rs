@@ -1,8 +1,3 @@
-//! Shared modal dialog widget for Philoop.
-//!
-//! Every foreground dialog renders through [`Modal`] so backdrop scrims,
-//! click-outside dismissal, header close (`×`), Escape handling, popup-first
-//! layering and visual chrome stay identical across the whole app.
 use crate::style::*;
 use eframe::egui::*;
 use egui_phosphor::regular as ph;
@@ -14,15 +9,11 @@ struct Lifecycle {
     press_had_popup: bool,
 }
 
-/// Result of showing a [`Modal`].
 pub(crate) struct ModalResponse<R> {
     pub(crate) inner: R,
-    /// True when the musician dismissed the modal via the backdrop, header `×`
-    /// button or Escape (with no inner popup open).
     pub(crate) dismissed: bool,
 }
 
-/// Shared modal dialog builder.
 pub(crate) struct Modal {
     id: Id,
     title: String,
@@ -92,7 +83,6 @@ impl Modal {
         self
     }
 
-    /// Show the modal, returning its body result and whether it was dismissed.
     pub(crate) fn show<R>(
         self,
         ctx: &Context,
@@ -118,9 +108,6 @@ impl Modal {
         let opened_this_frame = life.open_pass == pass;
         let press_had_popup = life.press_had_popup;
 
-        // 1. Render through egui's single-layer Modal so the backdrop scrim,
-        // card click-blocker, and modal focus-trapping share one layer without
-        // competing with foreground popups or disabled widgets inside the card.
         let screen = ctx.screen_rect();
         let mut close_clicked = false;
         let card_frame = Frame::new()
@@ -159,7 +146,6 @@ impl Modal {
                 }
                 ui.set_max_height(max_h);
 
-                // Uniform header: left-aligned bold title + right-aligned ×.
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.title).font(strong(16.)).color(WHITE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -215,14 +201,10 @@ impl Modal {
                 }
             });
 
-        // If the musician pressed on the backdrop while an inner popup was
-        // open, close that popup immediately so releasing the click won't
-        // dismiss the modal underneath.
         if had_popup && modal_resp.backdrop_response.is_pointer_button_down_on() {
             ctx.memory_mut(|m| m.close_popup());
         }
 
-        // 2. Unified Escape, backdrop click-outside, and header × dismissal.
         let mut dismissed = false;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if had_popup {
@@ -321,7 +303,6 @@ mod tests {
                 }
             }
         };
-        // Opening frame: a pointer release outside on the opening frame must not dismiss it.
         run(
             &ctx,
             vec![Event::PointerButton {
@@ -334,11 +315,9 @@ mod tests {
         );
         assert!(open);
 
-        // Clicking inside the centered modal keeps it open.
         click_at(&ctx, pos2(400., 300.), |ctx| show(ctx, &mut open));
         assert!(open);
 
-        // Pressing inside and releasing outside on the backdrop keeps it open.
         run(
             &ctx,
             vec![
@@ -367,7 +346,6 @@ mod tests {
         );
         assert!(open);
 
-        // Clicking outside on the backdrop dismisses it cleanly.
         click_at(&ctx, pos2(20., 20.), |ctx| show(ctx, &mut open));
         assert!(!open);
     }
@@ -398,18 +376,15 @@ mod tests {
                 }
             }
         };
-        // Open modal + inner popup.
         run(&ctx, vec![], |ctx| show(ctx, &mut open));
         ctx.memory_mut(|m| m.open_popup(popup_id));
         run(&ctx, vec![], |ctx| show(ctx, &mut open));
         assert!(ctx.memory(|m| m.is_popup_open(popup_id)));
 
-        // First click outside closes ONLY the popup; modal stays open.
         click_at(&ctx, pos2(20., 20.), |ctx| show(ctx, &mut open));
         assert!(open);
         assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
 
-        // Reopen popup; first Escape closes ONLY the popup; modal stays open.
         ctx.memory_mut(|m| m.open_popup(popup_id));
         run(&ctx, vec![], |ctx| show(ctx, &mut open));
         run(
@@ -426,7 +401,6 @@ mod tests {
         assert!(open);
         assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
 
-        // Second Escape dismisses the modal.
         run(
             &ctx,
             vec![Event::Key {
@@ -493,7 +467,6 @@ mod tests {
                     }
                 });
         };
-        // Start short, then grow past egui's 400px default Area height.
         for _ in 0..2 {
             run(&ctx, vec![], |ctx| {
                 draw(ctx, tall, &mut button_rect, &mut clicked)
@@ -524,7 +497,6 @@ mod tests {
             });
         }
         let card = ctx.memory(|m| m.area_rect(id)).expect("modal area rect");
-        // Card top + 16px margin + 22px header + 12px gap = at least 50px below card.top().
         assert!(
             body_top >= card.top() + 48.0,
             "body_top={body_top} overlapped header in card={card:?}"

@@ -1,11 +1,23 @@
-//! One approved, revocable MCP session. Renders use verified Philoop inputs.
-//! Original audio is cached by event identity, even when two notes coincide.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
     collections::VecDeque,
     io::{BufRead, Cursor},
 };
+
+pub(crate) fn describe() -> Value {
+    let tool: Value = serde_json::from_str(include_str!("listen.json")).expect("valid listen tool");
+    json!({
+        "summary": "Supply the current token and optional arguments to hear the mix without a device. Listen before editing, then repeat the same windows with the new token.",
+        "example": {"op":"listen","token":"T","arguments":{"windows":[{"start":0,"stop":2400}]}},
+        "arguments": tool["inputSchema"],
+        "ranges": format!("Direct listening has one visit from frame 0 through the song plus {} seconds. Use absolute frames with an exclusive stop. Without windows, default to the first 15 seconds and resume at next_start. Minimum 25 ms or the whole visit if shorter.", music::length::MAX_TAIL_SECONDS),
+        "windows": "Use 1 to 64 windows totaling at most 15 seconds per version. Each needs both start and stop, or a positive after with clip (audio), note (score), or clip and event (MIDI). Event windows follow the onset across edits. Keep each window inside its visit.",
+        "reply": "Each excerpt in content starts with text containing JSON metadata (token, rate, visit, frames, audio). Base64 stereo PCM16 WAV blocks follow in audio order. Missing IDs give missing:true and no audio.",
+        "comparison": "The first call returning audio sets the original revision. Cache windows on that revision before editing. Matching windows later return original then current with original_frames. Uncached windows return current only. Reopening resets the cache. On a stale token inspect and review the change before retrying.",
+        "desktop_mcp": "The temporary listen tool takes arguments directly, restricted to approved visits. The approved token and digest must match until audio is returned. Some harnesses get staged WAV paths in files. Only attached notes enable audio_note with a one-based number."
+    })
+}
 
 /// A reviewed audio note, staged in the run's private folder. Numbers start at 1.
 pub fn note_file(number: usize) -> String {
@@ -109,8 +121,6 @@ fn check_owner(scope: &Path) -> Result<()> {
     Ok(())
 }
 
-// Also check the actual selected process before and after producing audio.
-// Even a request arriving before the desktop's exit watcher runs must fail.
 #[cfg(windows)]
 fn check_harness(scope: &Value) -> Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -123,7 +133,7 @@ fn check_harness(scope: &Value) -> Result<()> {
         .and_then(|p| u32::try_from(p).ok())
         .context("Missing harness")?;
     // SAFETY: only request synchronization rights. OpenProcess returns
-    // either null or a newly owned handle, kept alive through the wait.
+    //   either null or a newly owned handle, kept alive through the wait.
     let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     ensure!(!raw.is_null(), "Listening ended");
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
@@ -223,8 +233,6 @@ impl Listener {
             "Review the changed song before listening"
         );
         if !original {
-            // Ask Philoop to verify continuity. A different song at the same
-            // path must never inherit an earlier listening permission.
             let history = music::project(
                 &self.path,
                 json!({"op":"changes","since":self.scope["token"]}),
@@ -257,15 +265,11 @@ impl Listener {
             let [left, right]: [u64; 2] =
                 serde_json::from_value(self.scope["spans"][visit as usize - 1].clone())
                     .context("Choose a reviewed visit")?;
-            // The song can shrink under an approved visit. Its tail and the
-            // silence after it stay audible up to the horizon.
             ensure!(
                 left < right && right <= music::length::horizon(rate.try_into()?),
                 "Invalid listening scope"
             );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
-            // A note of a MIDI clip, followed where the clip plays it. A note
-            // the clip's trim leaves out is missing.
             let (key, bounds) = if batch && w.get("event").is_some() {
                 keys(w, &["visit", "clip", "event", "before", "after"])?;
                 let clip = field(w, "clip")?;
@@ -282,7 +286,6 @@ impl Listener {
                     let n = list.patterns.get(&p.pattern)?.events.get(event)?;
                     let length = list.clip_length(clip, meter).ok()?;
                     let mix = music::playlist::track_row(score, &p.track).ok()?.swing_mix;
-                    // Swing moves the note as playback does.
                     let at = music::playlist::swing_tick(n.tick, list.swing, mix);
                     (at >= p.offset && at - p.offset < length).then_some((p, at - p.offset))
                 });
@@ -431,8 +434,6 @@ impl Listener {
                 }
             }
         }
-        // Commit the whole batch together. Failed, stale or revoked calls
-        // must neither add unheard originals nor evict previously heard ones.
         for entry in originals {
             self.cache.retain(|c| c.key != entry.key);
             self.cache.push_back(entry);
@@ -486,8 +487,6 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     assert_eq!(heard["content"][1], audio(&bytes));
     assert_eq!(listener.cache[0].bytes, bytes);
     let batch = json!({"windows":[{"start":556,"stop":700},{"start":710,"stop":794}]});
-    // Interrupt the final render after the first window has been staged.
-    // Both the captured audio and the lease checks use the production path.
     for revoke in [true, false] {
         let err = listener
             .call_with(&batch, Some(&file), None, |p, t, a, b, registry| {
@@ -546,7 +545,6 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
     let file = dir.path().join("scope.json");
     let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
     owner.try_lock()?;
-    // A request without notes offers none to return.
     listener.scope["harness_pid"] = json!(std::process::id());
     fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
     assert!(listener.note(&file, &json!({})).is_err());
@@ -558,7 +556,6 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
     for (i, bytes) in notes.iter().enumerate() {
         fs::write(dir.path().join(note_file(i + 1)), bytes)?;
     }
-    // Without a number the agent hears the first note and learns the count.
     let (first, n) = listener.note(&file, &json!({}))?;
     assert_eq!((first["content"][1].clone(), n), (audio(&notes[0]), 1));
     let (second, n) = listener.note(&file, &json!({"number":2}))?;
@@ -575,7 +572,6 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
     ] {
         assert!(listener.note(&file, &wrong).is_err(), "{wrong}");
     }
-    // A replaced recording or an ended run never reaches the agent.
     fs::write(dir.path().join(note_file(2)), notes[0].repeat(2))?;
     assert!(listener
         .note(&file, &json!({"number":2}))
@@ -616,9 +612,7 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
     listener.scope["audio_notes"] = json!([note::describe(&hum, &hum_bytes)]);
     fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
     fs::write(dir.path().join(note_file(1)), &hum_bytes)?;
-    // Unrequested notes are never pre-staged into audio_dir.
     assert!(!staged_dir.exists());
-    // Calling audio_note stages only the verified note and returns its path.
     let (heard_note, n) = listener.note(&file, &json!({"number":1}))?;
     assert_eq!(n, 1);
     assert_eq!(heard_note["content"].as_array().unwrap().len(), 1);
@@ -627,10 +621,8 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
     let note_path = PathBuf::from(note_info["file"].as_str().unwrap());
     assert!(note_path.starts_with(&staged_dir));
     assert_eq!(fs::read(&note_path)?, hum_bytes);
-    // Repeated note calls overwrite cleanly.
     let (again, _) = listener.note(&file, &json!({"number":1}))?;
     assert_eq!(again, heard_note);
-    // Calling listen stages the rendered WAV and pairs originals after edits.
     let (heard, _) = listener.call(&json!({}), Some(&file), None)?;
     assert_eq!(heard["content"].as_array().unwrap().len(), 1);
     let info: Value = serde_json::from_str(heard["content"][0]["text"].as_str().unwrap())?;
@@ -642,7 +634,6 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
     let orig_path = PathBuf::from(info["files"][0]["path"].as_str().unwrap());
     assert_eq!(info["files"][0]["role"], "original");
     assert_eq!(fs::read(&orig_path)?, expected);
-    // A revoked batch writes no new WAV files to audio_dir.
     let before: usize = fs::read_dir(&staged_dir)?.count();
     let err = listener
         .call_with(
@@ -660,7 +651,6 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
         .unwrap_err();
     assert!(err.downcast_ref::<std::io::Error>().is_some());
     assert_eq!(fs::read_dir(&staged_dir)?.count(), before);
-    // An audio_dir outside the lease folder is rejected.
     listener.scope["audio_dir"] = json!(dir.path().parent().unwrap());
     fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
     assert!(listener.call(&json!({}), Some(&file), None).is_err());
@@ -672,7 +662,6 @@ fn progress_waits_out_a_reader_instead_of_ending_the_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("progress.json");
     fs::write(&file, b"{}")?;
-    // The desktop holds the file open while it polls.
     let reader = fs::File::open(&file)?;
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -687,10 +676,9 @@ fn progress_waits_out_a_reader_instead_of_ending_the_session() -> Result<()> {
     Ok(())
 }
 
+/// Serves one revocable listening lease without granting authoring access.
 pub fn serve(folder: &Path) -> Result<()> {
     let file = folder.join("scope.json");
-    // The desktop publishes the scope atomically after the child has a PID.
-    // An immediately launched listener can beat that publication.
     let start = std::time::Instant::now();
     let scope: Value = loop {
         match fs::read(&file) {
@@ -714,7 +702,6 @@ pub fn serve(folder: &Path) -> Result<()> {
     if notes > 0 {
         tools.push(serde_json::from_str(include_str!("audio_note.json"))?);
     }
-    // The latest mix report, and which notes were returned.
     let mut report = json!({});
     let mut returned = BTreeSet::new();
     for line in std::io::stdin().lock().lines() {

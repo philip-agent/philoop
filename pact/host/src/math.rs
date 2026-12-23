@@ -1,6 +1,3 @@
-//! Deterministic pure-math host imports (`"pact_math"`).
-//! Uses `libm` so transcendental functions produce identical bits on Windows,
-//! macOS, and Linux across x86_64 and ARM64.
 use crate::wt;
 use anyhow::Result;
 use pact_spec::abi::math_imports as m;

@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-# The studio example imports helper modules from examples/.
 autoexamples = false
 
 [lib]
@@ -14,29 +13,23 @@ crate-type = ["rlib"]
 
 [[bin]]
 name = "philoop-output"
-path = "src/main.rs"
+path = "src/bin/philoop-output/main.rs"
 
 [[example]]
 name = "studio"
 path = "examples/studio.rs"
 test = true
 
-# Keep development tools available via cargo run --example without adding binaries.
-[[example]]
-name = "audio_audit"
-path = "../tools/audio_audit.rs"
-
 [[example]]
 name = "iteration"
-path = "../tools/iteration.rs"
+path = "../benches/iteration.rs"
 
 [[example]]
 name = "session_latency"
-path = "../tools/session_latency.rs"
+path = "../benches/session_latency.rs"
 
 [features]
 default = ["devices"]
-# Exercise feature unification with an embedding application's JSON maps.
 preserve-order = ["serde_json/preserve_order"]
 devices = ["dep:cpal", "dep:audio_thread_priority"]
 
@@ -50,7 +43,7 @@ anyhow = "1"
 bytemuck = "1"
 clap-sys = "0.5"
 vst3 = "0.3"
-# Both audio threads request real-time scheduling. MPL-2.0, see README.md.
+# Both audio threads request real-time scheduling. MPL-2.0, see ../README.md.
 audio_thread_priority = { version = "0.35", optional = true, default-features = false }
 cpal = { version = "0.18.2", optional = true, features = ["realtime"] }
 hound = "3.5"

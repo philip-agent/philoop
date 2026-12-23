@@ -21,30 +21,25 @@ cargo build -p philoop-agent --release --locked
 cargo install --git https://github.com/philip-roy-jones/philoop --locked philoop-agent
 ```
 
-Run `philoop-agent` for JSON lines on stdin/stdout or `philoop-agent --mcp` for MCP over stdio. See [Headless setup](docs/agent-api.md#headless-setup).
+Run `philoop-agent` for JSON lines on stdin/stdout or `philoop-agent --mcp` for trusted local MCP over stdio. Send `{"op":"describe"}` as one line or as arguments to the `philoop` tool. For one command, send `{"op":"describe","operation":"listen"}`. Neither request needs an open song.
 
 Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. Open desktop songs edit an isolated working copy in `Philoop/Unsaved` so saved songs on disk stay untouched until you choose **FILE → Save** (**Ctrl+S**) or **Save as…** (**Ctrl+Shift+S**). Philoop has no built-in instruments or demo song: its sounds come from your own WAV and AIFF files. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `$XDG_DATA_HOME`, by default `~/.local/share`, on Linux. Like FL Studio, a song's first save starts in `Philoop/Projects` in your Documents folder and gives the song a folder of its own there, and unsaved changes from a session that ended without closing wait in a `Backup` folder for **FILE → Revert to last backup**. Set `PHILOOP_HOME` to choose a different home. It then holds `Projects` too. Like a DAW, the desktop opens your sound device and loads the song's instruments and effects as the song opens, so Play starts at once. Nothing plays and no agent tool runs until you start it.
 
-## Try one change
-
-1. A new song has one instrument track, Sampler, holding an empty Sampler. Drag a WAV or AIFF, such as a kick drum, from your file manager onto that track's header in the Playlist. Philoop loads it into the track's Sampler. Double-click the track's lane in bar 1 to make a one-bar clip and open it in the Piano roll. Click a note at C5 on each beat. In the Playlist above, select the clip with **Ctrl+click** and press **Ctrl+L** to set the song range. **Repeat** is on by default. Press **Space** to loop that bar and **Space** again to stop.
-2. Choose **FILE → Copy song path** and start `philoop-agent` from `target/release`. Send `{"op":"open","path":"…"}` with that path, then `{"op":"notes","token":"T","clip":"sampler.1","set":{"late":{"tick":3600,"duration":240,"pitch":60,"velocity":100}}}` with your clip's ID from the reply, such as `sampler.1` for the first clip on the Sampler track. Replace T with the token each reply returns. The clip gets one more hit on its last sixteenth.
-3. Press **Space** again to hear it. Send `reverse_edit` with the current token and the edit's token as `target` to hear the original.
-
-Edit by hand or alongside an agent. The Playlist stays above the Mixer and Piano roll tabs. Click an instrument name to open its controls in a floating window. Every Playlist track is an instrument, audio or bus track with its own Mixer strip. The [editor guide](docs/editor.md) covers the workspace, Playlist songs, saving and recovery.
-
 ## Work with an agent
 
-The browser on the left lists Philoop's instruments and effects, your sample folders and your agent sessions under **Agents**. Click **New session** to choose a harness, pick a passage or leave **Whole song** active, type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean, and click **Send**. The agent edits the open working copy directly (your saved `.phlp` file on disk stays untouched until you choose **Save**). **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
+Under **Agents** in the browser, click **New session** to choose a harness. Pick a passage or leave **Whole song** active, then type a request or record audio notes.
+
+**Send** starts the external tool immediately. It can share your request, earlier messages, song audio and attached notes with its provider. Selecting a passage leaves access to the song folder unchanged. The agent edits the working copy. Your saved `.phlp` file stays untouched until you choose **Save**.
 
 ## Reference
 
 | Goal | Guide |
 | --- | --- |
-| Edit or listen through the CLI, MCP or Rust | [Agent API and philoop-agent](docs/agent-api.md) |
-| Inspect the score, Playlist and song-length model | [Arrangement contract](docs/arrangement.md) |
-| Build and test a change | [Build and test guide](docs/testing.md) |
-| Contribute to Philoop | [Working on Philoop](AGENTS.md) |
+| Edit or listen through the CLI, MCP or Rust | Send `{"op":"describe"}` to `philoop-agent` or `philoop_agent::Desk::request` |
+| Inspect the audio graph | [Project JSON schema](audio/schema/project.schema.json) |
+| Compare straight and swung rhythms in 7/8 | [Studio example](audio/examples/studio.rs) · `cargo run -p philoop-engine --example studio --release --locked -- trial NEW_DIRECTORY` |
+| Build plugins and controls | [PACT](pact/SPEC.md) and [OAC](oac/SPEC.md) specifications |
+| Contribute to Philoop | [Working on Philoop](AGENTS.md) and [build and test commands](.github/workflows/rust.yml) |
 
 ## License
 

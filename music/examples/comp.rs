@@ -1,4 +1,3 @@
-//! Device-free rehearsal. Keep the first attack and the second answer.
 use anyhow::{ensure, Context, Result};
 use philoop_music::{calibrate, capture, passes, project, punch, render, Registry};
 use serde_json::json;
@@ -36,7 +35,6 @@ fn main() -> Result<()> {
     );
     fs::create_dir(&dir)?;
     let dir = dir.canonicalize()?;
-    // Measure a synthetic loopback, then apply the same delay to two visits.
     let mut seed = 1u32;
     let guide: Vec<_> = (0..8192)
         .map(|_| {

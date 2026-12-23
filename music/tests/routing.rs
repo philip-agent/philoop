@@ -3,7 +3,6 @@ use philoop_music::{project, project_with_registry, render, Effect, Processor, R
 use serde_json::{json, Value};
 use std::{fs, sync::Arc};
 
-/// A caller-supplied test instrument. Each note holds its velocity as a level.
 struct Bell;
 struct Held(f32);
 impl Voice for Held {

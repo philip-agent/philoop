@@ -1,7 +1,3 @@
-//! End-to-end tests for `pact-lang`:
-//! Source text -> zero-install pure-Rust compiler -> PACT v1 `.wasm` -> Cranelift JIT (`pact-host`)
-//! -> audio verification, polyphony, DSP stdlib accuracy, tools, views, diagnostics, host
-//! information & benchmarks.
 use pact_host::{
     spec::{
         abi::{RENDER_OFFLINE, RENDER_REALTIME},
@@ -160,7 +156,6 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
     assert_eq!(synth_a.input_channels(), 0);
     assert_eq!(synth_a.output_channels(), 2);
 
-    // Block 1: Play a two-note chord (C3 + G3) starting at sample 32, release at sample 180.
     let events = [
         Event::NoteOn {
             frame: 32,
@@ -204,20 +199,16 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
         .process(&[], &mut [&mut lb, &mut rb], 256, &events, &tr)
         .unwrap();
 
-    // Sample-accurate onset & exact cross-instance bit determinism!
     assert!(la[..32].iter().all(|&s| s == 0.0));
     assert!(la[33..180].iter().any(|&s| s.abs() > 0.05));
     assert_eq!(la, lb);
     assert_eq!(ra, rb);
 
-    // Live stereo peak meter telemetry matches rendered block!
     let peaks = synth_a.read_telemetry(0).unwrap();
     assert_eq!(peaks.len(), 2);
     let max_l = la.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
     assert!((peaks[0] - max_l).abs() < 1e-6);
 
-    // Release tail continues smoothly after NoteOff (40 ms release @ 48 kHz = ~1920 samples)
-    // and then automatically decays to exact silence once ADSR finishes!
     let mut tail_energy = 0.0f32;
     for b in 0..12 {
         synth_a
@@ -228,7 +219,6 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
         }
     }
     assert!(tail_energy > 0.01, "expected audible ADSR release tail");
-    // After 12*256 = 3072 samples (> 40 ms release + OnePole settle), voices deactivated cleanly!
     for _ in 0..8 {
         synth_a
             .process(&[], &mut [&mut la, &mut ra], 256, &[], &tr)
@@ -240,7 +230,6 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
         "expected voice release to finish near silence, got {end_peak}"
     );
 
-    // Semantic AI tool with JSON arguments mutates cutoff & drive cleanly!
     let before_cutoff = synth_a.get_param(1).unwrap();
     let before_drive = synth_a.get_param(3).unwrap();
     let reply = synth_a
@@ -250,13 +239,11 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
     assert!((synth_a.get_param(1).unwrap() - before_cutoff * 2.5).abs() < 1e-3);
     assert!((synth_a.get_param(3).unwrap() - (before_drive + 4.5)).abs() < 1e-3);
 
-    // Structured JSON state round-trip
     let state = synth_a.get_state().unwrap();
     synth_a.set_param(1, 200.0).unwrap();
     synth_a.set_state(&state).unwrap();
     assert!((synth_a.get_param(1).unwrap() - before_cutoff * 2.5).abs() < 1e-3);
 
-    // Cranelift throughput benchmark: 1 full second of 3-voice polyphonic synth!
     synth_a.reset().unwrap();
     let chord = [
         Event::NoteOn {
@@ -306,11 +293,9 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
 #[test]
 fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
     let out = compile(HEADLESS_FX_CHAIN).expect("Studio Tape & EQ must compile cleanly");
-    // No monolithic faceplate attached -> headless core, host supplies its Stock UI!
     assert!(out.bundle.ui.is_none());
     assert_eq!(out.manifest.category, PluginCategory::Effect);
 
-    // Verify CoreRef for non-redistributable installed-core referencing.
     let mut licensed = out.bundle.clone();
     licensed.redistributable = false;
     let cref = licensed.core_ref(Some("stems/tape-eq-frozen.wav".into()));
@@ -324,7 +309,6 @@ fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
     let core = engine.compile_bundle(&out.bundle).unwrap();
     let mut fx = core.instantiate(48_000.0, 256, None, None).unwrap();
 
-    // Exact delay echo timing check: set delay = 1 ms (= 48 samples @ 48 kHz), mix = 1.0, feedback = 0.0, eq_db = 0.0.
     fx.set_param_by_key("delay/delay_ms", 1.0).unwrap();
     fx.set_param_by_key("delay/feedback", 0.0).unwrap();
     fx.set_param_by_key("master/mix", 1.0).unwrap();
@@ -344,7 +328,6 @@ fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
     )
     .unwrap();
 
-    // Right channel goes through pure Delay(48 samples) with unity EQ: impulse appears at sample 48!
     assert!(out_r[..47].iter().all(|&s| s.abs() < 1e-4));
     assert!(
         (out_r[48] - 1.0).abs() < 1e-2,
@@ -352,11 +335,9 @@ fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
         out_r[48],
         &out_r[46..51]
     );
-    // Envelope follower telemetry updated cleanly
     let env_t = fx.read_telemetry(0).unwrap();
     assert!(env_t[0] > 0.0);
 
-    // Bypass bool param passes input untouched!
     fx.set_param_by_key("master/bypass", 1.0).unwrap();
     fx.process(
         &[&in_l, &in_r],
@@ -369,10 +350,9 @@ fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
     assert_eq!(out_l, in_l);
     assert_eq!(out_r, in_r);
 
-    // Biquad peak EQ boost (+12 dB at 1 kHz) boosts a 1 kHz sine cleanly!
     fx.reset().unwrap();
     fx.set_param_by_key("master/bypass", 0.0).unwrap();
-    fx.set_param_by_key("master/mix", 0.0).unwrap(); // dry EQ path only
+    fx.set_param_by_key("master/mix", 0.0).unwrap();
     fx.set_param_by_key("eq/eq_hz", 1000.0).unwrap();
     fx.set_param_by_key("eq/eq_db", 12.0).unwrap();
     let mut sine_in = vec![0.0f32; 256];
@@ -405,7 +385,6 @@ fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
 
 #[test]
 fn structured_diagnostics_pinpoint_line_col_and_hint_for_ai_self_correction() {
-    // 1. Mutating a parameter inside DSP (must happen in a `tool`)
     let bad_dsp = r#"
 plugin "Bad" { kind: effect }
 param gain: x = 1.0 (0.0..4.0)
@@ -421,11 +400,9 @@ fn process(l: f32, r: f32) -> (f32, f32) {
         .message
         .contains("cannot mutate parameter"));
     assert!(err.diagnostics[0].suggestion.is_some());
-    // Must serialize cleanly to JSON for agent/MCP feedback.
     let json = serde_json::to_value(&err).unwrap();
     assert_eq!(json["diagnostics"][0]["line"], 5);
 
-    // 2. Log curve with min <= 0
     let bad_log = r#"
 plugin "BadLog" { kind: effect }
 param freq: hz = 100.0 (0.0..10000.0, log)
@@ -434,7 +411,6 @@ fn process(l: f32, r: f32) -> (f32, f32) { (l, r) }
     let err = compile(bad_log).unwrap_err();
     assert!(err.diagnostics[0].message.contains("min > 0"));
 
-    // 3. Unknown identifier with exact line number
     let bad_ident = r#"
 plugin "BadIdent" { kind: effect }
 fn process(l: f32, r: f32) -> (f32, f32) {
@@ -475,7 +451,6 @@ voice {
     let core = engine.compile_bundle(&out.bundle).unwrap();
     let mut inst = core.instantiate(48_000.0, 256, None, None).unwrap();
 
-    // 1. Deterministic noise across reset()
     let ev = [Event::NoteOn {
         frame: 0,
         channel: 0,
@@ -504,7 +479,6 @@ voice {
     .unwrap();
     assert_eq!(l1, l2);
 
-    // 2. PitchBend (+1.0 = +2 semitones) changes rendered waveform cleanly!
     inst.reset().unwrap();
     let ev_bend = [
         Event::PitchBend {
@@ -530,7 +504,6 @@ voice {
     .unwrap();
     assert_ne!(l1, l2, "pitch bend must shift voice pitch");
 
-    // 3. Voice stealing on 2-voice synth when 4 notes trigger + NoteChoke silences cleanly!
     inst.reset().unwrap();
     let steal = [
         Event::NoteOn {
@@ -589,7 +562,6 @@ voice {
     );
 }
 
-/// Every host-information value, through two telemetry arrays.
 const HOST_READER: &str = r#"
 plugin "Host Reader" { id: "org.pact.test.host-reader", kind: effect }
 
@@ -630,8 +602,6 @@ fn block(fx: &mut PactInstance, frames: usize, transport: &Transport) -> (Vec<f3
 #[test]
 fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missing() {
     let mut fx = open(HOST_READER, 64);
-    // A host that gives nothing: stopped at 120 BPM in 4/4, with no loop
-    // and no track.
     block(&mut fx, 64, &Transport::default());
     assert_eq!(
         fx.read_telemetry(0).unwrap(),
@@ -639,7 +609,6 @@ fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missin
     );
     assert_eq!(fx.read_telemetry(1).unwrap(), [0.0; 10]);
 
-    // Everything, offline.
     fx.set_render_mode(RENDER_OFFLINE).unwrap();
     let full = Transport {
         flags: transport_flags::ALL & !transport_flags::IS_OFFLINE,
@@ -664,7 +633,6 @@ fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missin
         fx.read_telemetry(0).unwrap(),
         [1., 1., 1., 1., 1., 97.5, 7., 8., 2., 6., 1., 1., 1., 1., 1.]
     );
-    // Back in real time, and a loop range the transport doesn't play.
     fx.set_render_mode(RENDER_REALTIME).unwrap();
     let unlooped = Transport {
         flags: full.flags & !transport_flags::IS_LOOP_ACTIVE,
@@ -674,7 +642,6 @@ fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missin
     let timing = fx.read_telemetry(0).unwrap();
     assert_eq!((timing[2], timing[4]), (0.0, 0.0));
     assert_eq!(timing[8..10], [0.0, 0.0]);
-    // An invalid time signature reads as 4/4.
     let invalid = Transport {
         time_sig_den: 0,
         ..full
@@ -682,7 +649,6 @@ fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missin
     block(&mut fx, 64, &invalid);
     assert_eq!(fx.read_telemetry(0).unwrap()[6..8], [4.0, 4.0]);
 
-    // The track.
     fx.set_track_info(&TrackInfo {
         kind: TrackKind::Return,
         location: TrackLocation::PostFader,
@@ -708,7 +674,6 @@ fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missin
     );
 }
 
-/// `beat`, `bar`, `bar_start`, `beat_phase` and `seconds`, frame by frame.
 const CLOCK: &str = r#"
 plugin "Clock" { id: "org.pact.test.clock", kind: effect }
 
@@ -726,13 +691,10 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 "#;
 
 const CLOCK_RATE: f64 = 8_000.0;
-/// From a count-in before the song's start, across bar lines and a tempo
-/// change from 120 to 90 BPM at sample 10 000, in 3/4.
 const CLOCK_START: i64 = -3_000;
 const CLOCK_END: i64 = CLOCK_START + 4 * 4096;
 const CLOCK_CHANGE: i64 = 10_000;
 
-/// What a host gives for the block starting at `start`.
 fn clock_transport(start: i64) -> Transport {
     use transport_flags::*;
     let (anchor, tempo) = if start < CLOCK_CHANGE {
@@ -821,7 +783,6 @@ fn frame_positions_are_the_same_however_the_host_splits_blocks() {
             assert!(r == *right, "show {value}, blocks of {size}: right");
         }
     }
-    // The span crosses the song's start, two bar lines and the change.
     let bars = &expected[0].1;
     assert_eq!((bars[0], bars[bars.len() - 1]), (-1.0, 1.0));
     let phase = &expected[1].1;
@@ -868,7 +829,6 @@ voice {
     assert_eq!(l[40], at(40), "on_note runs at the note's frame");
 }
 
-/// A plugin that sets state from its track.
 const LANE: &str = r#"
 plugin "Lane" { id: "org.pact.test.lane", kind: effect }
 
@@ -907,7 +867,6 @@ fn track_changed_runs_on_each_track_record_and_again_after_a_reset() {
     assert_eq!(heard(&mut fx), (1.0, 2.0));
     fx.set_track_info(&on(TrackKind::Return)).unwrap();
     assert_eq!(heard(&mut fx), (0.5, 3.0));
-    // A reset clears the state, then sets it again from the track.
     fx.reset().unwrap();
     assert_eq!(heard(&mut fx), (0.5, 1.0));
 }

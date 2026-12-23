@@ -1,4 +1,3 @@
-//! Verify the editable graph and pinned workspace files.
 use super::string;
 use crate::{
     arrange::{arrange, digest, object, rows, validate},
@@ -152,8 +151,6 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
     Ok(v)
 }
 
-/// Validate the base `philoop.graph/1` JSON and its initial file pins stored
-/// inside a workspace database.
 pub(super) fn base_view(raw_project: &str, raw_files: &str) -> Result<Value> {
     let p: Value = serde_json::from_str(raw_project)?;
     let files: Value = serde_json::from_str(raw_files)?;

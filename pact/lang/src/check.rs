@@ -1,5 +1,3 @@
-//! Semantic checking, type validation, Manifest synthesis, and
-//! deterministic linear-memory layout for PACT DSP programs.
 use crate::{
     ast::*,
     diag::{Diagnostic, SourceMap, Span},
@@ -13,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const HEADER_BYTES: u32 = 256;
 pub const VOICE_HEADER_BYTES: u32 = 32;
 pub const MAX_VOICES: u32 = 64;
-pub const MAX_DELAY_CAP: u32 = 262_144; // 1 MiB per delay line
+pub const MAX_DELAY_CAP: u32 = 262_144;
 pub const MAX_ARRAY_LEN: u32 = 65_536;
-pub const MAX_STATIC_MEM: u32 = 8 * 1024 * 1024; // 8 MiB ceiling for static state/voices
+pub const MAX_STATIC_MEM: u32 = 8 * 1024 * 1024;
 
 /// Read-only host information identifiers, each an `f32` (§4 and §7 of
 /// `pact/SPEC.md`): the transport's state, its values and whether the host
@@ -64,8 +62,6 @@ pub mod header {
     pub const BEAT: u32 = 40;
     pub const PITCH_BEND_ST: u32 = 44;
     pub const BIRTH_COUNTER: u32 = 48;
-    // The host's transport and track records, as `pact_set_transport` and
-    // `pact_set_track_info` copy them, with the values worked out from them.
     /// The transport record's flags (u32).
     pub const TRANSPORT_FLAGS: u32 = 52;
     pub const TIME_SIG_NUM: u32 = 56;
@@ -133,7 +129,7 @@ pub struct CheckedTelemetry {
 #[derive(Debug, Clone)]
 pub struct CheckedField {
     pub decl: FieldDecl,
-    pub offset: u32, // absolute for state fields; relative to voice_ptr for voice fields
+    pub offset: u32,
     pub size: u32,
 }
 
@@ -191,21 +187,21 @@ pub struct CheckedProgram {
     pub voice_by_name: BTreeMap<String, usize>,
     pub voice_adsr_offsets: Vec<u32>,
 
-    pub process_fn: Option<usize>, // index into program.functions
-    pub helper_fns: Vec<usize>,    // indices into program.functions
+    pub process_fn: Option<usize>,
+    pub helper_fns: Vec<usize>,
     /// `fn track_changed()`, run when the host sends track information.
     pub track_changed_fn: Option<usize>,
     pub fn_by_name: BTreeMap<String, usize>,
 
     pub tools: Vec<CheckedTool>,
-    pub arg_patterns: BTreeMap<String, (u32, u32)>, // key -> (offset, byte_len) for `"key":`
+    pub arg_patterns: BTreeMap<String, (u32, u32)>,
     pub data_blobs: Vec<DataBlob>,
 
     pub params_base: u32,
     pub telemetry_base: u32,
     pub state_base: u32,
     pub voices_base: u32,
-    pub dynamic_end: u32, // reset zeros [state_base..dynamic_end]
+    pub dynamic_end: u32,
     pub io_base: u32,
     pub initial_pages: u32,
 
@@ -286,7 +282,6 @@ impl<'a> Checker<'a> {
     }
 
     fn run(&mut self, program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
-        // 1. Validate plugin header & entry points.
         let is_instrument = program.plugin.category == PluginCategory::Instrument;
         let in_ch = program
             .plugin
@@ -329,7 +324,6 @@ impl<'a> Checker<'a> {
             0
         };
 
-        // 2. Index functions & locate optional `process`.
         let mut fn_by_name = BTreeMap::new();
         let mut process_fn = None;
         let mut track_changed_fn = None;
@@ -405,7 +399,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // 3. Lay out params, telemetry, state, voices.
         let mut cursor = HEADER_BYTES;
         let params_base = align_up(cursor, 8);
         cursor = params_base;
@@ -564,7 +557,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // 4. Validate field initializers & all function/voice/tool bodies.
         let env = TypeEnv {
             params: &params,
             param_by_name: &param_by_name,
@@ -589,7 +581,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Check helper functions & process
         for (idx, f) in program.functions.iter().enumerate() {
             let ctx = if Some(idx) == process_fn {
                 ContextKind::Process
@@ -601,19 +592,16 @@ impl<'a> Checker<'a> {
             self.check_fn(&env, f, ctx);
         }
 
-        // Check voice functions
         if let Some(vb) = &program.voice {
             if let Some(on_note) = &vb.on_note {
                 self.check_fn(&env, on_note, ContextKind::VoiceOnNote);
             }
             self.check_fn(&env, &vb.render, ContextKind::VoiceRender);
-            // Voice allocator uses exp2_f32 for MIDI -> Hz (and pitch bend).
             self.used
                 .math_imports
                 .insert(pact_spec::abi::math_imports::EXP2_F32);
         }
 
-        // Check tools
         let mut seen_tools = BTreeSet::new();
         for t in &program.tools {
             if !seen_tools.insert(t.name.clone()) {
@@ -632,7 +620,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // 5. Build and validate Manifest.
         let audio_inputs = if in_ch > 0 {
             vec![BusSpec {
                 name: "Main".into(),
@@ -738,7 +725,6 @@ impl<'a> Checker<'a> {
             return Err(std::mem::take(&mut self.errors));
         }
 
-        // 6. Lay out static read-only data blobs AFTER dynamic state/voices.
         let mut data_cursor = align_up(dynamic_end, 16);
         let mut data_blobs = Vec::new();
 
@@ -1385,7 +1371,6 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { op, left, right } => {
                 let lty = self.check_expr(env, left, locals, ctx, None);
                 let rty = self.check_expr(env, right, locals, ctx, Some(&lty));
-                // Allow Int literal on left to promote to F32 if right is F32.
                 let lty = if lty == ValueType::I32
                     && rty == ValueType::F32
                     && matches!(left.kind, ExprKind::Int(_))
@@ -1447,7 +1432,6 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                // Builtin casts
                 if callee == "f32" {
                     if args.len() != 1 {
                         self.error(expr.span, "`f32(...)` expects 1 argument", None);
@@ -1503,7 +1487,6 @@ impl<'a> Checker<'a> {
                     return ValueType::F32;
                 }
 
-                // Builtin scalar & oscillator functions
                 let builtin_arity: Option<usize> = match callee.as_str() {
                     "sin" => {
                         self.used.math_imports.insert(m::SIN_F32);
@@ -1594,7 +1577,6 @@ impl<'a> Checker<'a> {
                     return ValueType::F32;
                 }
 
-                // User helper function
                 if let Some(&idx) = env.fn_by_name.get(callee) {
                     let f = &env.functions[idx];
                     if f.name == "process" || f.name == "track_changed" {

@@ -3,8 +3,6 @@ use philoop_music::length::Tail;
 #[cfg(not(test))]
 use rfd::FileDialog;
 
-/// File dialogs start in the song's saved folder, or where the system
-/// chooses for an untitled song.
 #[cfg(not(test))]
 fn dialog(saved: Option<&std::path::Path>) -> FileDialog {
     match saved.and_then(std::path::Path::parent) {
@@ -15,11 +13,10 @@ fn dialog(saved: Option<&std::path::Path>) -> FileDialog {
 
 impl Studio {
     pub fn open(&mut self) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
-        // Rehearsals choose the file themselves, never through a system picker.
         #[cfg(not(test))]
         let picked = {
             let start = match self.saved_path.as_deref() {
@@ -41,10 +38,8 @@ impl Studio {
         }
     }
 
-    /// Ask to trust and open a `.phlp` song chosen from a dialog or dropped on
-    /// the window.
     pub(crate) fn prompt_open(&mut self, path: PathBuf) {
-        if self.playing {
+        if self.playing() {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
@@ -60,14 +55,10 @@ impl Studio {
         self.status = "Copied song path".into();
     }
 
-    /// FILE › Save as…: like FL Studio, save a standalone copy under a new
-    /// name and continue editing as that song.
     pub fn save_as(&mut self, _: &Song) {
         self.save_song_as(None);
     }
 
-    /// Choose what happens after the end, then the file, like a DAW's
-    /// export dialog.
     pub fn export(&mut self, _: &Song) {
         if self.exporting {
             return;
@@ -123,8 +114,6 @@ impl Studio {
             return;
         }
         let current = std::mem::replace(&mut self.dialog, Dialog::None);
-        // An Escape or pointer release in this input batch was made before
-        // the musician could see a newly arrived failure.
         let first = std::mem::take(&mut self.failures.unseen);
         let hold = first;
         let title = match current {
@@ -157,7 +146,6 @@ impl Studio {
             .disable_body(first)
             .show(ctx, |ui| {
                 let mut stay = self.panel(ui, song, &current);
-                // The save question and New session modal draw their own footers.
                 if matches!(current, Dialog::Unsaved(_) | Dialog::NewSession) {
                     return stay;
                 }
@@ -221,7 +209,6 @@ impl Studio {
             Dialog::Settings => {
                 let Some(s) = song else { return false };
                 let playlist = s.pages.is_some();
-                // Show the saved or previewed meter. Each choice is one edit.
                 let mut meter: [u64; 2] = s.meter.into();
                 ui.label(RichText::new("Time signature").strong());
                 ui.add_enabled_ui(playlist, |ui| {
@@ -265,7 +252,7 @@ impl Studio {
                     .ok()
                     .filter(|m| *m != s.meter)
                 {
-                    self.page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
+                    self.edit(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
                 }
                 if let Some(d) = &s.pages {
                     ui.add_space(12.);
@@ -284,7 +271,7 @@ impl Studio {
                         );
                     });
                     if law != d.view.pan_law {
-                        self.page_write(json!({"op":"pan_law","pan_law":law}));
+                        self.edit(json!({"op":"pan_law","pan_law":law}));
                     }
                 }
             }
@@ -313,8 +300,6 @@ impl Studio {
             }
             Dialog::Export => {
                 if let Some(s) = song {
-                    // Like FL Studio, a selection or section has the same
-                    // choice as the whole song.
                     ui.label(match (&self.range, self.order.first()) {
                         (None, None) => "After the full song ends".into(),
                         (None, Some(section)) => format!("{section}. After it ends:"),

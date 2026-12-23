@@ -19,9 +19,9 @@ pub use arrange::{arrange, beat_frame, span};
 pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
-    advance_history, apply_edits, difference, edit_history, inspect_history, mix_graph, project,
-    project_edits, project_with_registry, render, reserve_import, retained_inputs, save_snapshot,
-    save_workspace, track_channels, vacant_workspace, write_stem, Playback,
+    advance_history, apply_edits, copy_workspace, difference, edit_history, inspect_history,
+    mix_graph, project, project_edits, project_with_registry, render, reserve_import,
+    retained_inputs, save_as, track_channels, vacant_workspace, write_stem, Playback, SavedSong,
 };
 mod audio;
 mod evidence;
@@ -130,8 +130,6 @@ impl Session {
     }
     pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
         ensure!(!self.prepared(), "session already prepared");
-        // Like a DAW, an open output stays open. The song goes in place of a
-        // dry reference.
         if let Some(audio) = self.audio.as_mut().filter(|a| a.plays(block, output)) {
             return audio.install(&self.score, registry, self.version);
         }
@@ -161,9 +159,6 @@ impl Session {
             }
         }
     }
-    /// Keep prepared playback in step with the song. Like FL Studio,
-    /// playback goes on through any change: one the running graph cannot
-    /// take builds the graph again.
     fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
         let Some(audio) = self.audio.as_mut().filter(|a| a.prepared()) else {
             return Ok(());
@@ -260,8 +255,6 @@ impl Session {
         };
         if let Some(audio) = self.audio.as_mut() {
             let state = audio.engine.status();
-            // Reading also starts the meters over, so the next Play
-            // begins from silence.
             let heard = audio.levels();
             if state.playing && state.epoch == self.stop.epoch() {
                 for (id, peak) in heard.tracks {
@@ -323,13 +316,10 @@ impl Session {
             return Ok(());
         }
         let horizon = self.score.horizon();
-        // Without a selection, Play covers the whole song and the silence
-        // after it. A seek keeps the current route.
         let song = cmd.get("visits").is_none() && (op == "play" || self.audio()?.song);
         let visits = if let Some(v) = cmd.get("visits") {
             let list = v.as_array().context("expected visits")?;
             ensure!((1..=65536).contains(&list.len()), "invalid visit count");
-            // A selection can reach into the empty bars after the end.
             let clock = Clock::new(self.score.rate, horizon, &self.score.raw)?;
             list.iter()
                 .map(|v| clock.span(&self.score.raw, v))
@@ -346,8 +336,6 @@ impl Session {
         let frame = cmd
             .get("frame")
             .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
-        // Like a DAW, Play starts at once wherever it is. A jump moves a
-        // playing mix there, as at the loop point.
         let jump = cmd
             .get("jump")
             .map_or(Ok(false), |v| v.as_bool().context("jump flag"))?;
@@ -376,13 +364,10 @@ impl Session {
         a.song = song;
         Ok(())
     }
-    /// Repeat follows the end of the song while it plays.
     fn follow_end(&mut self, frames: u64) {
         let end = self.score.frames;
         if end != frames {
             if let Some(a) = self.audio.as_mut().filter(|a| a.song) {
-                // The edit stands even if the queue is momentarily full. The
-                // next Play or seek installs the new end.
                 let _ = a.engine.set_wrap(self.stop.epoch(), end);
             }
         }
@@ -489,16 +474,12 @@ impl Session {
             .as_ref()
             .map(|p| p.inverse.clone())
             .unwrap_or_default();
-        // Undo the transient draft without validating an intermediate state.
-        // A repair can be the only thing making an old score playable.
         let restore_preview = self
             .preview
             .as_ref()
             .map(|p| p.edits.clone())
             .unwrap_or_default();
         self.score.restore_with_keys(&diff, &mut keys);
-        // Compose before applying. Every discarded path must keep its exact
-        // stored representation, including decimal beats near frame boundaries.
         let mut receipt_inverse = Vec::new();
         let final_group = (|| {
             if op == "cancel" {
@@ -513,8 +494,6 @@ impl Session {
             Ok(inv) => inv,
             Err(e) => {
                 self.score.restore(&restore_preview);
-                // An invalid channel layout must never keep an earlier audible
-                // preview of this gesture active after the release failed.
                 if e.is::<score::LayoutConflict>()
                     && self.preview.as_ref().is_some_and(|p| p.id == id)
                 {
@@ -539,9 +518,6 @@ impl Session {
         let solo_changed = was_silenced != self.score.silenced;
         if let Err(e) = self.follow(&keys, solo_changed, self.version + 1) {
             if op == "cancel" {
-                // Cancelling must always discard the draft, even if a
-                // newly prepared sink cannot admit the prior media. The
-                // output stays open.
                 self.stop.stop();
                 self.rest();
             } else {
@@ -616,9 +592,6 @@ impl Session {
             seq.checked_sub(self.store.seq) == Some(batches.len() as u64),
             "noncontiguous workspace changes"
         );
-        // Roll back any local drafts and replay the complete suffix before
-        // publishing its token or changing history. A failed replay restores
-        // the old view until verification replaces it with a full snapshot.
         let mut keys = Keys::new();
         let was_silenced = self.score.silenced.clone();
         let frames = self.score.frames;
@@ -638,8 +611,6 @@ impl Session {
         if let Some(history) = h {
             self.history = history;
         } else {
-            // Multiple peer transactions can arrive in a single poll. A
-            // later reversal must not hide an intervening solo change.
             for (sequence, edits) in (self.store.seq + 1..=seq).zip(&batches) {
                 self.history.observe(edits, sequence);
             }
@@ -659,8 +630,6 @@ impl Session {
             self.rest();
         }
         self.follow_end(frames);
-        // Every accepted change has exactly one ordered edit notification,
-        // even if installing the same revision in the audio engine fails.
         let mut change = self.reply(&all, None);
         change["kind"] = json!("external");
         out.push(change);
@@ -710,8 +679,6 @@ impl Session {
                 Event::External(edits, seq, h) => {
                     self.store.generation += 1;
                     if self.blocked {
-                        // The writer may already have queued later deltas.
-                        // Only a verified reset can bridge a replay failure.
                         continue;
                     }
                     if !self.pending.is_empty() {
@@ -758,9 +725,6 @@ impl Session {
                             if let Some(audio) =
                                 self.audio.as_mut().filter(|audio| audio.prepared())
                             {
-                                // Like FL Studio, the song plays on through
-                                // any change. One the running graph cannot
-                                // take builds the graph again.
                                 score.rides = self.score.rides.clone();
                                 let next = self.version + 1;
                                 let played = match &compatible {
@@ -780,9 +744,6 @@ impl Session {
                                     out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
                                 }
                             } else if self.audio.as_ref().is_some_and(|a| a.rate() != score.rate) {
-                                // An open output holds no song to keep in
-                                // step, unless the song moves to another
-                                // rate. Nothing plays to stop.
                                 self.release();
                             }
 

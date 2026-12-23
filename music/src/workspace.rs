@@ -1,5 +1,3 @@
-//! Cold project operations. Compilation, input checks and auditions precede
-//! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
 mod asset_lock;
 mod follow;
@@ -14,6 +12,7 @@ pub use reversal::{advance_history, edit_history};
 mod revision;
 #[cfg(test)]
 mod saving;
+mod snapshot;
 use layout::import;
 pub use layout::track_channels;
 use playback::listen;
@@ -21,6 +20,7 @@ pub(crate) use playback::Wav;
 pub use playback::{render, write_stem};
 pub(crate) use revision::valid_hash;
 use revision::{check_files, view};
+pub use snapshot::{copy_workspace, save_as, SavedSong};
 
 use crate::{
     arrange::{arrange, names, object, rows},
@@ -75,9 +75,6 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
             .as_array()
             .filter(|p| !p.is_empty() && p.iter().all(Value::is_string))
             .context("invalid edit path")?;
-        // Playlist maps are optional until the first row. Materialize just
-        // that collection, so the inverse removes it again on Undo. Never
-        // fabricate a missing instrument, clip or event for a field edit.
         if score["playlist"].is_object() && e.get("value").is_some() {
             let kind = path[0].as_str().unwrap();
             if (path.len() == 2 || (path.len() == 3 && kind == "tracks" && path[1] == "backing"))
@@ -100,9 +97,6 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 }
             }
         }
-        // Master is always there, but its row only once a field differs
-        // from its default. Writing any field a track row holds makes the
-        // row, and the score's checks refuse one Master cannot hold.
         if path.len() == 3
             && path[0] == "tracks"
             && path[1] == "backing"
@@ -130,10 +124,10 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
     Ok(())
 }
 
-// Decimal beat arithmetic integrates exact digits. A JSON Number client may
-// return a different spelling of the same binary64 float. If a field will
-// be omitted from history, its replacement must not reach the score. Recurse
-// even into a changed span so editing one endpoint preserves the other.
+// EXTERNAL: Decimal beat arithmetic integrates exact digits. A JSON Number client may
+//   return a different spelling of the same binary64 float. If a field will
+//   be omitted from history, its replacement must not reach the score. Recurse
+//   even into a changed span so editing one endpoint preserves the other.
 fn preserve_numbers(before: &Value, after: &mut Value) {
     match (before, after) {
         (Value::Object(old), Value::Object(new)) => {
@@ -157,13 +151,8 @@ fn preserve_numbers(before: &Value, after: &mut Value) {
     }
 }
 
-// Compute the same net fields as a cold transaction on just the touched
-// rows. A control gesture needs only its parameter map, never module bytes.
 pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     if edits.iter().any(crate::score::routing) {
-        // A monitor can bypass or reconnect one existing patch. Derive the
-        // same parking slot as the graph editor. Never trust caller-supplied
-        // bypass metadata, even on a private audition.
         let e = &edits[0];
         let track = e["path"][1].as_str().context("Expected track")?;
         ensure!(
@@ -227,8 +216,6 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
     gesture_receipt(before, edits)
 }
 
-// A rollback log must run in reverse execution order. A receipt describes
-// the resulting score, independently of the order controls were touched.
 fn gesture_receipt(before: Value, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut next = before.clone();
     apply(&mut next, edits)?;
@@ -236,11 +223,6 @@ fn gesture_receipt(before: Value, edits: &[Value]) -> Result<(Vec<Value>, Vec<Va
     Ok((difference(&before, &next), difference(&next, &before)))
 }
 
-// Log what actually changed, including implicit parents. Followers must be
-// able to replay this list on the unmodified score. Preserve whole processor
-// changes as a unit, but keep ordinary control edits incremental. Existing
-// playlist rows are independently editable down to each hit's fields. New
-// or deleted rows retain their whole identity for conflict checks.
 pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
     fn visit(old: &Value, new: &Value, path: &mut Vec<String>, edits: &mut Vec<Value>) {
         let keys = old
@@ -271,10 +253,6 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 3 => processor && key == "params",
                 _ => false,
             };
-            // The optional panel collection carries no musical identity of
-            // its own. Record the first and last instruments as rows too.
-            // A final deletion follows the rows to replay an omitted map
-            // exactly, including in projects which distinguish it from {}.
             let panels = path.len() == 2 && path[0] == "playlist" && key == "panels";
             if panels && b.is_none() && old[key].is_object() {
                 visit(&old[key], &json!({}), path, edits);
@@ -368,15 +346,16 @@ fn read_state(
 ) -> Result<Checkpoint> {
     let mut db = admission::open(path, false)?;
     let tx = db.transaction()?;
-    let (id, last) = store::head(&tx)?;
-    let token = format!("{id}.{last}");
     let admission::Verified {
+        identity: id,
+        last,
         origin: base,
         score,
         pins,
         position,
         end,
     } = admission::verify(&tx, shift)?;
+    let token = format!("{id}.{last}");
     let actions = reversal::describe(&tx, &score, actor, shift)?;
     let history = match history_actor {
         Some(owner) if score.get("playlist").is_some() => {
@@ -411,7 +390,6 @@ pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;
     let (mut v, _, base) = read_base(&path, 0)?;
     import(&mut v, &root(&path)?)?;
-    // A live session moves the end itself and needs the same floor.
     v["floor"] = json!(crate::length::floor(&base["project"])?);
     Ok(v)
 }
@@ -546,7 +524,9 @@ pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE, no deletion
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
     let file = options.open(name)?;
     file.try_lock()
@@ -554,207 +534,6 @@ pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
-/// relative files referenced by the snapshot into `dest`'s folder.
-///
-/// Uses SQLite `VACUUM INTO` so an active reader/session on `src` stays open.
-/// When `overwrite` is false, refuses an occupied destination. When true,
-/// atomically replaces `dest`.
-pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) -> Result<Value> {
-    save_snapshot(src, dest, overwrite, shared, None).map(|(view, _)| view)
-}
-
-/// A desktop overwrite compares the complete database observed at Open or
-/// the previous Save. A score digest alone cannot identify divergent history.
-pub fn save_snapshot(
-    src: &Path,
-    dest: &Path,
-    overwrite: bool,
-    shared: bool,
-    observed: Option<&str>,
-) -> Result<(Value, String)> {
-    let src = src.canonicalize()?;
-    graph::editable(dest)?;
-    let src_dir = root(&src)?;
-    let dest_dir = root(dest)?;
-    let check_destination = || -> Result<()> {
-        if let Some(expected) = observed {
-            ensure!(
-                philoop_engine::batch::sha(dest).is_ok_and(|digest| digest == expected),
-                "The saved song changed. Your working copy is intact. Use Save As."
-            );
-        }
-        Ok(())
-    };
-    check_destination()?;
-    let _reservation = if overwrite {
-        Some(reserve(dest)?)
-    } else {
-        None
-    };
-    let check_target = || -> Result<()> {
-        if !overwrite {
-            return vacant_workspace(dest);
-        }
-        no_sidecars(dest)?;
-        match std::fs::symlink_metadata(dest) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-            Ok(meta) => {
-                ensure!(
-                    meta.is_file() && !meta.file_type().is_symlink(),
-                    "Destination must be a regular workspace file"
-                );
-                ensure!(
-                    dest.canonicalize()? != src,
-                    "Destination must differ from the active working copy"
-                );
-            }
-        }
-        Ok(())
-    };
-    check_target()?;
-
-    // Take a consistent point-in-time snapshot into a private temporary folder.
-    let stage_dir = tempfile::tempdir()?;
-    let snap = stage_dir.path().join("snapshot.phlp");
-    {
-        let db = store::retry_journal(|| connect(&src, false))?;
-        db.execute("VACUUM INTO ?1", [snap.to_str().context("snapshot path")?])?;
-    }
-
-    // Verify the snapshot and read every pinned asset it knows about.
-    // Keep the folder guard outside the closure so rollback is protected too.
-    let mut assets = None;
-    let mut created_files = vec![];
-    let mut created_dirs: Vec<PathBuf> = vec![];
-    let sync = (|| -> Result<(Value, String)> {
-        let mut staged = {
-            let mut snap_db = open_database(&snap, false)?;
-            let tx = snap_db.transaction()?;
-            admission::verify(&tx, 0)?;
-            let pins = evidence::pins(&tx)?;
-            let pins = object(&pins)?;
-            // Keep the directory nonempty while waiting. A failed first
-            // save may otherwise remove it and split Unix directory locks.
-            let staged = staged_file(&dest_dir, shared)?;
-            // Take the song reservation first (for overwrite), then the folder.
-            // Even different song names can adopt each other's staged inputs.
-            if !pins.is_empty() {
-                assets = Some(asset_lock::acquire(&dest_dir)?);
-                ensure!(root(dest)? == dest_dir, "Song folder changed. Try again.");
-                check_target()?;
-                check_destination()?;
-            }
-            if src_dir != dest_dir {
-                for (name, digest_val) in pins {
-                    let digest = digest_val.as_str().context("pin hash")?;
-                    ensure!(
-                        Path::new(name)
-                            .components()
-                            .all(|c| matches!(c, std::path::Component::Normal(_))),
-                        "invalid pinned file path: {name}"
-                    );
-                    let to = dest_dir.join(name);
-                    match std::fs::symlink_metadata(&to) {
-                        Ok(meta) => {
-                            ensure!(
-                                meta.is_file() && !meta.file_type().is_symlink(),
-                                "{} already exists and is not a regular file",
-                                to.display()
-                            );
-                            ensure!(
-                                evidence::verify(None, &dest_dir, name, digest, &mut [0; 65536])?,
-                                "{} already exists with different contents. Choose another folder.",
-                                to.display()
-                            );
-                            continue;
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
-                    }
-                    if let Some(parent) = to.parent() {
-                        let mut missing = vec![];
-                        let mut cur = parent;
-                        while cur != dest_dir && !cur.exists() {
-                            missing.push(cur.to_owned());
-                            cur = cur.parent().context("asset parent")?;
-                        }
-                        for dir in missing.into_iter().rev() {
-                            std::fs::create_dir(&dir)?;
-                            created_dirs.push(dir);
-                        }
-                    }
-                    let mut staged_asset =
-                        staged_file(to.parent().context("asset parent")?, shared)?;
-                    let src_file = src_dir.join(name);
-                    if src_file.is_file() {
-                        std::io::copy(&mut std::fs::File::open(&src_file)?, &mut staged_asset)?;
-                    } else {
-                        let mut q = tx.prepare(
-                            "SELECT part,data FROM evidence WHERE digest=? ORDER BY part",
-                        )?;
-                        let mut rows = q.query([digest])?;
-                        let mut pos = 0_i64;
-                        while let Some(row) = rows.next()? {
-                            ensure!(row.get::<_, i64>(0)? == pos, "archive gap for {name}");
-                            staged_asset.write_all(row.get_ref(1)?.as_blob()?)?;
-                            pos += 1;
-                        }
-                        ensure!(pos > 0, "missing pinned file {name}");
-                    }
-                    staged_asset.flush()?;
-                    staged_asset.as_file().sync_all()?;
-                    ensure!(
-                        philoop_engine::batch::sha(staged_asset.path())? == digest,
-                        "workspace input changed: {name}"
-                    );
-                    staged_asset.persist_noclobber(&to)?;
-                    created_files.push((to, name.clone(), digest.to_owned()));
-                }
-            }
-            staged
-        };
-
-        #[cfg(test)]
-        saving::after_assets()?;
-        std::io::copy(&mut std::fs::File::open(&snap)?, &mut staged)?;
-        staged.flush()?;
-        staged.as_file().sync_all()?;
-        let verified = read(staged.path(), 0)?.0;
-        let stamp = philoop_engine::batch::sha(staged.path())?;
-        if overwrite {
-            no_sidecars(dest)?;
-            check_destination()?;
-            staged.persist(dest)?;
-        } else {
-            vacant_workspace(dest)?;
-            staged.persist_noclobber(dest)?;
-        }
-        Ok((verified, stamp))
-    })();
-    if let Err(mut e) = sync {
-        for (file, name, digest) in created_files.into_iter().rev() {
-            // A non-cooperating program may have replaced our copy.
-            if !(file.symlink_metadata().is_ok_and(|m| m.is_file())
-                && evidence::verify(None, &dest_dir, &name, &digest, &mut [0; 65536])
-                    .unwrap_or(false))
-            {
-                e = e.context(format!("Could not verify staged input {}", file.display()));
-            } else if let Err(err) = std::fs::remove_file(&file) {
-                e = e.context(format!(
-                    "Cannot remove staged input {}: {err}",
-                    file.display()
-                ));
-            }
-        }
-        for dir in created_dirs.into_iter().rev() {
-            let _ = std::fs::remove_dir(dir);
-        }
-        return Err(e);
-    }
-    sync
-}
 fn exact(v: &Value, r: &Value) -> Result<()> {
     ensure!(
         v["token"] == string(r, "expected")?,
@@ -772,8 +551,6 @@ fn save(
     inverse: Option<&[Value]>,
 ) -> Result<Value> {
     let actor = string(r, "actor")?;
-    // Detect a path replacement during preflight/render, even on a
-    // retained asset. Re-read through the same immutable file pins.
     check_files(&v["project"], &root(path)?, &v["files"])?;
     let _reservation = reserve(&path.canonicalize()?)?;
     let mut db = connect(path, true)?;
@@ -803,8 +580,6 @@ fn save(
     };
     let action = if shift == 0 {
         tx.execute("DELETE FROM history WHERE position>?", [pos])?;
-        // Consecutive cold drag samples share one cursor position. Keep
-        // every durable delta, token and receipt in the append-only log.
         let extend =
             if let Some(label) = gesture {
                 pos>0 && tx.query_row(
@@ -943,7 +718,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
             "Keep the Playlist. Remove individual clips or tracks instead."
         );
-        // A bypassed patch can still be compiled before accepting its source.
         if raw.get("playlist").is_some() {
             let mut connected = BTreeSet::new();
             for (_, track) in rows(&raw, "tracks")? {
@@ -969,8 +743,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             } else {
                 pins[name] = hash.clone();
             }
-            // A historical pin may have no retained evidence. Only
-            // archive reintroduced bytes when this writer supplies their pin.
             if v["files"].get(name).is_none() {
                 added[name] = hash.clone();
             }
@@ -1126,12 +898,10 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
             return arrange(&r["project"], &r["score"]);
         }
         "create" => {
-            // The song grows and shrinks with its content. There is no length to set.
             ensure!(
                 r.get("frames").is_none(),
                 "A song has no fixed length. It ends after its last note or clip."
             );
-            // Without a project the song starts from one frame of silence.
             let p = if r.get("project").is_some() && r.get("score") == Some(&Value::Null) {
                 let base = r["project"].clone();
                 ensure!(
@@ -1188,8 +958,6 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
         _ => {}
     }
     let path = path.canonicalize()?;
-    // Playlist undo always appends a checked inverse. Resolve the receipt
-    // again under the expected head.
     if matches!(op, "undo" | "redo") {
         let (current, _) = read(&path, 0)?;
         exact(&current, &r)?;
@@ -1237,7 +1005,6 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
             let audio = render(&path, string(&r, "expected")?, start, stop, registry)?;
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
-        // The whole song or a range keeps, cuts or wraps its tail.
         "export" => playback::export(
             &path,
             &v,

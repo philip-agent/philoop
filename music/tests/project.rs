@@ -1,6 +1,5 @@
-//! Native workspace and exact playback/export proof. No device or Python.
 use anyhow::{ensure, Result};
-use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
+use philoop_music::{copy_workspace, project, render, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
 use std::time::Instant;
 #[test]
@@ -20,10 +19,7 @@ fn two_writers_and_saved_copy() -> Result<()> {
     }
     assert_eq!(human.span(&json!("a"))?, [0, 1024]);
     let copy = d.path().join("copy.phlp");
-    assert_eq!(
-        save_workspace(&db, &copy, false, false)?["digest"],
-        next["digest"]
-    );
+    assert_eq!(copy_workspace(&db, &copy)?["digest"], next["digest"]);
     assert!(project(
         &db,
         json!({"op":"inspect","offset":-1,"expected":next["token"]})
@@ -170,7 +166,6 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
         f.write_sample(if i == 0 { 16384i16 } else { 0 })?;
     }
     f.finalize()?;
-    // Two decimal spellings of one JS Number straddle the rounding boundary.
     let exact: Value = serde_json::from_str("0.0088124999999999992")?;
     let js = json!(0.0088125);
     assert_eq!(exact.as_f64(), js.as_f64());
@@ -244,7 +239,6 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
         json!({"path":["tracks","clicks","gain"],"value":0.25}),
     )?;
     check(&mut s, &exact, 211)?;
-    // The unchanged endpoint of a genuinely different span is still exact.
     commit(&mut s, "shorten", span(&js, 212))?;
     check(&mut s, &exact, 211)?;
     let boundary = json!("141/16000");
@@ -325,8 +319,6 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
         &db,
         json!({"op":"undo","actor":"a","expected":next["token"]}),
     )?;
-    // Simulate missing archived media after an Undo.
-    // Only a fresh explicit reactivation may retain the returned bytes.
     rusqlite::Connection::open(&db)?.execute("DELETE FROM evidence", [])?;
     let prior = project(
         &db,
@@ -363,7 +355,7 @@ fn session_and_saved_copy() -> Result<()> {
     let db = d.path().join("song.phlp");
     let v = project(&db, json!({"op":"create"}))?;
     let copy = d.path().join("copy.phlp");
-    let saved = save_workspace(&db, &copy, false, false)?;
+    let saved = copy_workspace(&db, &copy)?;
     assert_eq!(saved["digest"], v["digest"]);
     let mut s = Session::open_native(&db, "pianist", Stop::default())?;
     assert_eq!(s.status()["token"], v["token"]);
@@ -401,7 +393,6 @@ fn timing_controls() -> Result<()> {
 fn empty_philoop_graph_identity() -> Result<()> {
     let d = tempfile::tempdir()?;
     let v = project(&d.path().join("w.phlp"), json!({"op":"create"}))?;
-    // An empty song is one bar long.
     assert_eq!(v["frames"], 96000);
     assert_eq!(
         v["project_sha256"],
@@ -447,7 +438,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
             assert!(project(&copy,json!({"op":op,"out":out,"actor":"player","expected":later["token"],"since":first["token"],"name":"missing","edits":[{"path":["tracks","new","pan"],"value":0.8}]})).is_err(),"{sql} {op}");
             assert_eq!(snapshot()?, before);
         }
-        assert!(save_workspace(&copy, &out, false, false).is_err(), "{sql}");
+        assert!(copy_workspace(&copy, &out).is_err(), "{sql}");
         assert_eq!(snapshot()?, before);
     }
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -463,7 +454,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
         let file = dir.path().join(format!("copy.phlp{suffix}"));
         std::fs::write(&file, b"occupied")?;
         let count = std::fs::read_dir(dir.path())?.count();
-        assert!(save_workspace(&path, &out, false, false).is_err());
+        assert!(copy_workspace(&path, &out).is_err());
         assert_eq!(std::fs::read(&file)?, b"occupied");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), count);
         std::fs::remove_file(file)?;
@@ -480,8 +471,6 @@ fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
     let expected = std::fs::read(&path)?;
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE workspace SET cursor=888; UPDATE evidence SET data=randomblob(length(data))")?;
-    // A small page cache only encourages a spill. Flush dirty pages while
-    // the transaction is still open so the copied pair needs real rollback.
     db.cache_flush()?;
     let hot = dir.path().join("hot.phlp");
     let log = dir.path().join("hot.phlp-journal");

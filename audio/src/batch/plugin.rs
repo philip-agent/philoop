@@ -1,4 +1,3 @@
-//! Native CLAP & VST3 plugin dispatch for Batch renders, probes, and monitor workers.
 use super::*;
 use crate::plugin::{
     self, vst3::Vst3Plugin, PluginEvent, PluginFormat, PluginInstance, ProcessMode, TransportInfo,

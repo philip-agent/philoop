@@ -1,8 +1,3 @@
-//! Working folders for desktop songs and explicit Save / Save as… like FL
-//! Studio. Every open desktop song runs in an isolated working copy so edits
-//! stay uncommitted until the musician saves. A working copy that outlives
-//! its Philoop, after a crash or a power cut, becomes a backup like FL
-//! Studio's autosaves, for FILE › Revert to last backup.
 use super::*;
 use chrono::{DateTime, Local, NaiveDateTime};
 use std::{
@@ -195,7 +190,6 @@ fn leftover(
         .file_stem()
         .context("Missing song name")?
         .to_string_lossy();
-    // The title names a folder, so it must be one plain name.
     let title = note["title"]
         .as_str()
         .filter(|title| plain(title))
@@ -252,15 +246,12 @@ fn folder_name(stem: &str) -> &str {
     }
 }
 
-/// Whether `name` is a single file name, with no folders, drive or dots.
 fn plain(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name)
         && parts.next().is_none()
 }
 
-/// Write a backup of `song` named as FL Studio names an autosave, in a
-/// folder of its own so its pinned files never meet another song's.
 fn keep(song: &Path, backups: &Path, title: &str, at: SystemTime) -> Result<PathBuf> {
     fs::create_dir_all(backups)?;
     let name = autosave(title, DateTime::<Local>::from(at).naive_local());
@@ -277,18 +268,16 @@ fn keep(song: &Path, backups: &Path, title: &str, at: SystemTime) -> Result<Path
         }
     };
     let backup = folder.join(format!("{title}.{EXTENSION}"));
-    if let Err(e) = music::save_workspace(song, &backup, false, true) {
+    if let Err(e) = music::save_as(song, &backup) {
         let _ = fs::remove_dir_all(&folder);
         return Err(e);
     }
-    // Like an autosave, the backup dates from the last change it holds.
     if let Ok(file) = fs::File::options().write(true).open(&backup) {
         let _ = file.set_modified(at);
     }
     Ok(backup)
 }
 
-/// When anything in a working folder last changed.
 fn changed(dir: &Path) -> SystemTime {
     fs::read_dir(dir)
         .into_iter()
@@ -299,14 +288,10 @@ fn changed(dir: &Path) -> SystemTime {
         .unwrap_or_else(SystemTime::now)
 }
 
-/// FL Studio's name for an autosave, such as `Groove (autosaved on
-/// 12-19-2026 at 9h05)`.
 fn autosave(title: &str, at: NaiveDateTime) -> String {
     format!("{title} (autosaved on {})", at.format("%m-%d-%Y at %-Hh%M"))
 }
 
-/// A backup folder's song title, when it was autosaved and, for one of
-/// several from the same minute, its number after `_`.
 fn backup(name: &str) -> Option<(&str, NaiveDateTime, u32)> {
     let (name, n) = match name.rsplit_once('_') {
         Some((name, n))
@@ -354,7 +339,6 @@ pub fn last_backup(backups: &Path, title: &str) -> Option<PathBuf> {
         .map(|(_, song)| song)
 }
 
-/// Like FL Studio, keep the newest `keep` backups and let the oldest go.
 fn prune(backups: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(backups) else {
         return;
@@ -374,25 +358,20 @@ fn prune(backups: &Path, keep: usize) {
     }
 }
 
-/// Save a song explicitly like FL Studio's Save and Save as…. Writes an
-/// atomic snapshot of `working` (plus any pinned media/source files it
-/// references) to `dest`. When `overwrite` is true, atomically replaces
-/// `dest` (for saving an already-named song). When false, refuses an
-/// occupied destination without touching anything.
-pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
-    save_observed(working, dest, overwrite, None).map(|(view, _)| view)
+pub fn save_as(working: &Path, dest: &Path) -> Result<(Value, music::SavedSong)> {
+    check_destination(working, dest)?;
+    music::save_as(working, dest)
 }
 
-pub(crate) fn save_observed(
-    working: &Path,
-    dest: &Path,
-    overwrite: bool,
-    observed: Option<&str>,
-) -> Result<(Value, String)> {
+pub(super) fn save(song: &mut music::SavedSong) -> Result<Value> {
+    check_destination(song.working(), song.path())?;
+    song.save()
+}
+
+fn check_destination(working: &Path, dest: &Path) -> Result<()> {
     let working = working.canonicalize()?;
     let work_dir = working.parent().context("Missing working folder")?;
-    let name = dest
-        .file_stem()
+    dest.file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| is_song_path(dest) && !s.trim().is_empty())
         .context("Choose a .phlp name for the song")?;
@@ -405,8 +384,7 @@ pub(crate) fn save_observed(
         !target_dir.starts_with(work_dir),
         "Choose a folder outside Philoop's working directory"
     );
-    let dest = target_dir.join(format!("{name}.{EXTENSION}"));
-    music::save_snapshot(&working, &dest, overwrite, true, observed)
+    Ok(())
 }
 
 /// Windows can hold a file a moment after its last use, for example while
@@ -440,8 +418,6 @@ mod tests {
         Ok(names)
     }
 
-    /// Leave a working folder behind as a crash does: its lock goes and the
-    /// folder stays.
     fn crash(mut work: Working) -> PathBuf {
         work.lock.take();
         let dir = work.dir.clone();
@@ -482,10 +458,8 @@ mod tests {
     fn a_crashed_working_folder_with_unsaved_changes_becomes_a_backup() -> Result<()> {
         let home = tempfile::tempdir()?;
         let base = root(home.path());
-        // Here Philoop's home stands in for the Projects folder.
         let projects = Some(home.path());
         let backups = home.path().join("Backup");
-        // A song changed since it was saved as Groove, as a crash leaves it.
         let mut desk = Desk::default();
         let mut work = Working::create(&base)?;
         let opened = desk.request(&json!({"op":"new","path":workspace(work.dir())}), false)?;
@@ -494,8 +468,6 @@ mod tests {
         desk.request(&tempo, false)?;
         drop(desk);
         let changed = crash(work);
-        // One with nothing unsaved, one a running Philoop holds, one an
-        // earlier Philoop left without a note and one Philoop can't read.
         let mut clean = Working::create(&base)?;
         let path = workspace(clean.dir());
         let fresh = Desk::default().request(&json!({"op":"new","path":path}), false)?;
@@ -512,7 +484,6 @@ mod tests {
         fs::write(workspace(broken.dir()), b"not a song")?;
         let broken = crash(broken);
 
-        // With nowhere to keep it, unsaved work stays where it is.
         assert!(recover(&base, None).is_empty());
         assert!(changed.exists() && old.exists() && broken.exists());
         assert!(!clean.exists());
@@ -522,7 +493,6 @@ mod tests {
         assert_eq!(kept, ["Groove", "Untitled"]);
         assert!(!changed.exists() && !old.exists());
         assert!(broken.exists() && live.dir().exists());
-        // Groove's backup holds the change, named for when it was made.
         let groove = last_backup(&backups, "Groove").context("Groove's backup")?;
         assert_eq!(snapshot(&groove, None)?["score"]["tempo"], json!([[0, 95]]));
         let folder = groove.parent().unwrap().file_name().unwrap();
@@ -532,7 +502,6 @@ mod tests {
         assert!((0..60).contains(&(made - at).num_seconds()), "{folder:?}");
         assert!(last_backup(&backups, "Untitled").is_some());
         assert!(last_backup(&backups, "Other").is_none());
-        // A second launch finds nothing new to keep.
         assert!(recover(&base, projects).is_empty());
         assert_eq!(listing(&backups)?.len(), 2);
         Ok(())
@@ -547,10 +516,9 @@ mod tests {
         fs::create_dir_all(&own)?;
         let groove = own.join("Groove.phlp");
         let saved = Desk::default().request(&json!({"op":"new","path":groove}), false)?;
-        // Its working copy changed after the save, then Philoop crashed.
         let mut work = Working::create(&base)?;
         let path = work.dir().join("Groove.phlp");
-        music::save_workspace(&groove, &path, false, false)?;
+        music::copy_workspace(&groove, &path)?;
         let mut desk = Desk::default();
         let opened = desk.request(&json!({"op":"open","path":path}), false)?;
         work.describe("Groove", saved["digest"].as_str(), Some(groove.as_path()))?;
@@ -561,12 +529,9 @@ mod tests {
         drop(desk);
         crash(work);
         assert_eq!(recover(&base, Some(&projects)), ["Groove"]);
-        // Like FL Studio's project data folder, its Backup holds the change.
         let backup = last_backup(&own.join("Backup"), "Groove").context("Groove's backup")?;
         assert_eq!(snapshot(&backup, None)?["score"]["tempo"], json!([[0, 95]]));
         assert!(!projects.join("Backup").exists());
-        // Untitled songs and songs without a folder of their own use
-        // Projects' Backup.
         let shared = Some(projects.join("Backup"));
         assert_eq!(
             backups_for(Some(&projects), Some(&groove)),
@@ -584,9 +549,8 @@ mod tests {
         let dir = Path::new("Projects");
         let own = dir.join("Groove").join("Groove.phlp");
         assert_eq!(song_path(&dir.join("Groove.phlp")), own);
-        // Saving inside the song's own folder doesn't nest another.
         assert_eq!(song_path(&own), own);
-        // Windows drops trailing dots from folder names, so the folder does.
+        // EXTERNAL: Windows drops trailing dots from folder names, so the folder does.
         let big = dir.join("B.I.G").join("B.I.G..phlp");
         assert_eq!(song_path(&dir.join("B.I.G..phlp")), big);
 
@@ -596,15 +560,12 @@ mod tests {
         let opened = desk.request(&new, true)?;
         let work = desk.take_working().context("a working folder")?;
         let save = |path: &Path| json!({"op":"save_song","path":path,"overwrite":false,"digest":opened["song"]["digest"]});
-        // A save that fails takes back the folder it made.
         let inside = song_path(&work.dir().join("Inside.phlp"));
         assert!(desk.request(&save(&inside), true).is_err());
         assert!(!work.dir().join("Inside").exists());
-        // Only a folder with somewhere to go is made.
         let nowhere = home.path().join("No").join("Groove").join("Groove.phlp");
         assert!(make_folder(&nowhere).is_none());
         assert!(!home.path().join("No").exists());
-        // The first save makes the song's folder and saves into it.
         let projects = home.path().join("Projects");
         fs::create_dir(&projects)?;
         let groove = song_path(&projects.join("Groove.phlp"));
@@ -629,7 +590,6 @@ mod tests {
         let second = keep(&song, &backups, "Song", at)?;
         assert!(second.parent().unwrap().to_string_lossy().ends_with(")_2"));
         assert_eq!(last_backup(&backups, "Song"), Some(second.clone()));
-        // Like FL Studio, only the newest hundred stay. Other folders stay too.
         let start = minute("2020-01-01 00:00");
         let old = |i: i64| backups.join(autosave("Old", start + chrono::TimeDelta::minutes(i)));
         for i in 0..BACKUPS as i64 {
@@ -671,25 +631,20 @@ mod tests {
         let first = desk.request(&json!({"op":"new","path":ws}), false)?;
         let dest = tempfile::tempdir()?;
         let song = dest.path().join("My Song.phlp");
-        let saved = save(&ws, &song, false)?;
+        let (saved, mut target) = save_as(&ws, &song)?;
         assert_eq!(saved["digest"], first["digest"]);
-        // No loose origin or original.json files beside the saved song.
         assert!(listing(dest.path())?.iter().all(|n| !n.ends_with(".json")));
-        // Editing the working copy leaves the saved song untouched until saved again.
         let edited = desk.request(
             &json!({"op":"tempo","token":first["token"],"bpm":95}),
             false,
         )?;
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
-        // Save with overwrite=false refuses an occupied path.
-        assert!(save(&ws, &song, false).is_err());
+        assert!(save_as(&ws, &song).is_err());
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 140]]));
-        // Save with overwrite=true atomically updates the saved song.
-        let updated = save(&ws, &song, true)?;
+        let updated = save(&mut target)?;
         assert_eq!(updated["digest"], edited["digest"]);
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 95]]));
-        // Refuses saving inside the working directory.
-        assert!(save(&ws, &work.dir().join("Inside.phlp"), false).is_err());
+        assert!(save_as(&ws, &work.dir().join("Inside.phlp")).is_err());
         Ok(())
     }
 }

@@ -1185,8 +1185,6 @@ fn spec_readonly(spec: &ParamSpec) -> bool {
     spec.readonly
 }
 
-/// Shared vertical-drag / scroll-wheel / double-click-reset gesture handler
-/// returning `(display_plain_value, changed_this_frame, commit_now)`.
 fn drag_scalar(
     ui: &Ui,
     resp: &egui::Response,
@@ -1259,11 +1257,9 @@ fn paint_knob(
     let center = rect.center();
     let radius = (rect.width().min(rect.height()) * 0.5 - 2.0).max(6.0);
     let sweep = skin.sweep_degrees.clamp(120.0, 330.0).to_radians();
-    // 12 o'clock is -PI/2; symmetric sweep around bottom dead-center.
     let start_angle = -std::f32::consts::FRAC_PI_2 - sweep * 0.5;
     let cur_angle = start_angle + sweep * norm.clamp(0.0, 1.0);
 
-    // Optional tick marks around outer ring.
     if skin.tick_marks {
         for i in 0..=10 {
             let a = start_angle + sweep * (i as f32 / 10.0);
@@ -1283,7 +1279,6 @@ fn paint_knob(
         }
     }
 
-    // Track arc + active arc (with subtle glow halo when theme.glow is enabled).
     let arc_r = radius - 1.5;
     let arc_w = skin.arc_width.max(2.2);
     paint_arc(
@@ -1315,7 +1310,6 @@ fn paint_knob(
         );
     }
 
-    // Cap styling from ControlSkin.
     let cap_r = (radius - arc_w - 2.0).max(5.0);
     match skin.cap {
         CapStyle::RingOnly => {
@@ -1369,7 +1363,6 @@ fn paint_knob(
         }
     }
 
-    // Pointer notch.
     let dir = Vec2::angled(cur_angle);
     p.line_segment(
         [center + dir * (cap_r * 0.25), center + dir * (cap_r * 0.88)],
@@ -1670,7 +1663,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut probes: BTreeMap<String, Pos2> = BTreeMap::new();
 
-        // Pass 1: initial layout + discover probe positions.
         let _ = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 240.0))),
@@ -1696,7 +1688,6 @@ mod tests {
         let knob_pos = *probes.get("test-param-filter/cutoff").expect("knob probe");
         let tool_pos = *probes.get("test-tool-brighten").expect("tool probe");
 
-        // Pass 2-4: drag the cutoff knob UP (raising frequency) and release.
         let mut observed = Vec::new();
         for events in [
             vec![
@@ -1753,7 +1744,6 @@ mod tests {
         );
         params.insert("filter/cutoff".into(), committed);
 
-        // Pass 5-6: click the semantic tool button.
         let mut tool_actions = Vec::new();
         for events in [
             vec![

@@ -1,4 +1,3 @@
-//! Turn a transport report into an ordinary, independently replayable v1 graph.
 use super::*;
 
 fn chain(nodes: &Value) -> Result<&[Value]> {
@@ -82,8 +81,6 @@ fn span(pair: &Value, limit: u64) -> Result<(u64, u64)> {
     Ok((a, b))
 }
 
-// A seek indexes the concatenated route. Output time can keep advancing
-// after the last segment ends, until a subsequent seek resumes playback.
 fn slices(report: &Value) -> Result<Value> {
     let frames = frame(&report["backing_frames"])?;
     ensure!(frames > 0, "expected a session with a backing WAV");
