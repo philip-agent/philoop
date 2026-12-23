@@ -37,10 +37,27 @@ fn cargo(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+enum Check {
+    Audit,
+    Workspace,
+    PreserveOrder,
+}
+
+fn checks(args: &[String]) -> Result<&'static [Check]> {
+    use Check::*;
+    match args {
+        [] => Ok(&[Audit, Workspace, PreserveOrder]),
+        [name] if name == "workspace" => Ok(&[Audit, Workspace]),
+        [name] if name == "preserve-order" => Ok(&[PreserveOrder]),
+        _ => bail!("Use cargo xtask check [workspace|preserve-order]"),
+    }
+}
+
 fn main() -> Result<()> {
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
     let args: Vec<_> = env::args().skip(1).collect();
-    let full = match args.as_slice() {
+    let selected = match args.as_slice() {
         [cmd, base, head] if cmd == "policy" => return policy::run(base, head),
         [cmd, rest @ ..] if cmd == "verify" => return verification::run(rest),
         [cmd] if cmd == "headless" => return architecture::headless(),
@@ -61,14 +78,16 @@ fn main() -> Result<()> {
                 "--nocapture",
             ])
         }
-        [cmd] if cmd == "audit" => false,
-        [cmd] if cmd == "check" => true,
+        [cmd] if cmd == "audit" => &[Check::Audit][..],
+        [cmd, rest @ ..] if cmd == "check" => checks(rest)?,
         _ => bail!("Use cargo xtask check, audit, policy <base> <head>, verify, mutate, performance or headless"),
     };
-    repository::check()?;
-    dependencies::check()?;
-    architecture::headless()?;
-    if full {
+    if selected.contains(&Check::Audit) {
+        repository::check()?;
+        dependencies::check()?;
+        architecture::headless()?;
+    }
+    if selected.contains(&Check::Workspace) {
         cargo(&["fmt", "--all", "--check"])?;
         cargo(&[
             "clippy",
@@ -88,6 +107,8 @@ fn main() -> Result<()> {
             "--release",
             "--no-fail-fast",
         ])?;
+    }
+    if selected.contains(&Check::PreserveOrder) {
         cargo(&[
             "test",
             "-p",
@@ -99,5 +120,16 @@ fn main() -> Result<()> {
             "preserve-order",
         ])?;
     }
+    Ok(())
+}
+
+#[test]
+fn workspace_and_preserve_order_partition_the_default_check() -> Result<()> {
+    let workspace = checks(&["workspace".into()])?;
+    let engine = checks(&["preserve-order".into()])?;
+    assert_eq!(workspace, [Check::Audit, Check::Workspace]);
+    assert_eq!(engine, [Check::PreserveOrder]);
+    assert!(workspace.iter().chain(engine).eq(checks(&[])?));
+    assert!(checks(&["unknown".into()]).is_err());
     Ok(())
 }

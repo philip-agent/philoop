@@ -6,10 +6,15 @@ on:
     - cron: '17 5 * * 0'
 permissions:
   contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   review:
     if: github.event_name == 'pull_request'
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -17,11 +22,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: native-workspace
+          save-if: false
       - name: Install desktop build dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
       - name: Compare the proposed merge with its base
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          # Reuse dependencies across examples and desktop tests within each revision.
+          CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
         run: tools/run.sh "cargo xtask verify --base $BASE"
       - name: Upload the review even if a scenario failed
         if: always()
