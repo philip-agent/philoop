@@ -4956,6 +4956,7 @@ dependencies = [
  "hound",
  "png",
  "proc-macro2",
+ "quote",
  "ra-ap-rustc_lexer",
  "regex",
  "serde_json",

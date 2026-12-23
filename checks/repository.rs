@@ -53,7 +53,7 @@ pub fn check_script(path: &str, body: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
     if path.ends_with(".rs") {
         let source = std::str::from_utf8(bytes).with_context(|| format!("read {path}"))?;
         comments::check(path, source)?;
@@ -117,7 +117,7 @@ fn check_source(path: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_path(path: &str) -> Result<()> {
+pub(crate) fn check_path(path: &str) -> Result<()> {
     ensure!(
         !MARKDOWN.is_match(path) || MARKDOWN_ALLOWLIST.contains(&path),
         "Unapproved Markdown file {path}. Only add a path to MARKDOWN_ALLOWLIST in checks/repository.rs when explicitly requested."
