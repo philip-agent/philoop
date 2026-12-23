@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Philoop · Verification</title>
+<style>
+:root{color-scheme:dark;--muted:#b6b8c2;--edge:#393b42;--accent:#ff936e;--ok:#84ddbd;--warn:#ffcc7c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#16171a;color:#f0f0f3;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:24px clamp(14px,4vw,44px) 60px}
+header,section{padding:20px 0;border-bottom:1px solid var(--edge)}
+section{scroll-margin-top:12px}
+.row,nav,.group{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.row{justify-content:space-between}
+.group{gap:4px}
+h1,h2,p{margin:0}
+h1,h2{font-weight:620;letter-spacing:-.035em;line-height:1.2}
+h1{font-size:clamp(23px,4vw,32px)}
+h2{font-size:21px}
+svg{color:var(--accent);vertical-align:-.07em}
+p,small,th,output{color:var(--muted)}
+p{margin:8px 0}
+small,output,th{font-size:13px}
+small{display:block}
+code{font:13px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.ok{color:var(--ok)}
+.warn{color:var(--warn)}
+.error{color:#ff9c96;overflow-wrap:anywhere}
+#errors{padding-left:22px}
+nav{margin-top:16px}
+a,button,select{color:inherit;font:inherit;font-size:14px;background:#26282e;border:1px solid #44464e;border-radius:6px;padding:8px 12px;cursor:pointer}
+a{flex:1 1 200px;text-decoration:none;padding:12px 14px}
+a small{margin-top:3px}
+select{max-width:100%}
+a:hover,button:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button[aria-pressed=true],#play{color:#191a1c;background:var(--accent);border-color:transparent}
+button:disabled{opacity:.5;cursor:default}
+input{accent-color:var(--accent);cursor:pointer}
+.bar{margin:14px 0 10px}
+.stage{position:relative;aspect-ratio:8/5;background:#111214;border-radius:6px;overflow:hidden;--split:50%}
+.stage img,.stage input{position:absolute;inset:0;width:100%;height:100%;margin:0}
+.stage input{opacity:0;cursor:ew-resize}
+.stage:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.stage.split #before{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+.split::before,.split::after{position:absolute;top:10px;background:#101115e6;padding:4px 8px;border-radius:4px;font-size:12px;z-index:1;pointer-events:none}
+.split::before{content:"Base";left:10px}
+.split::after{content:"Candidate";right:10px}
+#line{position:absolute;inset:0 auto 0 var(--split);width:2px;background:var(--accent);pointer-events:none}
+#line::after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:50%;padding:4px 7px;color:#111214;background:var(--accent)}
+#scrub{flex:1;min-width:60px}
+#play{min-width:95px}
+.wave{position:relative;margin-top:12px;overflow:hidden;border-radius:6px;background:#0f1012}
+canvas{display:block;width:100%;height:116px}
+#cursor{position:absolute;inset:0 auto 0 0;width:2px;background:white}
+audio{width:100%;height:40px;margin-top:12px}
+.scroll{overflow:auto}
+summary{cursor:pointer}
+summary:hover{color:var(--accent)}
+details small{margin-top:5px}
+details[open]>summary{color:var(--accent)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:10px;text-align:right;white-space:nowrap;border-bottom:1px solid #303138}
+th{font-weight:500}
+td:first-child,th:first-child{text-align:left;padding-left:0;white-space:normal}
+td:last-child,th:last-child{padding-right:0}
+td small{font-size:12px}
+tr:has(details[open]) td{vertical-align:top}
+#rows details details{font-size:13px;margin:5px 0 10px}
+#rows .scroll{max-height:14rem}
+@media(max-width:620px){
+  main{padding-top:0}
+  a{flex-basis:100%;display:flex;justify-content:space-between;gap:8px;padding:8px}
+  a small{text-align:right;margin:0}
+  button,select{padding:8px;font-size:13px}
+  .row{gap:7px}
+  #play{min-width:80px}
+  #performance table,#rows{display:block}
+  #performance thead{display:none}
+  #rows tr{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;padding:12px 0;border-bottom:1px solid var(--edge)}
+  #rows td{padding:0;border:0;text-align:left;white-space:normal}
+  #rows td:first-child,#rows td:last-child{grid-column:1/-1}
+  #rows td::before{display:block;font-size:12px;color:var(--muted)}
+  #rows td:nth-child(2)::before{content:"Base median"}
+  #rows td:nth-child(3)::before{content:"Candidate median"}
+  #rows td:last-child::before{content:"Paired change"}
+}
+</style>
+<main>
+  <header>
+    <div class="row">
+      <h1><svg viewBox="0 0 32 26" width="34" height="26" aria-hidden="true"><path d="M2 11v5m7-11v16m7-19v22m7-17v12m7-8v4" stroke="currentColor" stroke-linecap="round" stroke-width="3"/></svg> Philoop · Verification</h1>
+      <strong id="status" role="status"></strong>
+    </div>
+    <div class="row"><p>Base <code id="base"></code> → Candidate <code id="head"></code></p><small id="scope"></small></div>
+    <ul id="errors" class="error" hidden></ul>
+    <nav aria-label="Review results"></nav>
+    <noscript>Enable JavaScript to inspect the embedded results.</noscript>
+  </header>
+  <section id="desktop" hidden>
+    <div class="row">
+      <h2>Desktop replay</h2>
+      <select id="scenario" aria-label="Interaction"></select>
+    </div>
+    <div class="row bar">
+      <div class="group" id="views" role="group" aria-label="View">
+        <button value="before">Base</button><button value="split">Split</button><button value="after">Candidate</button>
+      </div>
+      <output id="pixels"></output>
+    </div>
+    <div class="stage" id="stage">
+      <img id="after" alt="Candidate" hidden><img id="before" alt="Base" hidden>
+      <span id="line" hidden></span>
+      <input id="divider" type="range" value="50" aria-label="Width of base image in percent" hidden>
+    </div>
+    <div id="transport" class="row bar">
+      <button id="play">Play steps</button>
+      <input id="scrub" type="range" min="0" value="0" aria-label="Replay step">
+      <div class="group">
+        <button id="previous" aria-label="Previous step">←</button><button id="next" aria-label="Next step">→</button>
+      </div>
+    </div>
+    <p id="label" aria-live="polite"></p>
+    <small>The desktop test draws each step. Replay uses a fixed interval. Drag the divider in Split view to compare the same step.</small>
+  </section>
+  <section id="audio" hidden>
+    <div class="row"><h2>Listening comparison</h2><select id="comparison" aria-label="Audio comparison"></select></div>
+    <p id="phrase"></p>
+    <div class="row bar">
+      <div id="takes" class="group" role="group" aria-label="Recording"></div>
+      <output id="clip"></output>
+    </div>
+    <div class="wave"><canvas id="signal" width="1680" height="232" aria-label="Selected recording and difference waveform"></canvas><span id="cursor"></span></div>
+    <audio id="player" controls preload="metadata" aria-label="Selected recording"></audio>
+    <div class="row"><p id="interval"></p><small id="errorsize"></small></div>
+    <small>Green shows the selected waveform. Orange shows the absolute difference between the two renders on the same scale. Switch recordings to hear the same passage. The player uses 16-bit copies of the measured renders.</small>
+  </section>
+  <section id="performance" hidden>
+    <h2>Performance</h2>
+    <p>The table shows initial medians and ranges. Paired change is the median of candidate minus base within each pair. Lower is better.</p>
+    <p>We repeat each suspected regression once. Only slowdowns that meet the same criteria both times get flagged. Flags guide review and do not fail the check. Expand a measurement to compare results.</p>
+    <details>
+      <summary>Measurements and review criteria</summary>
+      <small>Each comparison runs both builds four times, alternating which goes first.</small>
+      <small id="engine-method">The test paced playback in 128-frame blocks at 48 kHz without an audio device. Each size counts future events. Fader and Stop show the 95th percentile. Memory was sampled every 100 ms.</small>
+      <div id="startup-method">
+        <small>First Play measures time from the play request until the test observes the first active block. Startup processing measures engine work on active blocks up to that point. Startup overhead is the remaining time, including scheduling, command handling, capture and observation.</small>
+      </div>
+      <small id="edit-method">Edit confirmation measures the time from releasing the desktop fader to acknowledging the new revision. Each size counts extra notes. The test checks the stored gain separately and excludes startup.</small>
+      <small>The floor is the smallest change worth reviewing. A flag requires at least four pairs. At least 75% must exceed the floor in one direction, the revision medians must agree on the direction, and the median paired change must exceed both the floor and three times the median absolute deviation (MAD) of the paired changes.</small>
+      <small>Variable results crossed the floor without meeting all criteria. “Not reproduced” means the slowdown met the criteria only the first time.</small>
+    </details>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Measurement</th><th>Base median</th><th>Candidate median</th><th>Paired change</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script id="data" type="application/json">__PHILOOP_DATA__</script>
+<script>
+'use strict';
+const report = JSON.parse(document.getElementById('data').textContent);
+const get = id => document.getElementById(id);
+function add(parent, tag, text) {
+  const child = document.createElement(tag);
+  child.textContent = text;
+  parent.append(child);
+  return child;
+}
+function show(id, title, summary) {
+  get(id).hidden = false;
+  const link = add(document.querySelector('nav'), 'a', title);
+  link.href = '#' + id;
+  return add(link, 'small', summary);
+}
+function choices(group, labels, choose) {
+  group.replaceChildren();
+  labels.forEach((name, i) => add(group, 'button', name).onclick = () => choose(i));
+}
+function active(group, current) {
+  for (const button of group.children) button.setAttribute('aria-pressed', String(button === current));
+}
+function problem(text) {
+  get('errors').hidden = false;
+  add(get('errors'), 'li', text);
+  get('status').textContent = 'Verification failed';
+  get('status').className = 'error';
+}
+get('base').textContent = report.base;
+get('head').textContent = report.head;
+get('scope').textContent = [report.platform, report.changedFiles + (report.changedFiles === 1 ? ' changed file' : ' changed files'), ...report.areas].join(' · ');
+get('status').textContent = report.areas.length ? 'Scenarios passed' : 'No matching checks';
+get('status').className = report.areas.length ? 'ok' : '';
+report.errors.forEach(problem);
+
+function desktop(scenarios) {
+  const select = get('scenario'), views = get('views'), scrub = get('scrub');
+  const all = scenarios.flatMap(s => s.steps);
+  for (const step of all) if (step.changedPixels === 0) step.before = step.after;
+  const count = steps => steps.filter(s => s.changedPixels > 0).length;
+  const missing = all.filter(s => !s.before || !s.after).length;
+  show('desktop', 'Desktop', count(all) + ' of ' + all.length + ' frames changed' + (missing ? ' · ' + missing + ' unpaired' : ''));
+  scenarios.forEach(s => add(select, 'option', s.name + ' · ' + count(s.steps) + ' changed'));
+  let steps, timer, view = 'after';
+  function stop() {
+    clearInterval(timer);
+    timer = null;
+    get('play').textContent = 'Play steps';
+  }
+  function frame(i) {
+    const step = steps[i];
+    scrub.value = i;
+    get('previous').disabled = i === 0;
+    get('next').disabled = i === steps.length - 1;
+    get('label').textContent = (i + 1) + ' / ' + steps.length + '  ·  ' + step.label;
+    const mode = !step.before ? 'after' : !step.after ? 'before' : view;
+    for (const button of views.children) {
+      button.disabled = button.value === 'split' ? !step.before || !step.after : !step[button.value];
+      if (button.value === mode) active(views, button);
+    }
+    get('stage').classList.toggle('split', mode === 'split');
+    get('divider').hidden = get('line').hidden = mode !== 'split';
+    for (const side of ['before', 'after']) {
+      const image = get(side);
+      image.hidden = !step[side] || (mode !== 'split' && mode !== side);
+      if (!image.hidden) image.src = step[side];
+    }
+    const pixels = step.changedPixels;
+    get('pixels').textContent = !step.before ? 'Base unavailable' : !step.after ? 'Candidate unavailable'
+      : pixels == null ? 'Comparison unavailable' : pixels ? pixels.toLocaleString() + ' changed pixels' : 'Identical pixels';
+  }
+  get('divider').oninput = e => get('stage').style.setProperty('--split', e.target.value + '%');
+  for (const button of views.children) button.onclick = () => {
+    view = button.value;
+    frame(+scrub.value);
+  };
+  function jump(i) {
+    stop();
+    frame(i);
+  }
+  select.onchange = () => {
+    steps = scenarios[select.selectedIndex].steps;
+    scrub.max = steps.length - 1;
+    get('transport').hidden = steps.length < 2;
+    jump(0);
+  };
+  scrub.oninput = () => jump(+scrub.value);
+  get('previous').onclick = () => jump(+scrub.value - 1);
+  get('next').onclick = () => jump(+scrub.value + 1);
+  get('play').onclick = () => {
+    if (timer) return stop();
+    if (+scrub.value === steps.length - 1) frame(0);
+    get('play').textContent = 'Pause';
+    timer = setInterval(() => {
+      frame(+scrub.value + 1);
+      if (+scrub.value === steps.length - 1) stop();
+    }, 1400);
+  };
+  select.onchange();
+}
+
+function listening(audio) {
+  const select = get('comparison'), player = get('player'), takes = get('takes');
+  const base = audio.base;
+  const same = base && base.original_change.equal && base.edited_change.equal;
+  show('audio', 'Audio', !base ? 'Base unavailable' : same ? 'Both renders match the base' : 'Render differences to review');
+  const modes = [{
+    title:'Candidate · One-note edit',
+    text:'The sixth lead note changes from E to F at 2.5 seconds. Undo restored every frame of the original render.',
+    labels:['Original', 'Edited', 'Undo'],
+    clips:[audio.original, audio.edited, audio.undo],
+    diff:audio.edit
+  }];
+  if (base) for (const key of ['original', 'edited']) {
+    const diff = base[key + '_change'];
+    const name = key === 'original' ? 'Original' : 'Edited';
+    modes.push({
+      title:name + ' · ' + (diff.equal ? 'Identical' : 'Changed'),
+      text:'Both revisions render the same ' + key + ' phrase.',
+      labels:['Base', 'Candidate'], clips:[base[key], audio[key]], diff
+    });
+  }
+  modes.forEach(m => add(select, 'option', m.title));
+  const canvas = get('signal'), ctx = canvas.getContext('2d');
+  function plot(peaks, center, color) {
+    const w = canvas.width / peaks.length;
+    ctx.fillStyle = color;
+    peaks.forEach((v, i) => {
+      const h = Math.max(1, Math.min(1, v) * 56);
+      ctx.fillRect(i * w, center - h, w - 1, h * 2);
+    });
+  }
+  function choose(i) {
+    const mode = modes[select.selectedIndex], clip = mode.clips[i], diff = mode.diff;
+    active(takes, takes.children[i]);
+    const time = player.ended ? 0 : player.currentTime, resume = !player.paused;
+    player.src = clip.wav;
+    player.currentTime = time;
+    if (resume) player.play().catch(e => {
+      if (e.name !== 'AbortError') problem('The browser could not resume playback. Press Play to try again.');
+    });
+    get('clip').className = clip.clipped ? 'warn' : '';
+    get('clip').textContent = mode.labels[i] + ' · ' + clip.clipped + ' clipped samples';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!diff.equal) {
+      const scale = canvas.width / audio.frames;
+      ctx.fillStyle = '#ff936e1c';
+      ctx.fillRect(diff.start * scale, 0, Math.max(1, (diff.stop - diff.start) * scale), canvas.height);
+    }
+    plot(clip.peaks, 58, '#84ddbd');
+    plot(diff.peaks, 174, '#ff936e');
+  }
+  player.ontimeupdate = () => get('cursor').style.left = 100 * player.currentTime * audio.rate / audio.frames + '%';
+  select.onchange = () => {
+    const mode = modes[select.selectedIndex], diff = mode.diff;
+    get('phrase').textContent = mode.text;
+    const seconds = frame => (frame / audio.rate).toFixed(3);
+    const pair = select.selectedIndex === 0 ? 'Original vs edited' : 'Base vs candidate';
+    get('interval').textContent = pair + ' · ' + (diff.equal ? 'Identical samples' :
+      diff.changed_frames.toLocaleString() + ' changed frames within ' + seconds(diff.start) + '–' + seconds(diff.stop) + ' s');
+    get('errorsize').textContent = 'Peak error ' + diff.peak_error.toPrecision(3) + ' · RMS error ' + diff.rms_error.toPrecision(3);
+    choices(takes, mode.labels, choose);
+    choose(0);
+  };
+  select.onchange();
+}
+
+function timings(rows) {
+  const number = value => value.toLocaleString(undefined, {maximumSignificantDigits:5});
+  const change = ({delta, unit, percent}) => (delta.value > 0 ? '+' : '') + number(delta.value) + ' ' + unit
+    + (percent == null ? '' : ' (' + percent.toFixed(1) + '%)');
+  function evidence(details, label, row) {
+    const {base, head, delta, pairs, unit, samples, offsets_us} = row;
+    add(details, 'small', label + ' medians · Base ' + number(base.value) + ' ' + unit
+      + ' · Candidate ' + number(head.value) + ' ' + unit + ' · Paired change ' + change(row));
+    add(details, 'small', 'Floor ' + number(row.floor) + ' · MAD ' + number(delta.mad) + ' · Threshold ' + number(row.threshold) + ' ' + unit);
+    add(details, 'small', 'Beyond the floor · ' + row.slower + ' worse · ' + row.faster + ' better');
+    if (samples) add(details, 'small', 'Samples · Base ' + samples.base + ' · Candidate ' + samples.head);
+    const runs = add(details, 'details', '');
+    add(runs, 'summary', label + ' · ' + pairs.length + ' pairs · Base / candidate · ' + unit);
+    const list = add(runs, 'div', '');
+    list.className = 'scroll';
+    list.tabIndex = 0;
+    pairs.forEach(([a,b], i) => {
+      const offset = offsets_us ? ' · offset ' + offsets_us[i % offsets_us.length] + ' µs' : '';
+      add(list, 'small', (i+1) + '.  ' + number(a) + ' / ' + number(b) + offset);
+    });
+  }
+  const counts = new Map();
+  get('edit-method').hidden = !rows.some(row => row.unit === 's');
+  get('engine-method').hidden = !rows.some(row => row.unit !== 's');
+  const startup = rows.find(row => row.offsets_us);
+  get('startup-method').hidden = !startup;
+  if (startup) {
+    add(get('startup-method'), 'small', 'For each size, each build starts 24 fresh sessions per run. Four runs give '
+      + startup.pairs.length + ' matched pairs. Both builds target the same offsets after a block boundary, cycling through '
+      + startup.offsets_us.join(', ') + ' µs eight times per run.');
+  }
+  for (const row of rows) {
+    const {base, head, delta, unit, confirmation} = row;
+    const result = !delta ? 'Unpaired' : delta.n < 4 ? 'Too few pairs'
+      : row.regression ? 'Confirmed regression' : confirmation ? 'Not reproduced'
+      : row.improvement ? 'Improvement'
+      : row.slower + row.faster ? 'Variable' : 'Within floor';
+    counts.set(result, (counts.get(result) || 0) + 1);
+    const tr = add(get('rows'), 'tr', '');
+    const metric = add(tr, 'td', '');
+    if (delta) {
+      const details = add(metric, 'details', '');
+      add(details, 'summary', row.name);
+      evidence(details, 'Initial', row);
+      if (confirmation) evidence(details, 'Repeat', confirmation);
+    } else {
+      metric.textContent = row.name;
+    }
+    for (const point of [base, head]) {
+      const cell = add(tr, 'td', point ? number(point.value) + ' ' + unit : 'Unavailable');
+      if (point) {
+        const range = point.min == null ? '' : number(point.min) + '–' + number(point.max) + ' · ';
+        add(cell, 'small', range + 'n = ' + point.n);
+      }
+    }
+    const cell = add(tr, 'td', delta ? change(row) : '—');
+    add(cell, 'small', result).className = row.regression ? 'warn' : result === 'Improvement' ? 'ok' : '';
+  }
+  const summary = ['Confirmed regression','Not reproduced','Improvement','Variable','Within floor','Too few pairs','Unpaired']
+    .filter(label => counts.has(label)).map(label => label + ' × ' + counts.get(label)).join(' · ');
+  const link = show('performance', 'Performance', summary);
+  if (counts.has('Confirmed regression')) link.className = 'warn';
+}
+
+const scenes = report.scenarios.filter(s => s.steps.length);
+if (scenes.length) desktop(scenes);
+if (report.audio) listening(report.audio);
+if (report.performance.length) timings(report.performance);
+for (const area of report.areas) {
+  if (get(area.toLowerCase())?.hidden) problem(area + ' results unavailable.');
+}
+</script>
+</html>

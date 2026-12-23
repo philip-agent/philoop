@@ -34,6 +34,7 @@ struct Desktop {
 #[path = "../../agent/tests/fixture/mod.rs"]
 mod fixture;
 mod fixtures;
+mod frames;
 
 fn texts(d: &mut Desktop) -> Vec<String> {
     d.frame_output(vec![], false)
@@ -101,60 +102,6 @@ impl Desktop {
             .commands
             .iter()
             .any(|c| matches!(c, ViewportCommand::CancelClose))
-    }
-    fn frame_output(&mut self, events: Vec<Input>, close: bool) -> FullOutput {
-        let ctx = self.app.ctx.clone();
-        let mut raw = RawInput {
-            screen_rect: Some(rect(0., 0., 1536., 960.)),
-            events,
-            modifiers: self.app.probes.modifiers,
-            ..Default::default()
-        };
-        if close {
-            raw.viewports
-                .entry(raw.viewport_id)
-                .or_default()
-                .events
-                .push(ViewportEvent::Close);
-        }
-        eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
-        ctx.run(raw, |ctx| self.app.draw(ctx))
-    }
-    fn files(&mut self, at: Option<Pos2>, paths: &[PathBuf], dropped: bool) -> FullOutput {
-        let ctx = self.app.ctx.clone();
-        let mut raw = RawInput {
-            screen_rect: Some(rect(0., 0., 1536., 960.)),
-            events: vec![at.map_or(Input::PointerGone, Input::PointerMoved)],
-            ..Default::default()
-        };
-        for path in paths {
-            if dropped {
-                raw.dropped_files.push(DroppedFile {
-                    path: Some(path.clone()),
-                    ..Default::default()
-                });
-            } else {
-                raw.hovered_files.push(HoveredFile {
-                    path: Some(path.clone()),
-                    ..Default::default()
-                });
-            }
-        }
-        eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
-        ctx.run(raw, |ctx| self.app.draw(ctx))
-    }
-    fn wait(&mut self, ready: impl Fn(&Studio) -> bool) {
-        let start = Instant::now();
-        while !ready(&self.app) {
-            self.frame(vec![]);
-            self.check();
-            assert!(
-                start.elapsed() < Duration::from_secs(60),
-                "timeout: {}",
-                self.app.status
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
     }
     fn inspect<R: Send + 'static>(&self, f: impl FnOnce(&mut Session) -> R + Send + 'static) -> R {
         self.app.control.as_ref().unwrap().inspect(f)
@@ -232,7 +179,7 @@ impl Desktop {
                 start.elapsed() < Duration::from_secs(20),
                 "the session never caught up"
             );
-            self.frame(vec![]);
+            self.poll_frame();
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -549,6 +496,8 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
 
 mod audio_note;
 mod browser;
+#[path = "../../checks/confirmation.rs"]
+mod confirmation;
 mod editing;
 mod editor;
 mod instrument;

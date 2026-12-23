@@ -51,10 +51,8 @@ fn wait(s: &Session, ready: impl Fn(Status) -> bool) -> Result<Status> {
         thread::sleep(Duration::from_micros(100));
     }
 }
-fn run(n: u64) -> Result<()> {
-    let cold = Instant::now();
+fn prepare(n: u64) -> Result<Session> {
     let mut s = Session::new(48000, 128, Output::Paced)?;
-    let stop = s.stop_handle();
     let bus = |id, level| Edit::Bus {
         id,
         parent: None,
@@ -70,14 +68,91 @@ fn run(n: u64) -> Result<()> {
         edits.push(hit(i + 3, 1, 960000 + i * 128, 64));
     }
     s.submit(0, 1, edits)?;
-    let prepared = ms(cold);
-    let play = Instant::now();
+    Ok(s)
+}
+
+fn align(s: &Session, offset: Duration) -> Result<()> {
+    let tolerance = Duration::from_micros(50);
+    let limit = Instant::now() + Duration::from_secs(2);
+    let mut clock = s.status().clock;
+    let mut observed = Instant::now();
+    loop {
+        let state = s.status();
+        let now = Instant::now();
+        ensure!(
+            !state.failed && now < limit,
+            "could not align playback: {state:?}"
+        );
+        let fresh = state.clock != clock && now - observed <= tolerance;
+        clock = state.clock;
+        observed = now;
+        if state.revision != 1 || !fresh {
+            std::hint::spin_loop();
+            continue;
+        }
+        let target = now + offset;
+        while Instant::now() < target {
+            std::hint::spin_loop();
+        }
+        if s.status().clock == clock && target.elapsed() <= tolerance {
+            return Ok(());
+        }
+    }
+}
+
+fn first_play(n: u64, offset_us: u64) -> Result<[u64; 3]> {
+    let mut s = prepare(n)?;
+    let stop = s.stop_handle();
+    let route = vec![[0, 960000]];
+    align(&s, Duration::from_micros(offset_us))?;
+    let request = Instant::now();
+    s.play(stop.epoch(), route, true)?;
+    let timing = loop {
+        let timing = s.timing();
+        if timing.active_blocks > 0 {
+            break timing;
+        }
+        ensure!(
+            request.elapsed() < Duration::from_secs(2),
+            "first block stalled"
+        );
+        thread::yield_now();
+    };
+    let elapsed_ns = u64::try_from(request.elapsed().as_nanos())?;
+    let started = wait(&s, |a| a.playing)?;
+    let pcm = s.capture();
+    let onset = pcm.iter().position(|sample| sample[0] != 0.);
+    ensure!(
+        started.gaps == 0
+            && started.capture_dropped == 0
+            && onset == Some(started.started_at as usize)
+            && pcm[started.started_at as usize][0] == 0.5,
+        "invalid first playback capture: {started:?}"
+    );
+    Ok([offset_us, elapsed_ns, timing.process_ns])
+}
+
+fn run(n: u64) -> Result<()> {
+    let mut starts = Vec::new();
+    for _ in 0..8 {
+        for offset in [150, 1150, 2150] {
+            starts.push(first_play(n, offset)?);
+        }
+    }
+    println!(
+        "{n} future events, First Play [offset_us, elapsed_ns, processing_ns]={}",
+        serde_json::to_string(&starts)?
+    );
+    report(
+        "First Play",
+        starts.iter().map(|s| s[1] as f64 / 1e6).collect(),
+    );
+    let cold = Instant::now();
+    let mut s = prepare(n)?;
+    println!("prepare ms {:.3}", ms(cold));
+    let stop = s.stop_handle();
     s.play(stop.epoch(), vec![[0, 960000]], true)?;
     let started = wait(&s, |a| a.playing)?;
-    println!(
-        "{n} future events, prepare={prepared:.3} ms, first Play={:.3} ms",
-        ms(play)
-    );
     let mut rev = 1;
     let mut moves = vec![];
     let mut gains = vec![];

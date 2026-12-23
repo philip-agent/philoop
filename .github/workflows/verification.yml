@@ -1,5 +1,6 @@
 name: Philoop extended verification
 on:
+  pull_request:
   workflow_dispatch:
   schedule:
     - cron: '17 5 * * 0'
@@ -7,7 +8,38 @@ permissions:
   contents: read
 
 jobs:
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install desktop build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
+      - name: Compare the proposed merge with its base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: tools/run.sh "cargo xtask verify --base $BASE"
+      - name: Upload the review even if a scenario failed
+        if: always()
+        id: report
+        uses: actions/upload-artifact@v7
+        with:
+          name: philoop-review-${{ github.run_attempt }}
+          path: target/verification/index.html
+          if-no-files-found: error
+          retention-days: 30
+      - name: Link the report
+        if: always() && steps.report.outcome == 'success'
+        env:
+          ARTIFACT: ${{ steps.report.outputs.artifact-url }}
+        run: printf '[Download the Philoop review](%s) and open `index.html` locally.\n' "$ARTIFACT" >> "$GITHUB_STEP_SUMMARY"
+
   verify:
+    if: github.event_name != 'pull_request'
     name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 60

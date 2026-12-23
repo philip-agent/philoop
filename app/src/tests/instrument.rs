@@ -277,14 +277,12 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
 #[test]
 fn film_the_instrument_windows() {
     let mut d = pages::open();
-    open_window(&mut d, "kick");
-    open_window(&mut d, "keys");
-    let r = d
-        .app
-        .editor
-        .windows
-        .rect(&Win::Instrument("keys".into()))
-        .unwrap();
+    for id in ["kick", "keys"] {
+        click(&mut d, &format!("track-instrument-{id}"));
+        d.frame(vec![]);
+    }
+    let keys = Win::Instrument("keys".into());
+    let r = d.app.editor.windows.rect(&keys).unwrap();
     let bar = pos2(r.center().x, r.top() + 13.);
     d.motion(bar);
     d.button(bar, true);
@@ -293,12 +291,7 @@ fn film_the_instrument_windows() {
     d.button(bar - vec2(320., 18.), false);
     d.frame(vec![Input::PointerGone]);
     d.frame(vec![]);
-    let moved = d
-        .app
-        .editor
-        .windows
-        .rect(&Win::Instrument("keys".into()))
-        .unwrap();
+    let moved = d.app.editor.windows.rect(&keys).unwrap();
     assert!(moved.left() < r.left() - 250., "{moved:?}");
     motion::Film("fl-instrument", 0).snap(&mut d, "");
 }

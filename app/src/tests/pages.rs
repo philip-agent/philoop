@@ -89,7 +89,7 @@ pub(super) fn saved(d: &mut Desktop) {
     d.wait(|s| !s.pending() && !s.reloading && !s.bridge.unsettled());
     d.frame(vec![]);
 }
-fn pause(d: &mut Desktop) {
+pub(super) fn pause(d: &mut Desktop) {
     for _ in 0..24 {
         d.frame(vec![]);
     }
@@ -321,6 +321,7 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
         }]);
     }
     assert_eq!(token(&d), t);
+    pause(&mut d);
     settle(&mut d, &t);
     assert_eq!(bpm(&d), "132");
     let t = token(&d);

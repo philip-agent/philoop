@@ -777,7 +777,11 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     assert!(!d.app.playing());
     let levels = d.inspect(|s| s.levels());
     assert!(levels.tracks.values().all(|l| *l == [0.; 2]));
-    d.wait(|a| a.fl_level_track("backing") == [0.; 2] && a.fl_level_track("kick") == [0.; 2]);
+    for _ in 0..180 {
+        d.frame(vec![]);
+    }
+    assert_eq!(d.app.fl_level_track("backing"), [0.; 2]);
+    assert_eq!(d.app.fl_level_track("kick"), [0.; 2]);
 }
 
 #[test]

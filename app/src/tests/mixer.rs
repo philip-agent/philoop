@@ -793,26 +793,36 @@ fn late_ride_under_writer_lock() {
     let mut d = open();
     let original = d.reference();
     let before = token(&d);
+    let [from, to] = ["bar-8", "bar-9"].map(|key| at(&d, key));
+    d.app.probes.modifiers = Modifiers::COMMAND;
+    d.motion(from);
+    d.button(from, true);
+    d.motion(to);
+    d.button(to, false);
+    d.app.probes.modifiers = Modifiers::NONE;
+    d.frame(vec![]);
+    let range = [672000, 768000];
+    let start = range[0];
+    assert_eq!(d.app.range, Some(range));
+    assert_eq!(d.app.position, start);
+    let fresh = d.looped(range, 8192);
     let a = at(&d, "mixer-fader-kick");
-    let start = 672000;
-    let fresh = d.looped([start, start + 8192], 8192);
-    d.app.set_range(Some([start, start + 8192]));
-    d.app.set_repeat(true);
-    d.app.play();
+    d.space();
     let lock = lock_writer(&d);
     compare(&d.pull(128), &fresh[..128]);
+    let mut frame = start + 128;
+    d.wait(|s| s.position == frame);
     d.motion(a);
     d.button(a, true);
     film.snap(
         &mut d,
         "Kick fader held on the last bar. SQLite writer delayed.",
     );
-    let mut at = start + 128;
     for y in [36., -24., 14.] {
         let t = Instant::now();
         d.motion(a + vec2(0., y));
         let audio = d.pull(512);
-        let reference = &fresh[(at - start) as usize..][..512];
+        let reference = &fresh[(frame - start) as usize..][..512];
         let first = audio
             .iter()
             .zip(reference)
@@ -822,14 +832,17 @@ fn late_ride_under_writer_lock() {
             t.elapsed()
         );
         assert!(first.is_some(), "silent gesture");
+        frame += 512;
+        d.wait(|s| s.position == frame);
         film.snap(&mut d, &format!("Pointer {y:+} px. Heard before release."));
-        at += 512;
     }
     d.key(Key::Escape, Modifiers::NONE);
     d.button(a, false);
     d.pull(512);
-    at += 512;
-    compare(&d.pull(256), &fresh[(at - start) as usize..][..256]);
+    frame += 512;
+    compare(&d.pull(256), &fresh[(frame - start) as usize..][..256]);
+    frame += 256;
+    d.wait(|s| s.position == frame);
     film.snap(
         &mut d,
         "Esc restores the saved level while the writer is still blocked.",
@@ -840,12 +853,14 @@ fn late_ride_under_writer_lock() {
     assert_eq!(token(&d), before);
     drop(lock);
     settle(&mut d, &before);
+    assert_eq!(d.app.position, frame);
+    assert_eq!(d.status()["frame"], d.app.position);
     film.snap(&mut d, "Another ride released and saved once.");
     assert_eq!(token(&d).rsplit('.').next(), Some("1"));
     let after = d.reference();
     assert!(original != after);
     d.save_song();
-    d.app.stop();
+    d.space();
     for (op, expected) in [("undo", &original), ("redo", &after)] {
         let current = token(&d);
         d.app

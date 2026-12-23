@@ -368,6 +368,7 @@ fn the_velocity_lane_sets_each_stem_it_crosses() {
         .all(|k| note(&d, k).unwrap().velocity == soft));
     undo(&mut d);
     assert_eq!(note(&d, "key0").unwrap().velocity, 75);
+    pages::pause(&mut d);
     click(&mut d, "hit-key1");
     let t = token(&d);
     let end = at(&d, "stem-key4").x + 4.;
@@ -1188,12 +1189,13 @@ fn scope_shared() {
 #[test]
 fn film_the_piano_roll() {
     let mut d = pages::open();
-    show(&mut d, "keys.1");
+    pages::double_click(&mut d, "clip-keys.1");
     click(&mut d, "hit-key4");
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-roll", 0).snap(&mut d, "");
-    d.app.editor.bottom.height = Some(740.);
-    d.frame(vec![]);
+    let divider = at(&d, "dock-divider");
+    drag(&mut d, "dock-divider", vec2(0., -380.));
+    assert!(at(&d, "dock-divider").y < divider.y - 350.);
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-roll", 1).snap(&mut d, "");
 }
@@ -1612,6 +1614,7 @@ fn clipboard_duplicate_and_quick_keyboard_operations() {
     assert_eq!(note(&d, "key4").unwrap().duration, 240);
     undo(&mut d);
 
+    pages::pause(&mut d);
     click(&mut d, "hit-key0");
     let k4 = at(&d, "hit-key4");
     press(&mut d, k4, PointerButton::Primary, true, Modifiers::SHIFT);

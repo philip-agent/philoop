@@ -4952,12 +4952,16 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base64",
+ "hound",
+ "png",
  "proc-macro2",
  "ra-ap-rustc_lexer",
  "regex",
  "serde_json",
  "syn 2.0.119",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
