@@ -665,6 +665,7 @@ fn a_seek_is_heard_at_the_next_request_and_what_it_skips_never_meters() -> Resul
     )?;
     d.writer.play(0, vec![[50000, 200000]], false)?;
     d.callback(480, 480, |_| 0.)?;
+    wait(|| d.link().skip.load(SeqCst) == 2048 && d.written() >= 2048 + 480);
     let heard = |x: u64| if x < 2048 { 0. } else { (x - 2048 + 1) as f32 };
     for _ in 0..4 {
         d.callback(480, 480, heard)?;
