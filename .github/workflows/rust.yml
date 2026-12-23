@@ -26,6 +26,9 @@ jobs:
       - name: Check the agent tools for parallel worktrees
         shell: bash
         run: bash tests/agent-tools.sh
+      - name: Verify limited GitHub App access with offline fixtures
+        if: runner.os == 'Linux'
+        run: tools/run.sh "node --test tests/agent-access.cjs"
       - name: Audit, format-check, lint, build and test the locked workspace
         run: cargo xtask check
       - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings

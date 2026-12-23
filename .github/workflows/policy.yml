@@ -1,0 +1,104 @@
+name: Philoop policy review
+on:
+  workflow_dispatch:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+  REPORT: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  pending:
+    if: github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Link the review to the proposed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context='Philoop policy' -f state=pending -f target_url="$REPORT" \
+            -f description='Check the review summary for any changes requiring owner approval.'
+
+  inspect:
+    needs: pending
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      review: ${{ steps.policy.outputs.review }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Inspect Git objects with the version of xtask on main
+        id: policy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$HEAD_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          tools/run.sh 'cargo xtask policy "$BASE_SHA" "$HEAD_SHA"' > "$RUNNER_TEMP/findings"
+          echo "Compared $HEAD_SHA against $BASE_SHA." >> "$GITHUB_STEP_SUMMARY"
+          if test -s "$RUNNER_TEMP/findings"; then
+            echo 'review=required' >> "$GITHUB_OUTPUT"
+            echo '### Owner approval required' >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+            head -c 500000 "$RUNNER_TEMP/findings" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'review=clear' >> "$GITHUB_OUTPUT"
+            echo 'No protected changes detected.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  owner:
+    needs: inspect
+    if: needs.inspect.outputs.review == 'required'
+    name: Owner approval for ${{ github.event.pull_request.head.sha }}
+    environment: philoop-owner-review
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Confirm that the repository owner approved this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg owner "$OWNER_ID" 'any(.[];
+              .state == "approved" and (.user.id | tostring) == $owner and
+              any(.environments[]; .name == "philoop-owner-review"))'
+
+  publish:
+    if: always() && needs.pending.result == 'success'
+    needs: [pending, inspect, owner]
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Publish the decision on the exact proposed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN: ${{ needs.inspect.result }}
+          REVIEW: ${{ needs.inspect.outputs.review }}
+          OWNER: ${{ needs.owner.result }}
+        run: |
+          state=failure
+          description='Inspection failed or owner approval is missing.'
+          case "$SCAN/$REVIEW/$OWNER" in
+            success/clear/skipped) state=success; description='No protected changes detected.' ;;
+            success/required/success) state=success; description='Owner approved protected changes.' ;;
+          esac
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context='Philoop policy' -f state="$state" -f target_url="$REPORT" \
+            -f description="$description"
+          test "$state" = success

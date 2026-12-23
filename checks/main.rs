@@ -7,6 +7,7 @@ mod frames;
 mod listening;
 mod mutations;
 mod performance;
+mod policy;
 mod realtime;
 mod repository;
 mod statistics;
@@ -40,6 +41,7 @@ fn main() -> Result<()> {
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
     let args: Vec<_> = env::args().skip(1).collect();
     let full = match args.as_slice() {
+        [cmd, base, head] if cmd == "policy" => return policy::run(base, head),
         [cmd, rest @ ..] if cmd == "verify" => return verification::run(rest),
         [cmd] if cmd == "headless" => return architecture::headless(),
         [cmd] if cmd == "mutate" => return mutations::run(),
@@ -61,7 +63,7 @@ fn main() -> Result<()> {
         }
         [cmd] if cmd == "audit" => false,
         [cmd] if cmd == "check" => true,
-        _ => bail!("Use cargo xtask check, audit, verify, mutate, performance or headless"),
+        _ => bail!("Use cargo xtask check, audit, policy <base> <head>, verify, mutate, performance or headless"),
     };
     repository::check()?;
     dependencies::check()?;
